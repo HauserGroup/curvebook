@@ -233,6 +233,7 @@ fn survival_km_and_cox_reports() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -259,6 +260,7 @@ fn survival_km_and_cox_reports() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .unwrap();
@@ -672,6 +674,7 @@ fn survival_multiplicity_plans() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -2232,6 +2235,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
         event_code: None,
         censored_code: None,
         treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+        status_codes: None,
         reference_levels: Vec::new(),
     };
     let mut res_cox = ResultSheet::new(AnalysisSpec::new("res-cox-wald", "mv-1", AnalysisKind::Survival(cox_spec)).unwrap()).unwrap();

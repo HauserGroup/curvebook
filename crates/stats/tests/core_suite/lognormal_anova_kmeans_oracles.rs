@@ -1796,6 +1796,7 @@ fn formula_design_precheck_rejects_oversized_expansions_and_allows_exact_limit()
             event_code: None,
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
         }),
     )
     .unwrap_err();

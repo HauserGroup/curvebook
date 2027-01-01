@@ -343,6 +343,7 @@ fn kaplan_meier_mv_explicit_single_and_autodetect() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -418,6 +419,7 @@ fn cox_ph_emits_baseline_survival_and_log_minus_log_tabs() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             }),
         )
         .unwrap();

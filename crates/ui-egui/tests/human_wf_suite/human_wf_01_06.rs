@@ -12,8 +12,7 @@
 //! PruneRows -> chained Descriptive + Kaplan-Meier + Multiple Imputation quantitative delta (`WF-06`).
 
 use curvebook_math::SafeClamp;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use curvebook_chart::compile_graph;
 use curvebook_doc::{
@@ -857,6 +856,7 @@ fn wf06_human_prune_descriptive_survival_imputation_reactive() -> TestRes {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

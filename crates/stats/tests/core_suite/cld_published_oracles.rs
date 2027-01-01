@@ -175,6 +175,7 @@ fn survival_letter_caption_names_pairwise_log_rank_and_the_executed_adjustment()
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

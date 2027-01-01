@@ -28,6 +28,7 @@ mod residual_diagnostic_sources;
 mod scales_axes;
 mod scene_fidelity;
 mod survival_diagnostics_and_multivariate;
+mod survival_km_tests;
 mod ticks_and_diag_parity;
 mod visual_encoding;
 mod volcano_plot;

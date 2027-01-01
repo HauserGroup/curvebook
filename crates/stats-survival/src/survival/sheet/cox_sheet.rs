@@ -7,8 +7,9 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::super::{CoxBaselinePoint, CoxPhResult, CoxSubject};
-use super::SurvivalStatusCoding;
-use crate::cox_ext::{compute_cox_snell_rows, cox_aic_and_aicc_by_events, parse_survival_status_with_policy, predict_cox_profile_survival};
+use crate::cox_ext::{
+    ResolvedSurvivalStatusCoding, SurvivalCellStatus, compute_cox_snell_rows, cox_aic_and_aicc_by_events, predict_cox_profile_survival,
+};
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, checklist_item, ci_cell, finite_ci_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
     push_scalar, record_omitted_row_reason, text_cell, values_equal_within_rounding,
@@ -36,7 +37,7 @@ pub(super) struct CoxDesignSpec<'a> {
     pub(super) formula: Option<&'a ModelFormulaSpec>,
     pub(super) nested_comparison: Option<&'a ModelFormulaSpec>,
     pub(super) covariate_profiles: &'a [CovariateProfile],
-    pub(super) status_coding: SurvivalStatusCoding,
+    pub(super) status_coding: ResolvedSurvivalStatusCoding,
 }
 
 struct CoxRowCollectSpec<'a> {
@@ -45,7 +46,7 @@ struct CoxRowCollectSpec<'a> {
     pred_cols: &'a [usize],
     required_mask: &'a [bool],
     is_cat: &'a [bool],
-    status_coding: SurvivalStatusCoding,
+    status_coding: &'a ResolvedSurvivalStatusCoding,
 }
 
 pub(super) fn append_cox_ph_scalars_and_tabs(
@@ -464,6 +465,7 @@ pub(super) struct CoxDesignExtraction {
     pub(super) accounting: ObservationAccounting,
     pub(super) ignored_non_numeric: Vec<(String, usize)>,
     pub(super) negative_time_rows: usize,
+    pub(super) unknown_status_rows: usize,
 }
 
 pub(super) fn cell_has_entry(cell: Option<&Cell>) -> bool {
@@ -579,11 +581,12 @@ struct CoxCollectedRows {
     accounting: ObservationAccounting,
     ignored_non_numeric: Vec<(String, usize)>,
     negative_time_rows: usize,
+    unknown_status_rows: usize,
 }
 
 fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSpec<'_>) -> Result<CoxCollectedRows, StatsError> {
     let CoxRowCollectSpec { time_column, status_column, pred_cols, required_mask, is_cat, status_coding } = *spec;
-    let SurvivalStatusCoding { event_code, censored_code, treat_other_as } = status_coding;
+    status_coding.validate()?;
     let time_var = &mv.variables[time_column];
     let status_var = &mv.variables[status_column];
     let active_end = (0..mv.row_count()).rfind(|&r| {
@@ -596,6 +599,7 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
     let mut time_non_num = 0_usize;
     let mut status_non_num = 0_usize;
     let mut negative_time_rows = 0_usize;
+    let mut unknown_status_rows = 0_usize;
     let mut pred_non_num = vec![0_usize; pred_cols.len()];
 
     if let Some(end_row) = active_end {
@@ -622,7 +626,7 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 time_non_num += 1;
                 row_has_non_num = true;
             }
-            if sc.is_some_and(is_ignored_non_numeric_cell) {
+            if sc.is_some_and(|c| status_coding.is_ignored_non_numeric_status(c)) {
                 status_non_num += 1;
                 row_has_non_num = true;
             }
@@ -640,10 +644,14 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                     row_has_non_num = true;
                 }
             }
-            let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
+            let (Some(t), Some(sc_cell)) = (tc.and_then(Cell::active_number), sc) else {
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
                 continue;
             };
+            if sc_cell.excluded || sc_cell.is_empty() {
+                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                continue;
+            }
             let mut row_preds = Vec::with_capacity(pred_cols.len());
             let mut ok = true;
             for (pos, &pc) in pred_cols.iter().enumerate() {
@@ -671,9 +679,21 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
                 continue;
             }
-            let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
-                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
-                continue;
+            let status = match status_coding.parse_cell(sc_cell)? {
+                SurvivalCellStatus::Status(s) => s,
+                SurvivalCellStatus::UnknownExcluded => {
+                    unknown_status_rows += 1;
+                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
+                    continue;
+                }
+                SurvivalCellStatus::NonNumericIgnored => {
+                    record_omitted_row_reason(&mut accounting, row_has_excl, true, false);
+                    continue;
+                }
+                SurvivalCellStatus::Missing => {
+                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                    continue;
+                }
             };
             retained_rows.push(RetainedCoxRow {
                 row_num: r + 1,
@@ -697,7 +717,7 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
         }
     }
     accounting.ignored_non_numeric_cells = time_non_num + status_non_num + pred_non_num.iter().sum::<usize>();
-    Ok(CoxCollectedRows { retained_rows, accounting, ignored_non_numeric, negative_time_rows })
+    Ok(CoxCollectedRows { retained_rows, accounting, ignored_non_numeric, negative_time_rows, unknown_status_rows })
 }
 
 pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxDesignSpec<'_>) -> Result<CoxDesignExtraction, StatsError> {
@@ -710,7 +730,10 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
         nested_comparison,
         covariate_profiles,
         status_coding,
-    } = *spec;
+    } = spec;
+    let (time_column, status_column) = (*time_column, *status_column);
+    let (predictor_columns, reference_levels, formula, nested_comparison, covariate_profiles) =
+        (*predictor_columns, *reference_levels, *formula, *nested_comparison, *covariate_profiles);
     if time_column >= mv.variables.len() {
         return Err(StatsError::MissingColumn { index: time_column });
     }
@@ -781,7 +804,7 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
         }
     }
 
-    let CoxCollectedRows { retained_rows, accounting, ignored_non_numeric, negative_time_rows } = collect_cox_complete_rows(
+    let CoxCollectedRows { retained_rows, accounting, ignored_non_numeric, negative_time_rows, unknown_status_rows } = collect_cox_complete_rows(
         mv,
         &CoxRowCollectSpec { time_column, status_column, pred_cols: &pred_cols, required_mask: &required_mask, is_cat: &is_cat, status_coding },
     )?;
@@ -799,8 +822,8 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
     let n_obs = retained_rows.len();
     if n_obs == 0 {
         return Err(StatsError::InsufficientSampleSize {
-            context: if negative_time_rows > 0 {
-                "Cox PH regression (no valid t >= 0 rows remain after omitting negative-time rows)"
+            context: if negative_time_rows > 0 || unknown_status_rows > 0 {
+                "Cox PH regression (no valid rows remain after omitting invalid survival inputs)"
             } else {
                 "Cox PH regression"
             },
@@ -860,6 +883,7 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
         accounting,
         ignored_non_numeric,
         negative_time_rows,
+        unknown_status_rows,
     })
 }
 

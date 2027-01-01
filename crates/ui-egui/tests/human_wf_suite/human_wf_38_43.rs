@@ -261,6 +261,7 @@ fn wf39_human_cox_ph_efron_ties_and_covariate_curves() -> TestRes {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     });
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), |sess| {

@@ -48,6 +48,7 @@ fn representative_variants() -> Vec<(AnalysisKindId, AnalysisKind)> {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
+                status_codes: None,
             }),
         ),
         (AnalysisKindId::RocCurve, AnalysisKind::RocCurve(RocSpec::default())),
@@ -235,6 +236,7 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -256,6 +258,7 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             });
             assert!(!cox.is_compatible_with(TableKind::Survival));
             assert!(cox.is_compatible_with(TableKind::MultipleVariables));
@@ -430,6 +433,7 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             event_code: None,
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -451,6 +455,7 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             event_code: None,
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
+            status_codes: None,
         }),
         AnalysisKind::Transform(TransformAnalysisSpec::Math {
             x_transform: Some(MathTransformPreset::Log10),

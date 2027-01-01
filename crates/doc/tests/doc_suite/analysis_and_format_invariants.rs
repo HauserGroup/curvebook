@@ -959,6 +959,7 @@ fn analysis_spec_validate_structural_bounds_titles_selections_and_nested_specs()
         event_code: None,
         censored_code: None,
         treat_other_as: SurvivalOtherValuePolicy::default(),
+        status_codes: None,
     };
     assert!(AnalysisSpec::new("res-cox", "ds-1", AnalysisKind::Survival(cox)).is_err());
 
@@ -977,4 +978,99 @@ fn analysis_spec_validate_structural_bounds_titles_selections_and_nested_specs()
     // Shared plot-segment constants stay aligned across LinearRegressionSpec and SimpleLogisticSpec.
     assert_eq!(LinearRegressionSpec::DEFAULT_PLOT_SEGMENTS, SimpleLogisticSpec::DEFAULT_PLOT_SEGMENTS);
     assert_eq!(LinearRegressionSpec::MAX_PLOT_SEGMENTS, SimpleLogisticSpec::MAX_PLOT_SEGMENTS);
+}
+
+#[test]
+fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalStatusCode, SurvivalStatusCodes};
+
+    // 1. Legacy v17 KM payload without `status_codes` preserves numeric codes verbatim and omits `status_codes` on re-serialize.
+    let legacy_json = serde_json::json!({
+        "KaplanMeier": {
+            "log_rank_mantel_cox": true,
+            "gehan_breslow_wilcoxon": false,
+            "trend_test": false,
+            "asymmetrical_greenwood_ci": true,
+            "multiplicity": {
+                "method": "None",
+                "threshold": 0.05,
+                "report_confidence_intervals": true
+            },
+            "event_code": 2.0,
+            "censored_code": 1.0
+        }
+    });
+    let parsed: SurvivalAnalysisSpec = serde_json::from_value(legacy_json).expect("legacy KM JSON");
+    let re_ser = serde_json::to_value(&parsed).expect("re-serialize legacy KM");
+    let km_obj = re_ser.get("KaplanMeier").and_then(|v| v.as_object()).expect("KaplanMeier object");
+    assert_eq!(km_obj.get("event_code").and_then(|v| v.as_f64()), Some(2.0));
+    assert_eq!(km_obj.get("censored_code").and_then(|v| v.as_f64()), Some(1.0));
+    assert!(!km_obj.contains_key("status_codes"), "legacy KM must not inject status_codes when absent");
+
+    // 2. Typed text & numeric status codes round-trip cleanly.
+    let typed = SurvivalStatusCodes {
+        event: Some(SurvivalStatusCode::Text(String::from("dead"))),
+        censored: Some(SurvivalStatusCode::Text(String::from("alive"))),
+    };
+    let km_typed = SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: curvebook_doc::MultiplicitySpec::default(),
+        mv_time_column: Some(0),
+        mv_status_column: Some(1),
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: SurvivalOtherValuePolicy::Exclude,
+        status_codes: Some(typed.clone()),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+        reference_group: None,
+    };
+    let json = serde_json::to_string(&km_typed).expect("serialize typed KM");
+    let round: SurvivalAnalysisSpec = serde_json::from_str(&json).expect("deserialize typed KM");
+    assert_eq!(round, km_typed);
+
+    // 3. Empty/whitespace text and non-finite numbers are rejected by AnalysisSpec::new.
+    for bad in [
+        SurvivalStatusCode::Text(String::from("   ")),
+        SurvivalStatusCode::Text(String::new()),
+        SurvivalStatusCode::Number(f64::NAN),
+        SurvivalStatusCode::Number(f64::INFINITY),
+    ] {
+        let bad_km = SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
+            mv_time_column: Some(0),
+            mv_status_column: Some(1),
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            status_codes: Some(SurvivalStatusCodes { event: Some(bad), censored: None }),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group: None,
+        };
+        assert!(AnalysisSpec::new("res-bad-km", "ds-1", AnalysisKind::Survival(bad_km)).is_err());
+    }
+
+    // 4. Collision detection covers numeric, case-insensitive text, and cross-type pairs.
+    assert!(SurvivalStatusCode::Number(1.0).conflicts_with(&SurvivalStatusCode::Number(1.0)));
+    assert!(SurvivalStatusCode::Text(String::from("Event")).conflicts_with(&SurvivalStatusCode::Text(String::from(" event "))));
+    assert!(SurvivalStatusCode::Number(1.0).conflicts_with(&SurvivalStatusCode::Text(String::from("1.0"))));
+    assert!(SurvivalStatusCode::Text(String::from("0")).conflicts_with(&SurvivalStatusCode::Number(-0.0)));
+    assert!(!SurvivalStatusCode::Text(String::from("dead")).conflicts_with(&SurvivalStatusCode::Text(String::from("alive"))));
+    assert!(!SurvivalStatusCode::Number(2.0).conflicts_with(&SurvivalStatusCode::Number(1.0)));
 }

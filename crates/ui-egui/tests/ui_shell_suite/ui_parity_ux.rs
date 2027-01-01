@@ -899,6 +899,7 @@ fn edit_analysis_params_mode_toggle_off_clears_stale_fields_and_passes_engine_up
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),

@@ -949,6 +949,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -995,6 +996,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: vec![1, 2],
             mv_group_columns: Vec::new(),
@@ -1035,6 +1037,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .expect("cox");
@@ -1084,6 +1087,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .expect("cox sep");
@@ -1146,6 +1150,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .expect("cox 2ev");

@@ -7,7 +7,7 @@ use crate::TableKind;
 use super::AnalysisSpec;
 use super::biostats::{DEFAULT_TRIM_PROPORTION, default_trim_proportion, is_default_trim_proportion};
 use super::direction::{DifferenceDirection, StableGroupRef};
-use super::{ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, WeightingScheme, is_default};
+use super::{ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, is_default};
 
 /// Omnibus one-way comparison method across `k >= 2` groups (`crates/stats::anova`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -836,6 +836,136 @@ pub enum SurvivalOtherValuePolicy {
     Event,
 }
 
+/// Typed survival status code matching either a finite numeric value or a trimmed text token (`R39.23`, `SC-A6.4`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurvivalStatusCode {
+    /// Finite numeric status code (for example `1.0` for event or `0.0` for censored).
+    Number(f64),
+    /// Non-empty trimmed text status code (for example `"event"`, `"censored"`, `"dead"`, or `"alive"`).
+    Text(String),
+}
+
+impl SurvivalStatusCode {
+    /// Return whether this code is valid (finite number or non-empty trimmed text).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Number(v) => v.is_finite(),
+            Self::Text(s) => !s.trim().is_empty(),
+        }
+    }
+
+    /// Return the underlying finite numeric value, if this is [`Self::Number`].
+    #[must_use]
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(v) if v.is_finite() => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Return `true` when `self` and `other` represent colliding status codes
+    /// (same finite number within tolerance, case-insensitive equal trimmed text,
+    /// or numeric-equivalent text such as `1.0` vs `"1"`).
+    #[must_use]
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        let same_num = |a: f64, b: f64| !a.is_finite() || !b.is_finite() || (a - b).abs() <= 1e-12 * (1.0 + a.abs().max(b.abs()));
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => same_num(*a, *b),
+            (Self::Text(a), Self::Text(b)) => {
+                let (at, bt) = (a.trim(), b.trim());
+                !at.is_empty() && !bt.is_empty() && at.eq_ignore_ascii_case(bt)
+            }
+            (Self::Number(n), Self::Text(t)) | (Self::Text(t), Self::Number(n)) => {
+                t.trim().parse::<f64>().ok().is_some_and(|m| m.is_finite() && same_num(m, *n))
+            }
+        }
+    }
+
+    /// Return `true` when `cell` holds an unexcluded active value matching this status code.
+    #[must_use]
+    pub fn matches_cell(&self, cell: &crate::Cell) -> bool {
+        if cell.excluded {
+            return false;
+        }
+        match (self, &cell.value) {
+            (Self::Number(code), crate::CellValue::Number(v)) if code.is_finite() && v.is_finite() => {
+                let tol = 1e-12 * (1.0 + code.abs());
+                (v - code).abs() <= tol
+            }
+            (Self::Text(code), crate::CellValue::Text(s)) => {
+                let ct = code.trim();
+                !ct.is_empty() && s.trim().eq_ignore_ascii_case(ct)
+            }
+            _ => false,
+        }
+    }
+
+    /// Human-readable display representation for UI fields and diagnostics.
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Number(v) => {
+                let norm = if *v == 0.0 { 0.0 } else { *v };
+                format!("{norm}")
+            }
+            Self::Text(s) => s.trim().to_owned(),
+        }
+    }
+}
+
+/// Optional additive typed event/censor status codes for survival analyses (`R39.23`, `SC-A6.4`).
+///
+/// Legacy numeric `event_code`/`censored_code` fields remain untouched on existing files so they
+/// reopen verbatim without mutation. When a slot here is `Some`, it supersedes the corresponding
+/// legacy numeric field.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SurvivalStatusCodes {
+    /// Typed event status code override (`None` falls back to `event_code` or `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<SurvivalStatusCode>,
+    /// Typed censored status code override (`None` falls back to `censored_code` or `0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub censored: Option<SurvivalStatusCode>,
+}
+
+impl SurvivalStatusCodes {
+    /// Return `true` when neither typed override is configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.event.is_none() && self.censored.is_none()
+    }
+
+    /// Effective event code, falling back to `legacy` and then `1.0`.
+    #[must_use]
+    pub fn resolve_event(&self, legacy: Option<f64>) -> SurvivalStatusCode {
+        self.event.clone().unwrap_or_else(|| SurvivalStatusCode::Number(legacy.unwrap_or(1.0)))
+    }
+
+    /// Effective censored code, falling back to `legacy` and then `0.0`.
+    #[must_use]
+    pub fn resolve_censored(&self, legacy: Option<f64>) -> SurvivalStatusCode {
+        self.censored.clone().unwrap_or_else(|| SurvivalStatusCode::Number(legacy.unwrap_or(0.0)))
+    }
+
+    /// Return the first non-finite numeric code field path relative to `prefix`, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self, prefix: &str) -> Option<String> {
+        if let Some(SurvivalStatusCode::Number(v)) = &self.event
+            && !v.is_finite()
+        {
+            return Some(format!("{prefix}.event"));
+        }
+        if let Some(SurvivalStatusCode::Number(v)) = &self.censored
+            && !v.is_finite()
+        {
+            return Some(format!("{prefix}.censored"));
+        }
+        None
+    }
+}
+
 /// Confidence-interval calculation method for GLM and Cox proportional hazards regression parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum RegressionCiMethod {
@@ -891,6 +1021,9 @@ pub enum SurvivalAnalysisSpec {
         /// Optional custom numeric code representing right-censoring (defaults to `0.0` when `None`; swapping with `event_code` enables reverse-KM follow-up).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         censored_code: Option<f64>,
+        /// Optional additive typed status codes (numeric or text) superseding `event_code`/`censored_code` when set (`R39.23`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_codes: Option<SurvivalStatusCodes>,
         /// Policy applied to numeric status values matching neither `event_code` nor `censored_code`.
         #[serde(default, skip_serializing_if = "is_default")]
         treat_other_as: SurvivalOtherValuePolicy,
@@ -949,6 +1082,9 @@ pub enum SurvivalAnalysisSpec {
         /// Optional custom numeric code representing right-censoring (defaults to `0.0` when `None`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         censored_code: Option<f64>,
+        /// Optional additive typed status codes (numeric or text) superseding `event_code`/`censored_code` when set (`R39.23`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_codes: Option<SurvivalStatusCodes>,
         /// Policy applied to numeric status values matching neither `event_code` nor `censored_code`.
         #[serde(default, skip_serializing_if = "is_default")]
         treat_other_as: SurvivalOtherValuePolicy,
@@ -976,104 +1112,4 @@ pub struct RocSpec {
     /// evaluated with confirmatory sensitivity, specificity, and Wilson score CIs (`SP3.2`, `R33.16`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prespecified_cutpoint: Option<f64>,
-}
-
-/// Exponential-dispersion family and canonical link for Generalized Linear Models (`crates/stats::regression`; McCullagh & Nelder 1989).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
-pub enum GlmFamily {
-    /// Gaussian error with identity link `E[Y | X] = X beta` (ordinary multivariable linear regression via QR/SVD).
-    #[default]
-    #[serde(alias = "linear")]
-    Linear,
-    /// Binomial Bernoulli error (`Y in {0, 1}`) with canonical logit link `ln(p / (1 - p)) = X beta` fitted by IRLS, reporting odds ratios `exp(beta_j)` and Hosmer–Lemeshow / Tjur `R^2` diagnostics.
-    #[serde(alias = "logistic")]
-    Logistic,
-    /// Poisson count error (`Y in {0, 1, 2, ...}`) with canonical log link `ln(E[Y | X]) = X beta` fitted by IRLS, reporting rate ratios `exp(beta_j)` and Pearson/deviance dispersion diagnostics.
-    #[serde(alias = "poisson")]
-    Poisson,
-    /// Negative Binomial NB2 count error (`Var(Y) = mu + mu^2 / theta`, `Y in {0, 1, 2, ...}`) with log link `ln(E[Y | X]) = X beta`, alternating IRLS for `beta` with profile-likelihood MLE for dispersion `theta` (Lawless 1987; Venables & Ripley 2002; Hilbe 2011).
-    #[serde(alias = "negative_binomial", alias = "negbin", alias = "nb")]
-    NegativeBinomial,
-}
-
-/// Observation weighting specification for [`GlmSpec`].
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub enum GlmWeightSpec {
-    /// Unweighted estimation (default).
-    #[default]
-    None,
-    /// Analytical response/predictor weighting scheme (`1/Y^2`, `1/|Y|`, `1/|Y|^k`, `1/|X|`, `1/X^2`).
-    Scheme(WeightingScheme),
-    /// Explicit zero-based non-negative weight column index on the source sheet.
-    Column(usize),
-}
-
-/// Dispersion / covariance estimation mode for [`GlmSpec`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
-pub enum GlmDispersionMode {
-    /// Canonical model dispersion (`phi = 1` for Logistic/Poisson, residual MSE for Linear; default).
-    #[default]
-    #[serde(alias = "canonical")]
-    Canonical,
-    /// Quasi-Poisson Pearson chi-square dispersion scaling (`phi_hat = X^2 / df`).
-    #[serde(alias = "quasi_poisson", alias = "quasipoisson")]
-    QuasiPoisson,
-    /// Heteroscedasticity-consistent sandwich covariance estimator (Huber–White HC).
-    #[serde(alias = "robust_sandwich", alias = "sandwich", alias = "hc")]
-    RobustSandwich,
-}
-
-/// Multivariable Generalized Linear Model specification (`MultipleVariables`, `Xy`, or `Column` sheets).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct GlmSpec {
-    /// Error distribution and link function (`Linear`, `Logistic`, or `Poisson`).
-    pub family: GlmFamily,
-    /// Zero-based variable column index of the dependent outcome variable *Y*.
-    pub response_column: usize,
-    /// Ordered zero-based predictor column indices (continuous covariates and categorical factors).
-    pub predictor_columns: Vec<usize>,
-    /// Optional `(categorical_col_idx, reference_level_label)` overrides selecting the reference dummy-coding level; columns absent here use the first level of [`crate::VariableColumn::ordered_levels`].
-    pub reference_levels: Vec<(usize, String)>,
-    /// When `true`, computes Variance Inflation Factors (`VIF_j = 1 / (1 - R_j^2)`) across predictors to diagnose multicollinearity.
-    pub compute_vif: bool,
-    /// Optional explicit [`ModelFormulaSpec`] supporting intercept toggle, 2-/3-way interactions, powers, and square roots.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub formula: Option<ModelFormulaSpec>,
-    /// Optional reduced nested [`ModelFormulaSpec`] compared against the primary model via Extra-SS *F* (Linear) or deviance LRT (Logistic/Poisson) and `Delta AICc`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nested_comparison: Option<ModelFormulaSpec>,
-    /// Observation weighting specification (`None`, analytical `WeightingScheme`, or explicit weight column).
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub weights: GlmWeightSpec,
-    /// Dispersion / covariance estimation mode (`Canonical`, `QuasiPoisson`, or `RobustSandwich`).
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub dispersion_mode: GlmDispersionMode,
-    /// Optional classification probability cutoff in `(0, 1)` for Logistic GLMs (`None` defaults to `0.5`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub classification_cutoff: Option<f64>,
-    /// Confidence-interval method (`Wald` or `ProfileLikelihood`) for regression parameters and odds/rate ratios.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub ci_method: RegressionCiMethod,
-    /// When `true`, emits row-level leverage `h_ii`, Cook's `D`, DFBETAs, and standardized/studentized/deviance residuals.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub emit_influence_diagnostics: bool,
-}
-
-impl Default for GlmSpec {
-    fn default() -> Self {
-        Self {
-            family: GlmFamily::Linear,
-            response_column: 0,
-            predictor_columns: Vec::new(),
-            reference_levels: Vec::new(),
-            compute_vif: true,
-            formula: None,
-            nested_comparison: None,
-            weights: GlmWeightSpec::None,
-            dispersion_mode: GlmDispersionMode::Canonical,
-            classification_cutoff: None,
-            ci_method: RegressionCiMethod::Wald,
-            emit_influence_diagnostics: false,
-        }
-    }
 }

@@ -1,5 +1,5 @@
 use curvebook_doc::{
-    Cell, CellValue, ChecklistStatus, LevelNumbering, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ObservationAccounting,
+    Cell, ChecklistStatus, LevelNumbering, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ObservationAccounting,
     ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, SurvivalStatus,
     VariableRole,
 };
@@ -10,8 +10,10 @@ use super::super::km::{
 };
 use super::super::{KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, kaplan_meier_rmst_group, resolve_rmst_horizon};
 use super::cox_sheet::cell_has_entry;
-use super::{SurvivalStatusCoding, resolve_survival_control_vs_all_procedure, resolve_survival_selected_pairs_procedure};
-use crate::cox_ext::{median_survival_ratio_ci, parse_survival_status_with_policy};
+use super::{
+    MvKmObsBuffers, is_binary_status_column, parse_mv_km_obs, resolve_survival_control_vs_all_procedure, resolve_survival_selected_pairs_procedure,
+};
+use crate::cox_ext::{ResolvedSurvivalStatusCoding, median_survival_ratio_ci};
 use curvebook_stats_core::common::{
     TabBuilder, checklist_item, ci_cell, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
     push_scalar, record_omitted_row_reason, try_resolve_selected_indices,
@@ -27,7 +29,7 @@ pub(super) struct MvKmSpec<'a> {
     pub(super) mv_group_column: Option<usize>,
     pub(super) mv_status_columns: &'a [usize],
     pub(super) mv_group_columns: &'a [usize],
-    pub(super) status_coding: SurvivalStatusCoding,
+    pub(super) status_coding: ResolvedSurvivalStatusCoding,
 }
 
 pub(super) struct KmEndpointData<'a> {
@@ -61,7 +63,7 @@ struct MvKmStatusCollectCtx<'a> {
     level_index: &'a std::collections::HashMap<&'a str, usize>,
     multi_status: bool,
     active_end: Option<usize>,
-    status_coding: SurvivalStatusCoding,
+    status_coding: &'a ResolvedSurvivalStatusCoding,
 }
 
 struct KmPairwiseEndpoint<'a> {
@@ -71,28 +73,6 @@ struct KmPairwiseEndpoint<'a> {
     mult: &'a curvebook_doc::MultiplicitySpec,
     fmt: KmFormatOpts,
     ref_pos: Option<usize>,
-}
-
-fn is_binary_status_column(mv: &MultipleVariablesTable, col_idx: usize, event_code: Option<f64>, censored_code: Option<f64>) -> bool {
-    let Some(var) = mv.variables.get(col_idx) else {
-        return false;
-    };
-    let ev = event_code.unwrap_or(1.0);
-    let cens = censored_code.unwrap_or(0.0);
-    let tol = 1e-12 * (1.0 + ev.abs().max(cens.abs()));
-    let mut count = 0_usize;
-    for cell in &var.cells {
-        if cell.excluded || cell.is_empty() {
-            continue;
-        }
-        match cell.value {
-            CellValue::Number(v) if v.is_finite() && ((v - ev).abs() <= tol || (v - cens).abs() <= tol) => {
-                count += 1;
-            }
-            _ => return false,
-        }
-    }
-    count > 0
 }
 
 fn title_has_any(title: &str, hints: &[&str]) -> bool {
@@ -110,6 +90,7 @@ pub(super) struct MvKmExtraction {
     pub(super) numbering: Option<LevelNumbering>,
     pub(super) negative_time_rows: usize,
     pub(super) negative_time_by_cohort: Vec<(String, usize)>,
+    pub(super) unknown_status_rows: usize,
 }
 
 /// Every combination of included levels of `group_cols`, one name per column.
@@ -136,38 +117,9 @@ struct SingleStatusKmResult {
     omitted_rows: Vec<(usize, (bool, bool, bool))>,
     negative_time_rows: Vec<usize>,
     negative_time_by_cohort: Vec<(String, usize)>,
+    unknown_status_rows: Vec<usize>,
     status_non_num: usize,
     status_excluded: usize,
-}
-
-fn parse_mv_km_obs(
-    r: usize,
-    tc: Option<&Cell>,
-    sc: Option<&Cell>,
-    coding: SurvivalStatusCoding,
-    flags: (bool, bool),
-    omitted_rows: &mut Vec<(usize, (bool, bool, bool))>,
-    negative_time_rows: &mut Vec<usize>,
-) -> Result<Option<SurvivalObservation>, StatsError> {
-    let (row_has_excl, row_has_non_num) = flags;
-    let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
-        omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
-        return Ok(None);
-    };
-    if !t.is_finite() {
-        omitted_rows.push((r, (row_has_excl, true, false)));
-        return Ok(None);
-    }
-    if t < 0.0 {
-        omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
-        negative_time_rows.push(r);
-        return Ok(None);
-    }
-    let Some(status) = parse_survival_status_with_policy(st, coding.event_code, coding.censored_code, coding.treat_other_as)? else {
-        omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
-        return Ok(None);
-    };
-    Ok(Some(SurvivalObservation { row: r, time: curvebook_math::normalize_zero(t), status }))
 }
 
 fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollectCtx<'_>) -> Result<SingleStatusKmResult, StatsError> {
@@ -178,6 +130,7 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
     let mut negative_time_rows: Vec<usize> = Vec::new();
     let mut neg_by_bucket: Vec<usize> = vec![0; levels.len()];
     let mut ungrouped_neg_count = 0_usize;
+    let mut unknown_status_rows: Vec<usize> = Vec::new();
     let (mut status_non_num, mut status_excluded) = (0_usize, 0_usize);
     let mut cohorts = Vec::new();
 
@@ -194,7 +147,8 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
                 let g_excl_count = group_cols.iter().filter(|&&gc| mv.variables[gc].cells.get(r).is_some_and(|c| c.excluded)).count();
                 status_excluded += usize::from(s_excl);
                 let row_has_excl = t_excl || s_excl || g_excl_count > 0;
-                let (t_non_num, s_non_num) = (tc.is_some_and(is_ignored_non_numeric_cell), sc.is_some_and(is_ignored_non_numeric_cell));
+                let (t_non_num, s_non_num) =
+                    (tc.is_some_and(is_ignored_non_numeric_cell), sc.is_some_and(|c| status_coding.is_ignored_non_numeric_status(c)));
                 status_non_num += usize::from(s_non_num);
                 let row_has_non_num = t_non_num || s_non_num;
                 let mut toks = Vec::with_capacity(group_cols.len());
@@ -210,10 +164,13 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
                 let pos_opt =
                     if toks.len() == 1 { level_index.get(toks[0].as_str()).copied() } else { level_index.get(toks.join(" / ").as_str()).copied() };
                 let prev_neg_len = negative_time_rows.len();
-                let Some(obs) =
-                    parse_mv_km_obs(r, tc, sc, status_coding, (row_has_excl, row_has_non_num), &mut omitted_rows, &mut negative_time_rows)?
-                else {
-                    if negative_time_rows.len() > prev_neg_len
+                let mut buf = MvKmObsBuffers {
+                    omitted_rows: &mut omitted_rows,
+                    negative_time_rows: &mut negative_time_rows,
+                    unknown_status_rows: &mut unknown_status_rows,
+                };
+                let Some(obs) = parse_mv_km_obs(r, tc, sc, status_coding, (row_has_excl, row_has_non_num), &mut buf)? else {
+                    if buf.negative_time_rows.len() > prev_neg_len
                         && let Some(pos) = pos_opt
                     {
                         neg_by_bucket[pos] += 1;
@@ -242,12 +199,16 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
                 }
                 let (t_excl, s_excl) = (tc.is_some_and(|c| c.excluded), sc.is_some_and(|c| c.excluded));
                 status_excluded += usize::from(s_excl);
-                let (t_non_num, s_non_num) = (tc.is_some_and(is_ignored_non_numeric_cell), sc.is_some_and(is_ignored_non_numeric_cell));
+                let (t_non_num, s_non_num) =
+                    (tc.is_some_and(is_ignored_non_numeric_cell), sc.is_some_and(|c| status_coding.is_ignored_non_numeric_status(c)));
                 status_non_num += usize::from(s_non_num);
                 let prev_neg_len = negative_time_rows.len();
-                if let Some(o) =
-                    parse_mv_km_obs(r, tc, sc, status_coding, (t_excl || s_excl, t_non_num || s_non_num), &mut omitted_rows, &mut negative_time_rows)?
-                {
+                let mut buf = MvKmObsBuffers {
+                    omitted_rows: &mut omitted_rows,
+                    negative_time_rows: &mut negative_time_rows,
+                    unknown_status_rows: &mut unknown_status_rows,
+                };
+                if let Some(o) = parse_mv_km_obs(r, tc, sc, status_coding, (t_excl || s_excl, t_non_num || s_non_num), &mut buf)? {
                     obs.push(o);
                 } else if negative_time_rows.len() > prev_neg_len {
                     ungrouped_neg_count += 1;
@@ -284,13 +245,23 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
     } else {
         Vec::new()
     };
-    Ok(SingleStatusKmResult { cohorts, omitted_rows, negative_time_rows, negative_time_by_cohort, status_non_num, status_excluded })
+    Ok(SingleStatusKmResult {
+        cohorts,
+        omitted_rows,
+        negative_time_rows,
+        negative_time_by_cohort,
+        unknown_status_rows,
+        status_non_num,
+        status_excluded,
+    })
 }
 
 pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec<'_>) -> Result<MvKmExtraction, StatsError> {
-    let MvKmSpec { selected, mv_time_column, mv_status_column, mv_group_column, mv_status_columns, mv_group_columns, status_coding } = *spec;
-    let SurvivalStatusCoding { event_code, censored_code, .. } = status_coding;
-    for &idx in mv_time_column.iter().chain(mv_status_column.iter()).chain(mv_group_column.iter()).chain(mv_status_columns).chain(mv_group_columns) {
+    let MvKmSpec { selected, mv_time_column, mv_status_column, mv_group_column, mv_status_columns, mv_group_columns, status_coding } = spec;
+    status_coding.validate()?;
+    let (mv_time_column, mv_status_column, mv_group_column) = (*mv_time_column, *mv_status_column, *mv_group_column);
+    for &idx in mv_time_column.iter().chain(mv_status_column.iter()).chain(mv_group_column.iter()).chain(*mv_status_columns).chain(*mv_group_columns)
+    {
         if idx >= mv.variables.len() {
             return Err(StatsError::MissingColumn { index: idx });
         }
@@ -308,7 +279,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
 
     let status_cols: Vec<usize> = if !mv_status_columns.is_empty() {
         let mut uniq = Vec::with_capacity(mv_status_columns.len());
-        for &s in mv_status_columns {
+        for &s in *mv_status_columns {
             if !uniq.contains(&s) {
                 uniq.push(s);
             }
@@ -321,9 +292,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
                 let candidates: Vec<usize> = pool
                     .iter()
                     .copied()
-                    .filter(|&i| {
-                        Some(i) != mv_time_column && !explicit_group_set.contains(&i) && is_binary_status_column(mv, i, event_code, censored_code)
-                    })
+                    .filter(|&i| Some(i) != mv_time_column && !explicit_group_set.contains(&i) && is_binary_status_column(mv, i, status_coding))
                     .collect();
                 let preferred = candidates.iter().copied().find(|&i| title_has_any(&mv.variables[i].title, &["status", "event", "censor", "death"]));
                 preferred.or_else(|| candidates.first().copied()).ok_or(StatsError::InvalidParameter { name: "mv_status_column", value: -1.0 })?
@@ -427,6 +396,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
     let mut omitted_by_row: std::collections::BTreeMap<usize, (bool, bool, bool)> = std::collections::BTreeMap::new();
     let mut neg_rows: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut negative_time_by_cohort: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut unk_rows: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for (endpoint, &status_col) in status_cols.iter().enumerate() {
         let res = collect_mv_km_for_status(
             mv,
@@ -446,6 +416,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
         for (lbl, count) in res.negative_time_by_cohort {
             *negative_time_by_cohort.entry(lbl).or_insert(0) += count;
         }
+        unk_rows.extend(res.unknown_status_rows);
         for (row, (ex, nn, inv)) in res.omitted_rows {
             let entry = omitted_by_row.entry(row).or_insert((false, false, false));
             entry.0 |= ex;
@@ -475,10 +446,11 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
     }
 
     let negative_time_rows = neg_rows.len();
+    let unknown_status_rows = unk_rows.len();
     if all_cohorts.is_empty() {
-        return if negative_time_rows > 0 {
+        return if negative_time_rows > 0 || unknown_status_rows > 0 {
             Err(StatsError::InsufficientSampleSize {
-                context: "Kaplan-Meier survival (no valid t >= 0 rows remain after omitting negative-time rows)",
+                context: "Kaplan-Meier survival (no valid rows remain after omitting invalid survival inputs)",
                 required: 1,
                 actual: 0,
             })
@@ -497,6 +469,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
         numbering,
         negative_time_rows,
         negative_time_by_cohort,
+        unknown_status_rows,
     })
 }
 

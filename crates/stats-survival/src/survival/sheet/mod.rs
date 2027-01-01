@@ -7,14 +7,14 @@ mod cox_sheet;
 mod km_sheet;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, LevelNumbering, ObservationAccounting,
-    ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, LevelNumbering, MultipleVariablesTable,
+    ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind, SurvivalAnalysisSpec, SurvivalObservation,
     TableArchetype,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 
 use super::{cox_ph_regression, kaplan_meier_curve};
-use crate::cox_ext::{compute_cox_vifs, cox_profile_likelihood_ci, parse_survival_status_with_policy};
+use crate::cox_ext::{ResolvedSurvivalStatusCoding, SurvivalCellStatus, compute_cox_vifs, cox_profile_likelihood_ci};
 use curvebook_stats_core::common::{
     SurvivalFollowupSummary, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
     append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, init_result_sheet, is_ignored_non_numeric_cell,
@@ -55,11 +55,73 @@ pub(crate) fn non_degenerate_overlay_ci(se: f64, lo: f64, hi: f64) -> (Option<f6
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct SurvivalStatusCoding {
-    pub(super) event_code: Option<f64>,
-    pub(super) censored_code: Option<f64>,
-    pub(super) treat_other_as: SurvivalOtherValuePolicy,
+pub(super) fn is_binary_status_column(mv: &MultipleVariablesTable, col_idx: usize, coding: &ResolvedSurvivalStatusCoding) -> bool {
+    let Some(var) = mv.variables.get(col_idx) else {
+        return false;
+    };
+    let mut count = 0_usize;
+    for cell in &var.cells {
+        if cell.excluded || cell.is_empty() {
+            continue;
+        }
+        if coding.matches_any_code(cell) {
+            count += 1;
+        } else {
+            return false;
+        }
+    }
+    count > 0
+}
+
+pub(super) struct MvKmObsBuffers<'a> {
+    pub(super) omitted_rows: &'a mut Vec<(usize, (bool, bool, bool))>,
+    pub(super) negative_time_rows: &'a mut Vec<usize>,
+    pub(super) unknown_status_rows: &'a mut Vec<usize>,
+}
+
+pub(super) fn parse_mv_km_obs(
+    r: usize,
+    tc: Option<&Cell>,
+    sc: Option<&Cell>,
+    coding: &ResolvedSurvivalStatusCoding,
+    flags: (bool, bool),
+    buf: &mut MvKmObsBuffers<'_>,
+) -> Result<Option<SurvivalObservation>, StatsError> {
+    let (row_has_excl, row_has_non_num) = flags;
+    let Some(t) = tc.and_then(Cell::active_number) else {
+        buf.omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+        return Ok(None);
+    };
+    if !t.is_finite() {
+        buf.omitted_rows.push((r, (row_has_excl, true, false)));
+        return Ok(None);
+    }
+    if t < 0.0 {
+        buf.omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
+        buf.negative_time_rows.push(r);
+        return Ok(None);
+    }
+    let Some(sc) = sc else {
+        buf.omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+        return Ok(None);
+    };
+    let status = match coding.parse_cell(sc)? {
+        SurvivalCellStatus::Status(s) => s,
+        SurvivalCellStatus::UnknownExcluded => {
+            buf.omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
+            buf.unknown_status_rows.push(r);
+            return Ok(None);
+        }
+        SurvivalCellStatus::NonNumericIgnored => {
+            buf.omitted_rows.push((r, (row_has_excl, true, false)));
+            return Ok(None);
+        }
+        SurvivalCellStatus::Missing => {
+            buf.omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+            return Ok(None);
+        }
+    };
+    Ok(Some(SurvivalObservation { row: r, time: curvebook_math::normalize_zero(t), status }))
 }
 
 // ============================================================================
@@ -72,40 +134,21 @@ struct SurvivalTableExtraction {
     ignored_non_numeric: Vec<(String, usize)>,
     negative_time_rows: usize,
     negative_time_by_cohort: Vec<(String, usize)>,
-}
-
-fn parse_default_survival_status(table: &curvebook_doc::SurvivalTable, st: f64) -> Result<Option<curvebook_doc::SurvivalStatus>, StatsError> {
-    let ev = table.event_code as f64;
-    let cens = table.censored_code as f64;
-    if !st.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "survival_status", value: st });
-    }
-    if !ev.is_finite() || !cens.is_finite() || (ev - cens).abs() <= 1e-12 {
-        return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: ev });
-    }
-    let tol = 1e-12 * (1.0 + ev.abs().max(cens.abs()));
-    if (st - ev).abs() <= tol {
-        Ok(Some(curvebook_doc::SurvivalStatus::Event))
-    } else if (st - cens).abs() <= tol {
-        Ok(Some(curvebook_doc::SurvivalStatus::Censored))
-    } else {
-        Err(StatsError::InvalidParameter { name: "survival_status", value: st })
-    }
+    unknown_status_rows: usize,
 }
 
 fn extract_survival_table_cohorts_with_accounting(
     table: &curvebook_doc::SurvivalTable,
     indices: &[usize],
-    event_code: Option<f64>,
-    censored_code: Option<f64>,
-    treat_other_as: SurvivalOtherValuePolicy,
+    coding: &ResolvedSurvivalStatusCoding,
 ) -> Result<SurvivalTableExtraction, StatsError> {
-    let use_default_policy = event_code.is_none() && censored_code.is_none() && treat_other_as == SurvivalOtherValuePolicy::Exclude;
+    coding.validate()?;
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
     let mut time_non_num = 0_usize;
     let mut counted_time_non_num = vec![false; table.row_count()];
     let mut counted_time_neg = vec![false; table.row_count()];
     let mut neg_by_cohort = vec![0_usize; indices.len()];
+    let mut unknown_status_rows = 0_usize;
     let mut cohort_non_num = vec![0_usize; indices.len()];
 
     for (row, tc) in table.times.iter().enumerate() {
@@ -191,21 +234,20 @@ fn extract_survival_table_cohorts_with_accounting(
                 continue;
             }
             let t = curvebook_math::normalize_zero(t_raw);
-            let Some(st) = status_cell.active_number() else {
-                cohort_non_num[pos] += 1;
-                accounting.ignored_non_numeric_cells += 1;
-                record_omitted_row_reason(&mut accounting, false, true, false);
-                continue;
-            };
-            let parsed_status = if use_default_policy {
-                parse_default_survival_status(table, st)?
-            } else {
-                parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)?
-            };
-            if let Some(status) = parsed_status {
-                obs.push(SurvivalObservation { row, time: t, status });
-            } else {
-                record_omitted_row_reason(&mut accounting, false, false, true);
+            match coding.parse_cell(status_cell)? {
+                SurvivalCellStatus::Status(status) => obs.push(SurvivalObservation { row, time: t, status }),
+                SurvivalCellStatus::UnknownExcluded => {
+                    unknown_status_rows += 1;
+                    record_omitted_row_reason(&mut accounting, false, false, true);
+                }
+                SurvivalCellStatus::NonNumericIgnored => {
+                    cohort_non_num[pos] += 1;
+                    accounting.ignored_non_numeric_cells += 1;
+                    record_omitted_row_reason(&mut accounting, false, true, false);
+                }
+                SurvivalCellStatus::Missing => {
+                    record_omitted_row_reason(&mut accounting, false, false, false);
+                }
             }
         }
 
@@ -221,7 +263,7 @@ fn extract_survival_table_cohorts_with_accounting(
             let s_missing = sc.is_none_or(|c| c.excluded || c.is_empty());
             let t_missing = tc.is_none_or(|c| c.excluded || c.is_empty());
             if s_missing || t_missing {
-                let s_non_num = sc.is_some_and(is_ignored_non_numeric_cell);
+                let s_non_num = sc.is_some_and(|c| coding.is_ignored_non_numeric_status(c));
                 let t_non_num = tc.is_some_and(is_ignored_non_numeric_cell);
                 if s_non_num {
                     cohort_non_num[pos] += 1;
@@ -256,7 +298,7 @@ fn extract_survival_table_cohorts_with_accounting(
         .filter(|(_, count)| *count > 0)
         .map(|(&c_idx, count)| (table.cohorts[c_idx].title.clone(), count))
         .collect();
-    Ok(SurvivalTableExtraction { cohorts: list, accounting, ignored_non_numeric, negative_time_rows, negative_time_by_cohort })
+    Ok(SurvivalTableExtraction { cohorts: list, accounting, ignored_non_numeric, negative_time_rows, negative_time_by_cohort, unknown_status_rows })
 }
 
 fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) -> Result<MvKmSpec<'a>, StatsError> {
@@ -266,6 +308,7 @@ fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) ->
         mv_group_column,
         event_code,
         censored_code,
+        status_codes,
         treat_other_as,
         mv_status_columns,
         mv_group_columns,
@@ -281,7 +324,7 @@ fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) ->
         mv_group_column: *mv_group_column,
         mv_status_columns,
         mv_group_columns,
-        status_coding: SurvivalStatusCoding { event_code: *event_code, censored_code: *censored_code, treat_other_as: *treat_other_as },
+        status_coding: ResolvedSurvivalStatusCoding::from_spec(*event_code, *censored_code, status_codes.as_ref(), *treat_other_as),
     })
 }
 
@@ -323,11 +366,12 @@ struct ExtractedKmSheet {
     multi_status: bool,
     negative_time_rows: usize,
     negative_time_by_cohort: Vec<(String, usize)>,
+    unknown_status_rows: usize,
     resolved_kind: Option<AnalysisKind>,
 }
 
 fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: &SurvivalAnalysisSpec) -> Result<ExtractedKmSheet, StatsError> {
-    let SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, treat_other_as, .. } = surv_spec else {
+    let SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, status_codes, treat_other_as, .. } = surv_spec else {
         return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: sheet.archetype.kind() });
     };
     match &sheet.archetype {
@@ -336,7 +380,8 @@ fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spe
             if indices.is_empty() {
                 return Err(StatsError::EmptyInput);
             }
-            let ext = extract_survival_table_cohorts_with_accounting(table, &indices, *event_code, *censored_code, *treat_other_as)?;
+            let coding = ResolvedSurvivalStatusCoding::for_survival_table(table, *event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
+            let ext = extract_survival_table_cohorts_with_accounting(table, &indices, &coding)?;
             let cohorts = ext.cohorts.into_iter().map(|(i, l, o)| (i, l, o, None)).collect();
             Ok(ExtractedKmSheet {
                 cohorts,
@@ -345,6 +390,7 @@ fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spe
                 multi_status: false,
                 negative_time_rows: ext.negative_time_rows,
                 negative_time_by_cohort: ext.negative_time_by_cohort,
+                unknown_status_rows: ext.unknown_status_rows,
                 resolved_kind: None,
             })
         }
@@ -370,6 +416,7 @@ fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spe
                 multi_status: mv_ext.multi_status,
                 negative_time_rows: mv_ext.negative_time_rows,
                 negative_time_by_cohort: mv_ext.negative_time_by_cohort,
+                unknown_status_rows: mv_ext.unknown_status_rows,
                 resolved_kind,
             })
         }
@@ -428,6 +475,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             multiplicity,
             event_code: _,
             censored_code: _,
+            status_codes: _,
             treat_other_as: _,
             ratio_median_ci,
             compute_rmst,
@@ -442,6 +490,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 multi_status,
                 negative_time_rows,
                 negative_time_by_cohort,
+                unknown_status_rows,
                 resolved_kind,
             } = extract_km_cohorts_for_sheet(sheet, spec, surv_spec)?;
 
@@ -642,10 +691,12 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 "Kaplan-Meier assumes non-informative censoring; medians cannot be estimated if survival remains above 0.5.",
             ));
             append_omitted_cohorts_checklist_and_footnote(&mut out, &omitted_cohorts);
-            append_survival_time_notes(
+            append_survival_input_notes(
                 &mut out,
                 negative_time_rows,
                 &negative_time_by_cohort,
+                unknown_status_rows,
+                &accounting,
                 cohort_obs.iter().flatten().any(|o| o.time == 0.0 && o.status == curvebook_doc::SurvivalStatus::Event),
             );
             append_listwise_filtered_checklist_and_footnote(&mut out, "Kaplan-Meier survival", omitted_rows, total_kept);
@@ -668,12 +719,14 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             ci_method,
             event_code,
             censored_code,
+            status_codes,
             treat_other_as,
         } => {
             let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
                 return Err(StatsError::IncompatibleTable { analysis: "Cox proportional hazards", actual: sheet.archetype.kind() });
             };
             validate_selected_data_sets(&spec.selected_data_sets, mv.variables.len())?;
+            let status_coding = ResolvedSurvivalStatusCoding::from_spec(*event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
             let extraction = build_cox_design_subjects(
                 mv,
                 &CoxDesignSpec {
@@ -684,7 +737,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     formula: formula.as_ref(),
                     nested_comparison: nested_comparison.as_ref(),
                     covariate_profiles,
-                    status_coding: SurvivalStatusCoding { event_code: *event_code, censored_code: *censored_code, treat_other_as: *treat_other_as },
+                    status_coding,
                 },
             )?;
             let mut cox = cox_ph_regression(&extraction.subjects, &extraction.pred_names, *tie_method, confidence)?;
@@ -745,7 +798,14 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             accounting.censored = Some(cox.n_subjects.saturating_sub(cox.n_events));
             let omitted_rows = accounting.rows_omitted();
             out.observation_accounting = Some(accounting);
-            append_survival_time_notes(&mut out, extraction.negative_time_rows, &[], extraction.subjects.iter().any(|s| s.time == 0.0 && s.event));
+            append_survival_input_notes(
+                &mut out,
+                extraction.negative_time_rows,
+                &[],
+                extraction.unknown_status_rows,
+                &accounting,
+                extraction.subjects.iter().any(|s| s.time == 0.0 && s.event),
+            );
             append_listwise_filtered_checklist_and_footnote(&mut out, "Cox proportional hazards", omitted_rows, extraction.subjects.len());
             append_ignored_text_checklist_and_footnote(&mut out, "Cox proportional hazards", &extraction.ignored_non_numeric);
             let cox_times: Vec<f64> = extraction.subjects.iter().map(|s| s.time).collect();
@@ -784,10 +844,12 @@ fn validate_km_multiplicity_targets(indices: &[usize], multiplicity: &curvebook_
     }
 }
 
-fn append_survival_time_notes(
+fn append_survival_input_notes(
     out: &mut ResultSheet,
     negative_time_rows: usize,
     negative_time_by_cohort: &[(String, usize)],
+    unknown_status_rows: usize,
+    accounting: &ObservationAccounting,
     has_zero_time_event: bool,
 ) {
     if negative_time_rows > 0 {
@@ -812,6 +874,32 @@ fn append_survival_time_notes(
         if let Some(tab) = out.tabs.first_mut() {
             tab.footnotes.push(msg);
         }
+    }
+    if unknown_status_rows > 0 {
+        let msg = format!("{unknown_status_rows} row(s) with unrecognized survival status codes were omitted under the Exclude policy.");
+        out.checklist.push(checklist_item(
+            "Unknown survival status codes",
+            ChecklistStatus::Warn,
+            Some(format!("{unknown_status_rows} row(s) omitted (unknown status)")),
+            msg.clone(),
+        ));
+        if let Some(tab) = out.tabs.first_mut() {
+            tab.footnotes.push(msg);
+        }
+    }
+    let omitted = accounting.rows_omitted();
+    if omitted > 0 || negative_time_rows > 0 || unknown_status_rows > 0 {
+        let total = accounting.analyzed.saturating_add(omitted);
+        let summary = format!(
+            "total = {total}, analyzed = {}, omitted = {omitted} (blank/missing = {}, excluded = {}, unknown status = {unknown_status_rows}, negative time = {negative_time_rows}, non-numeric = {})",
+            accounting.analyzed, accounting.omitted_missing, accounting.omitted_excluded, accounting.omitted_non_numeric,
+        );
+        out.checklist.push(checklist_item(
+            "Survival input accounting",
+            if negative_time_rows > 0 || unknown_status_rows > 0 { ChecklistStatus::Warn } else { ChecklistStatus::Info },
+            Some(summary.clone()),
+            format!("Total input accounting: {summary}."),
+        ));
     }
     if has_zero_time_event {
         out.checklist.push(checklist_item(

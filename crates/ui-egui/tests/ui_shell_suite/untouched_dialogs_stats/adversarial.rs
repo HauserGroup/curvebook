@@ -236,6 +236,7 @@ fn build_bounds_and_precision_cases() -> Vec<StatsDialogCase> {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
+                status_codes: None,
                 ratio_median_ci: true,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),

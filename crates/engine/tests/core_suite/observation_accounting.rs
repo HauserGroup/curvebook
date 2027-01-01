@@ -531,6 +531,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             event_code: Some(1.0),
             censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -620,6 +621,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             event_code: Some(1.0),
             censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -647,6 +649,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             event_code: Some(1.0),
             censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
         }),
     );
     for id in ["res-km-mv", "res-cox"] {
@@ -1212,4 +1215,79 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
     let run_err = ct_session.execute("analysis.run", json!({ "spec": ct_spec })).expect_err("decimal contingency table must fail");
     assert_eq!(run_err.code, ErrorCode::BadInput);
     assert!(run_err.message().contains("whole-number raw counts") && run_err.message().contains("percentages"), "msg={}", run_err.message());
+}
+
+#[test]
+fn survival_engine_commands_accept_typed_codes_and_reject_collisions_and_blanks() {
+    let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    mv.variables[2].title = String::from("Dose");
+    for (r, (t, s, x)) in [(1.0, "dead", 0.0), (2.0, "alive", 1.0), (3.0, "dead", 2.0), (4.0, "alive", 3.0), (5.0, "lost", 4.0), (-1.0, "dead", 5.0)]
+        .into_iter()
+        .enumerate()
+    {
+        mv.variables[0].cells[r] = Cell::number(t);
+        mv.variables[1].cells[r] = Cell::text(s);
+        mv.variables[2].cells[r] = Cell::number(x);
+    }
+    let ds = DataSheet::new("mv-surv-codes", "MvSurvCodes", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut session = session_with("SurvCodes", vec![ds]);
+
+    // 1. Typed string event_code / censored_code work directly in analysis.run for KM and Cox PH.
+    let km_ok = session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "res-km-typed",
+                "source_sheet_id": "mv-surv-codes",
+                "kind": "kaplan_meier",
+                "mv_time_column": 0,
+                "mv_status_column": 1,
+                "event_code": "dead",
+                "censored_code": "alive"
+            }),
+        )
+        .expect("KM text status codes via engine command");
+    let km_id = km_ok.payload["sheet_id"].as_str().unwrap_or("res-km-typed");
+    let km_acc = rs(&session, km_id).observation_accounting().expect("km accounting");
+    assert_eq!((km_acc.analyzed, km_acc.events, km_acc.censored, km_acc.omitted_invalid), (4, Some(2), Some(2), 2));
+
+    let cox_ok = session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "res-cox-typed",
+                "source_sheet_id": "mv-surv-codes",
+                "kind": "cox_ph",
+                "time_column": 0,
+                "status_column": 1,
+                "predictor_columns": [2],
+                "event_code": "dead",
+                "censored_code": "alive"
+            }),
+        )
+        .expect("Cox text status codes via engine command");
+    let cox_id = cox_ok.payload["sheet_id"].as_str().unwrap_or("res-cox-typed");
+    let cox_acc = rs(&session, cox_id).observation_accounting().expect("cox accounting");
+    assert_eq!((cox_acc.analyzed, cox_acc.events, cox_acc.censored, cox_acc.omitted_invalid), (4, Some(2), Some(2), 2));
+
+    // 2. Reject empty/whitespace text and collisions (text, numeric, and cross-type `1.0` vs `"1"`).
+    for (ev, cen) in [(json!("   "), json!("alive")), (json!("event"), json!("Event")), (json!(1.0), json!(1.0)), (json!(1.0), json!("1"))] {
+        let err = session
+            .execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "mv-surv-codes",
+                    "kind": "kaplan_meier",
+                    "mv_time_column": 0,
+                    "mv_status_column": 1,
+                    "event_code": ev,
+                    "censored_code": cen
+                }),
+            )
+            .expect_err("invalid or colliding status codes must fail");
+        assert_eq!(err.code, ErrorCode::BadInput, "{err:?}");
+    }
 }

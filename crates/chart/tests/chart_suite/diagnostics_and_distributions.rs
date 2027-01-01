@@ -354,24 +354,17 @@ fn logistic_roc_tab_calibration_and_cox_profiles_and_residuals_compile_cleanly()
         reference_levels: vec![(3, String::from("Ctrl"))],
         tie_method: CoxTieMethod::Efron,
         formula: None,
-        covariate_profiles: vec![
-            CovariateProfile {
-                label: String::from("Young Drug"),
-                numeric_values: vec![(2, 48.0)],
-                categorical_values: vec![(3, String::from("Drug"))],
-            },
-            CovariateProfile {
-                label: String::from("Older Ctrl"),
-                numeric_values: vec![(2, 68.0)],
-                categorical_values: vec![(3, String::from("Ctrl"))],
-            },
-        ],
+        covariate_profiles: [("Young Drug", 48.0, "Drug"), ("Older Ctrl", 68.0, "Ctrl")]
+            .into_iter()
+            .map(|(l, a, g)| CovariateProfile { label: l.into(), numeric_values: vec![(2, a)], categorical_values: vec![(3, g.into())] })
+            .collect(),
         nested_comparison: None,
         emit_cox_snell_residuals: true,
         ci_method: Default::default(),
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     };
     let cox_an = AnalysisSpec::new(SheetId::new("res-cox"), cox_ds.id.clone(), AnalysisKind::Survival(cox_spec.clone()))?;
     let cox_res = run_survival_analysis(&cox_ds, &cox_an, &cox_spec)?;
@@ -1018,6 +1011,7 @@ fn cox_ph_baseline_and_covariate_survival_curves_compile() -> TestResult {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     };
     let analysis_spec = AnalysisSpec::new(SheetId::new("res-cox"), ds.id.clone(), AnalysisKind::Survival(cox_spec.clone()))?;
     let cox_res = run_survival_analysis(&ds, &analysis_spec, &cox_spec)?;
@@ -1264,6 +1258,7 @@ fn fa_sec09_09_survival_censoring_nan_and_contingency_log() -> TestResult {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),

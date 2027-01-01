@@ -129,6 +129,7 @@ fn cox_spec(time_column: usize, status_column: usize, predictor_columns: Vec<usi
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     })
 }
 
@@ -399,6 +400,7 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),

@@ -2515,6 +2515,7 @@ fn insert_column_remaps_glm_cox_km_and_factorial_formulas_and_expansion_clears_s
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     );
     add_result(
@@ -2538,6 +2539,7 @@ fn insert_column_remaps_glm_cox_km_and_factorial_formulas_and_expansion_clears_s
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: vec![1, 2],
             mv_group_columns: vec![3, 4],
@@ -2734,6 +2736,7 @@ fn engine_audit_regressions_remapping_clone_mv_and_checkpoints() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     );
     let mut mv_s = Session::from_document(mv_doc);

@@ -500,6 +500,7 @@ proptest! {
                 event_code: Some(2.0),
                 censored_code: Some(3.0),
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
+                status_codes: None,
             }),
         )
         .unwrap();

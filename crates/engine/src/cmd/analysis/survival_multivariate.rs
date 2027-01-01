@@ -1,10 +1,10 @@
 //! Survival analysis, competing risks, ROC, GLM, simple logistic, PCA, correlation, clustering, MI, and MANOVA.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellValue, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, CorrelationMethod,
-    CoxTieMethod, ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec,
-    PcaRetentionRule, RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, VariableColumn, VariableRole,
-    XyTable,
+    AnalysisKind, AnalysisSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, CorrelationMethod, CoxTieMethod,
+    ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, PcaRetentionRule,
+    RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalStatusCode, SurvivalStatusCodes,
+    VariableColumn, VariableRole, XyTable,
 };
 use serde_json::Value;
 
@@ -102,7 +102,15 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
                 return Err(bad_input(format!("`plot_segments` ({seg}) must be in 1..={}", SimpleLogisticSpec::MAX_PLOT_SEGMENTS)));
             }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, compute_rmst, rmst_horizon, .. }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            multiplicity,
+            compute_rmst,
+            rmst_horizon,
+            event_code,
+            censored_code,
+            status_codes,
+            ..
+        }) => {
             super::compare_groups::validate_multiplicity_spec_semantics(multiplicity, true, true)?;
             if *compute_rmst && rmst_horizon.is_none() {
                 return Err(bad_input("`rmst_horizon` is required when `compute_rmst` is true; enter a finite positive time horizon (tau > 0)"));
@@ -112,6 +120,10 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
             {
                 return Err(bad_input("`rmst_horizon` must be a finite positive time horizon (tau > 0)"));
             }
+            validate_survival_status_pair(*event_code, *censored_code, status_codes.as_ref())?;
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { event_code, censored_code, status_codes, .. }) => {
+            validate_survival_status_pair(*event_code, *censored_code, status_codes.as_ref())?;
         }
         AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() => {
             return Err(bad_input("`gray_rho` must be finite"));
@@ -121,16 +133,106 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
     Ok(())
 }
 
-fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize, event_code: f64, censored_code: f64) -> bool {
+fn validate_survival_status_pair(
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
+    status_codes: Option<&SurvivalStatusCodes>,
+) -> Result<(), EngineError> {
+    let ev = status_codes.and_then(|sc| sc.event.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)));
+    let cen = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)));
+    if !ev.is_valid() {
+        return Err(bad_input("`event_code` must be a finite number or non-empty text"));
+    }
+    if !cen.is_valid() {
+        return Err(bad_input("`censored_code` must be a finite number or non-empty text"));
+    }
+    if ev.conflicts_with(&cen) {
+        return Err(bad_input(format!("`event_code` ({}) and `censored_code` ({}) must be distinct", ev.display_label(), cen.display_label())));
+    }
+    Ok(())
+}
+
+fn apply_survival_code_override(
+    raw: &Value,
+    field_name: &str,
+    legacy_slot: &mut Option<f64>,
+    typed_slot: &mut Option<SurvivalStatusCode>,
+) -> Result<(), EngineError> {
+    if raw.is_null() {
+        *legacy_slot = None;
+        *typed_slot = None;
+        return Ok(());
+    }
+    if let Some(n) = raw.as_f64() {
+        if !n.is_finite() {
+            return Err(bad_input(format!("`{field_name}` must be finite")));
+        }
+        *legacy_slot = Some(n);
+        *typed_slot = None;
+        return Ok(());
+    }
+    if let Some(s) = raw.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(bad_input(format!("`{field_name}` must not be empty or whitespace")));
+        }
+        *legacy_slot = None;
+        *typed_slot = Some(SurvivalStatusCode::Text(trimmed.to_owned()));
+        return Ok(());
+    }
+    Err(bad_input(format!("`{field_name}` must be a finite number, non-empty string, or null")))
+}
+
+fn apply_survival_status_overrides(
+    norm: &Value,
+    event_code: &mut Option<f64>,
+    censored_code: &mut Option<f64>,
+    status_codes: &mut Option<SurvivalStatusCodes>,
+) -> Result<(), EngineError> {
+    let touched = norm.get("status_codes").is_some() || norm.get("event_code").is_some() || norm.get("censored_code").is_some();
+    if !touched {
+        return Ok(());
+    }
+    let mut next_typed = status_codes.clone().unwrap_or_default();
+    if let Some(raw_sc) = norm.get("status_codes") {
+        if raw_sc.is_null() {
+            next_typed = SurvivalStatusCodes::default();
+        } else {
+            next_typed =
+                serde_json::from_value::<SurvivalStatusCodes>(raw_sc.clone()).map_err(|err| bad_input(format!("invalid `status_codes`: {err}")))?;
+            if let Some(ev) = &next_typed.event
+                && !ev.is_valid()
+            {
+                return Err(bad_input("`status_codes.event` must be a finite number or non-empty text"));
+            }
+            if let Some(cen) = &next_typed.censored
+                && !cen.is_valid()
+            {
+                return Err(bad_input("`status_codes.censored` must be a finite number or non-empty text"));
+            }
+        }
+    }
+    if let Some(raw_ev) = norm.get("event_code") {
+        apply_survival_code_override(raw_ev, "event_code", event_code, &mut next_typed.event)?;
+    }
+    if let Some(raw_cen) = norm.get("censored_code") {
+        apply_survival_code_override(raw_cen, "censored_code", censored_code, &mut next_typed.censored)?;
+    }
+    *status_codes = (!next_typed.is_empty()).then_some(next_typed);
+    validate_survival_status_pair(*event_code, *censored_code, status_codes.as_ref())
+}
+
+fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize, event: &SurvivalStatusCode, censored: &SurvivalStatusCode) -> bool {
     let Some(var) = mv.variables.get(col_idx) else { return false };
     let mut count = 0_usize;
     for cell in &var.cells {
         if cell.excluded || cell.is_empty() {
             continue;
         }
-        match cell.value {
-            CellValue::Number(v) if v.is_finite() && (v == event_code || v == censored_code) => count += 1,
-            _ => return false,
+        if event.matches_cell(cell) || censored.matches_cell(cell) {
+            count += 1;
+        } else {
+            return false;
         }
     }
     count > 0
@@ -145,12 +247,16 @@ pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[us
         mv_group_columns,
         event_code,
         censored_code,
+        status_codes,
         ..
     } = surv
     else {
         return;
     };
-    let (event_code, censored_code) = (*event_code, *censored_code);
+    let (ev_code, cen_code) = match status_codes.as_ref() {
+        Some(sc) => (sc.resolve_event(*event_code), sc.resolve_censored(*censored_code)),
+        None => (SurvivalStatusCode::Number(event_code.unwrap_or(1.0)), SurvivalStatusCode::Number(censored_code.unwrap_or(0.0))),
+    };
     let n_vars = mv.variables.len();
     if mv_time_column.is_some_and(|t| t >= n_vars)
         || mv_status_column.is_some_and(|s| s >= n_vars)
@@ -160,8 +266,6 @@ pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[us
     {
         return;
     }
-    let ev_code = event_code.unwrap_or(1.0);
-    let cen_code = censored_code.unwrap_or(0.0);
     let was_time_none = mv_time_column.is_none();
     let has_explicit_status = mv_status_column.is_some() || !mv_status_columns.is_empty();
     let has_explicit_group = mv_group_column.is_some() || !mv_group_columns.is_empty();
@@ -171,7 +275,7 @@ pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[us
         let candidates: Vec<usize> = pool
             .iter()
             .copied()
-            .filter(|&i| Some(i) != *mv_time_column && !is_group_col(i) && is_binary_status_col(mv, i, ev_code, cen_code))
+            .filter(|&i| Some(i) != *mv_time_column && !is_group_col(i) && is_binary_status_col(mv, i, &ev_code, &cen_code))
             .collect();
         let preferred = candidates.iter().copied().find(|&i| {
             mv.variables.get(i).is_some_and(|v| {
@@ -481,6 +585,7 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
                     | "mv_group_column"
                     | "event_code"
                     | "censored_code"
+                    | "status_codes"
                     | "treat_other_as"
                     | "ratio_median_ci"
                     | "mv_status_columns"
@@ -504,6 +609,7 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
                 | "ci_method"
                 | "event_code"
                 | "censored_code"
+                | "status_codes"
                 | "treat_other_as"
         ),
         _ => false,
@@ -598,6 +704,7 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
             event_code: None,
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
+            status_codes: None,
         }),
         "roc" => AnalysisKind::RocCurve(RocSpec::default()),
         "glm" | "linear_glm" | "multiple_linear" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Linear)),
@@ -640,8 +747,9 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
 pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::Survival(spec) => match spec {
-            SurvivalAnalysisSpec::KaplanMeier { multiplicity, treat_other_as, reference_group, .. } => {
+            SurvivalAnalysisSpec::KaplanMeier { multiplicity, event_code, censored_code, status_codes, treat_other_as, reference_group, .. } => {
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
+                apply_survival_status_overrides(norm, event_code, censored_code, status_codes)?;
                 apply_multiplicity_override(multiplicity, norm, true, true)?;
                 if let Some(val) = norm.get("reference_group") {
                     *reference_group = if val.is_null() {
@@ -651,11 +759,21 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
                     };
                 }
             }
-            SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, tie_method, ci_method, treat_other_as, .. } => {
+            SurvivalAnalysisSpec::CoxProportionalHazards {
+                reference_levels,
+                tie_method,
+                ci_method,
+                event_code,
+                censored_code,
+                status_codes,
+                treat_other_as,
+                ..
+            } => {
                 apply_reference_levels(norm, reference_levels)?;
                 apply_enum_field(norm, "tie_method", tie_method, "Cox `tie_method`")?;
                 apply_enum_field(norm, "ci_method", ci_method, "Cox `ci_method`")?;
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "Cox `treat_other_as`")?;
+                apply_survival_status_overrides(norm, event_code, censored_code, status_codes)?;
             }
         },
         AnalysisKind::RocCurve(spec) => {
@@ -742,6 +860,7 @@ pub(super) fn default_km_survival() -> SurvivalAnalysisSpec {
         event_code: None,
         censored_code: None,
         treat_other_as: SurvivalOtherValuePolicy::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

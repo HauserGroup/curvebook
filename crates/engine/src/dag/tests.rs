@@ -798,6 +798,7 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     };
     doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-cox-prof", "mv-excl", AnalysisKind::Survival(cox_spec)).unwrap()).unwrap()).unwrap();
 
@@ -847,6 +848,7 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

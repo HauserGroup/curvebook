@@ -27,7 +27,9 @@
 //! - Klein, J. P., & Moeschberger, M. L. (2003). *Survival Analysis: Techniques for Censored and
 //!   Truncated Data* (2nd ed.). Springer.
 
-use curvebook_doc::{CoxTieMethod, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus};
+use curvebook_doc::{
+    Cell, CellValue, CoxTieMethod, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus, SurvivalStatusCode, SurvivalStatusCodes,
+};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_two_sided_isf;
@@ -111,6 +113,138 @@ pub fn parse_survival_status_with_policy(
         SurvivalOtherValuePolicy::Exclude => Ok(None),
         SurvivalOtherValuePolicy::Censor => Ok(Some(SurvivalStatus::Censored)),
         SurvivalOtherValuePolicy::Event => Ok(Some(SurvivalStatus::Event)),
+    }
+}
+
+/// Classification of a single survival status cell under a [`ResolvedSurvivalStatusCoding`] (`R39.23`, `SC-A6.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurvivalCellStatus {
+    /// Cell matched an event or censored code (or was mapped by `treat_other_as`).
+    Status(SurvivalStatus),
+    /// Cell held an active value matching neither code under [`SurvivalOtherValuePolicy::Exclude`].
+    UnknownExcluded,
+    /// Cell held non-numeric text inside a purely numeric-coded status column (ignored non-numeric cell).
+    NonNumericIgnored,
+    /// Cell was blank/empty, whitespace-only text, or masked out by `excluded`.
+    Missing,
+}
+
+/// Resolved typed event/censor status codes and fallback policy for KM and Cox PH (`R39.23`, `SC-A6.4`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSurvivalStatusCoding {
+    /// Effective typed event code (defaults to `Number(1.0)`).
+    pub event: SurvivalStatusCode,
+    /// Effective typed censored code (defaults to `Number(0.0)`).
+    pub censored: SurvivalStatusCode,
+    /// Policy for active values matching neither `event` nor `censored`.
+    pub treat_other_as: SurvivalOtherValuePolicy,
+    /// `true` when no explicit codes or non-default policy were provided (preserves strict legacy 0/1 rejection).
+    pub legacy_strict: bool,
+}
+
+impl ResolvedSurvivalStatusCoding {
+    /// Resolve effective status coding from optional legacy numeric fields and optional typed overrides.
+    #[must_use]
+    pub fn from_spec(
+        event_code: Option<f64>,
+        censored_code: Option<f64>,
+        status_codes: Option<&SurvivalStatusCodes>,
+        treat_other_as: SurvivalOtherValuePolicy,
+    ) -> Self {
+        let has_typed_override = status_codes.is_some_and(|sc| sc.event.is_some() || sc.censored.is_some());
+        let event = status_codes.and_then(|sc| sc.event.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)));
+        let censored = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)));
+        let legacy_strict =
+            !has_typed_override && event_code.is_none() && censored_code.is_none() && treat_other_as == SurvivalOtherValuePolicy::Exclude;
+        Self { event, censored, treat_other_as, legacy_strict }
+    }
+
+    /// Resolve effective status coding for a [`curvebook_doc::SurvivalTable`], honoring the table's
+    /// stored integer codes when the analysis spec uses legacy defaults.
+    #[must_use]
+    pub fn for_survival_table(
+        table: &curvebook_doc::SurvivalTable,
+        event_code: Option<f64>,
+        censored_code: Option<f64>,
+        status_codes: Option<&SurvivalStatusCodes>,
+        treat_other_as: SurvivalOtherValuePolicy,
+    ) -> Self {
+        let has_typed_override = status_codes.is_some_and(|sc| sc.event.is_some() || sc.censored.is_some());
+        let use_table_defaults =
+            !has_typed_override && event_code.is_none() && censored_code.is_none() && treat_other_as == SurvivalOtherValuePolicy::Exclude;
+        let (eff_ev, eff_cens) =
+            if use_table_defaults { (Some(table.event_code as f64), Some(table.censored_code as f64)) } else { (event_code, censored_code) };
+        let mut resolved = Self::from_spec(eff_ev, eff_cens, status_codes, treat_other_as);
+        resolved.legacy_strict = use_table_defaults;
+        resolved
+    }
+
+    /// Return `true` when either configured code matches text tokens.
+    #[must_use]
+    pub fn has_text_code(&self) -> bool {
+        matches!(self.event, SurvivalStatusCode::Text(_)) || matches!(self.censored, SurvivalStatusCode::Text(_))
+    }
+
+    /// Validate that both codes are well-formed (finite number or non-empty trimmed text) and distinct.
+    pub fn validate(&self) -> Result<(), StatsError> {
+        if !self.event.is_valid() {
+            return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: self.event.as_number().unwrap_or(f64::NAN) });
+        }
+        if !self.censored.is_valid() {
+            return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: self.censored.as_number().unwrap_or(f64::NAN) });
+        }
+        if self.event.conflicts_with(&self.censored) {
+            return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: self.event.as_number().unwrap_or(f64::NAN) });
+        }
+        Ok(())
+    }
+
+    /// Return `true` when `cell` holds an unexcluded active value matching either configured code.
+    #[must_use]
+    pub fn matches_any_code(&self, cell: &Cell) -> bool {
+        self.event.matches_cell(cell) || self.censored.matches_cell(cell)
+    }
+
+    /// Return `true` when `cell` is non-empty text (or non-finite number) that should be counted as
+    /// an ignored non-numeric cell inside a purely numeric-coded status column.
+    #[must_use]
+    pub fn is_ignored_non_numeric_status(&self, cell: &Cell) -> bool {
+        if self.has_text_code() || cell.excluded {
+            return false;
+        }
+        matches!(&cell.value, CellValue::Text(s) if !s.trim().is_empty()) || matches!(&cell.value, CellValue::Number(v) if !v.is_finite())
+    }
+
+    /// Classify a single survival status cell, enforcing validation and collision rejection.
+    pub fn parse_cell(&self, cell: &Cell) -> Result<SurvivalCellStatus, StatsError> {
+        self.validate()?;
+        if cell.excluded || cell.is_empty() {
+            return Ok(SurvivalCellStatus::Missing);
+        }
+        if matches!(&cell.value, CellValue::Text(s) if s.trim().is_empty()) {
+            return Ok(SurvivalCellStatus::Missing);
+        }
+        if self.event.matches_cell(cell) {
+            return Ok(SurvivalCellStatus::Status(SurvivalStatus::Event));
+        }
+        if self.censored.matches_cell(cell) {
+            return Ok(SurvivalCellStatus::Status(SurvivalStatus::Censored));
+        }
+        if let CellValue::Number(v) = cell.value {
+            if !v.is_finite() {
+                return Err(StatsError::InvalidParameter { name: "survival_status", value: v });
+            }
+            if self.legacy_strict {
+                return Err(StatsError::InvalidParameter { name: "survival_status", value: v });
+            }
+        } else if !self.has_text_code() {
+            return Ok(SurvivalCellStatus::NonNumericIgnored);
+        }
+        match self.treat_other_as {
+            SurvivalOtherValuePolicy::Exclude => Ok(SurvivalCellStatus::UnknownExcluded),
+            SurvivalOtherValuePolicy::Censor => Ok(SurvivalCellStatus::Status(SurvivalStatus::Censored)),
+            SurvivalOtherValuePolicy::Event => Ok(SurvivalCellStatus::Status(SurvivalStatus::Event)),
+        }
     }
 }
 

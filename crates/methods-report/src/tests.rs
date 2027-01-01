@@ -5,13 +5,10 @@ use curvebook_doc::{
 };
 
 use super::describe_groups::{append_welch_posthoc_runs, describe_dunn_multiplicity_runs, describe_multiplicity_runs};
-use super::describe_models::describe_survival_pairwise_runs;
-use super::render::append_md_text;
-use super::*;
+use super::{describe_models::describe_survival_pairwise_runs, render::append_md_text, *};
 
 fn dual_fnv1a(bytes: &[u8]) -> (usize, u64, u64) {
-    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut h2: u64 = 0xaf63_bd4c_8601_b7df;
+    let (mut h1, mut h2): (u64, u64) = (0xcbf2_9ce4_8422_2325, 0xaf63_bd4c_8601_b7df);
     for &b in bytes {
         h1 ^= u64::from(b);
         h1 = h1.wrapping_mul(0x0100_0000_01b3);
@@ -619,6 +616,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -799,6 +797,7 @@ fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dis
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -927,6 +926,7 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
             event_code: None,
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Censor,
+            status_codes: None,
             reference_levels: Default::default(),
         }),
     )?;
@@ -1452,49 +1452,5 @@ fn descriptive_methods_report_standard_presets_and_custom_subset() -> Result<(),
     };
     let custom_text = render("res-custom", custom)?;
     assert!(custom_text.contains("A customized metric subset was displayed (8 metric group(s) hidden)."), "{custom_text}");
-    Ok(())
-}
-
-#[test]
-fn cox_non_nested_lrt_omission_is_honest() -> Result<(), Box<dyn std::error::Error>> {
-    use curvebook_doc::{ModelFormulaSpec, SurvivalAnalysisSpec};
-    let mut doc = ProjectDocument::new("Survival Sibling Honesty")?;
-    let ds = DataSheet::new("col-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?))?;
-    doc.add_data_sheet(ds)?;
-    let mut cox_rs = ResultSheet::new(AnalysisSpec::new(
-        "r-cox",
-        "col-1",
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 0,
-            status_column: 1,
-            predictor_columns: vec![0, 1],
-            reference_levels: Vec::new(),
-            tie_method: curvebook_doc::CoxTieMethod::Efron,
-            formula: None,
-            covariate_profiles: Vec::new(),
-            nested_comparison: Some(ModelFormulaSpec::default()),
-            emit_cox_snell_residuals: false,
-            ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
-            treat_other_as: Default::default(),
-        }),
-    )?)?;
-    cox_rs.status = ResultStatus::UpToDate;
-    cox_rs.tabs.push(ResultTab {
-        id: String::from("cox-nested-comparison"),
-        title: String::from("Nested Cox"),
-        kind: ResultTabKind::ModelComparison,
-        column_headers: vec![String::from("Value")],
-        row_labels: Vec::new(),
-        rows: Vec::new(),
-        footnotes: vec![String::from("Nested Cox LRT omitted because models are not nested.")],
-    });
-    doc.add_result_sheet(cox_rs)?;
-    let cox_txt = generate_methods_report_with_scope(&doc, &SheetId::new("r-cox"), ReportFormat::PlainText, ReportScope::Methods)?;
-    assert!(
-        cox_txt.contains("omitted because the candidate models were not nested") && !cox_txt.contains("evaluated a partial-likelihood ratio test"),
-        "{cox_txt}"
-    );
     Ok(())
 }

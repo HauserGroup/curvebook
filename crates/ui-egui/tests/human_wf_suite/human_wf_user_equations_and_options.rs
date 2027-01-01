@@ -247,6 +247,7 @@ fn wf_human_survival_km_custom_status_coding_and_ratio_median_ci() -> TestRes {
                     event_code: Some(ev),
                     censored_code: Some(cen),
                     treat_other_as: SurvivalOtherValuePolicy::Censor,
+                    status_codes: None,
                     ratio_median_ci: true,
                     ..
                 }) if (*ev - 0.0).abs() < 1e-12 && (*cen - 1.0).abs() < 1e-12
@@ -282,6 +283,7 @@ fn wf_human_survival_km_custom_status_coding_and_ratio_median_ci() -> TestRes {
         event_code: Some(0.0),
         censored_code: Some(1.0),
         treat_other_as: SurvivalOtherValuePolicy::Censor,
+        status_codes: None,
         ratio_median_ci: true,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

@@ -14,6 +14,19 @@ fn validate_model_formula(formula: &ModelFormulaSpec) -> Result<(), DocError> {
     validate_data_sets(formula.terms.len())
 }
 
+fn validate_survival_status_codes(status_codes: Option<&crate::SurvivalStatusCodes>) -> Result<(), DocError> {
+    let Some(sc) = status_codes else { return Ok(()) };
+    for code in [sc.event.as_ref(), sc.censored.as_ref()].into_iter().flatten() {
+        if let crate::SurvivalStatusCode::Text(s) = code {
+            validate_title(s)?;
+        }
+        if !code.is_valid() {
+            return Err(DocError::EmptyIdentifier);
+        }
+    }
+    Ok(())
+}
+
 fn validate_nonlinear_spec(nl: &NonlinearFitSpec) -> Result<(), DocError> {
     validate_title(&nl.equation_id)?;
     if let Some(dsl) = &nl.custom_dsl
@@ -78,6 +91,7 @@ impl AnalysisKind {
                 formula,
                 covariate_profiles,
                 nested_comparison,
+                status_codes,
                 ..
             }) => {
                 validate_data_sets(predictor_columns.len())?;
@@ -92,6 +106,7 @@ impl AnalysisKind {
                     validate_model_formula(f)?;
                 }
                 validate_data_sets(covariate_profiles.len())?;
+                validate_survival_status_codes(status_codes.as_ref())?;
                 for profile in covariate_profiles {
                     validate_title(&profile.label)?;
                     validate_data_sets(profile.numeric_values.len())?;
@@ -101,9 +116,10 @@ impl AnalysisKind {
                     }
                 }
             }
-            Self::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_status_columns, mv_group_columns, .. }) => {
+            Self::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_status_columns, mv_group_columns, status_codes, .. }) => {
                 validate_data_sets(mv_status_columns.len())?;
                 validate_data_sets(mv_group_columns.len())?;
+                validate_survival_status_codes(status_codes.as_ref())?;
             }
             Self::GeneralizedLinearModel(glm) => {
                 validate_data_sets(glm.predictor_columns.len())?;

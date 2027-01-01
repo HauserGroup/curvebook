@@ -20,6 +20,8 @@ mod render;
 mod results;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_survival;
 
 use std::fmt::Write as _;
 
