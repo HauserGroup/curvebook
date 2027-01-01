@@ -144,9 +144,10 @@ pub(super) fn poison_analysis_spec_oob(spec: &mut AnalysisSpec, oob: usize) {
             cmh.stratum_column = Some(oob);
             cmh.count_column = Some(oob);
         }
-        AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() => {
+        AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() || tg.subject_variable.is_some() => {
             tg.mv_group_column = Some(oob);
             tg.mv_response_column = Some(oob);
+            tg.subject_variable = Some(oob);
         }
         AnalysisKind::FactorialAnova(fac) => {
             if !fac.multifactor_columns.is_empty() || fac.response_column.is_some() {
@@ -746,6 +747,7 @@ fn remap_analysis_kind_columns(
         AnalysisKind::TwoGroupComparison(spec) => {
             plan.map_opt_or_oob(&mut spec.mv_group_column, "mv_group_column", err);
             plan.map_opt_or_oob(&mut spec.mv_response_column, "mv_response_column", err);
+            plan.map_opt_or_oob(&mut spec.subject_variable, "subject_variable", err);
         }
         AnalysisKind::BlandAltman(spec) if plan.target_table_kind == TableKind::Xy && spec.xy_compare_x_vs_y.unwrap_or(plan.cols.len() == 1) => {
             spec.xy_compare_x_vs_y = Some(true);

@@ -836,6 +836,7 @@ pub(super) fn remap_analysis_spec_for_delete_columns(
         AnalysisKind::TwoGroupComparison(s) => {
             remap_opt_col_poison(plan, source_meta, &mut s.mv_group_column, "TwoGroupComparison mv_group_column", &sheet_title, warnings);
             remap_opt_col_poison(plan, source_meta, &mut s.mv_response_column, "TwoGroupComparison mv_response_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.subject_variable, "TwoGroupComparison subject_variable", &sheet_title, warnings);
         }
         AnalysisKind::BlandAltman(s) => remap_bland_altman_delete(s, &ctx, warnings),
         AnalysisKind::PassingBablok(s) => {

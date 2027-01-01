@@ -433,6 +433,9 @@ pub(super) fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut Analysi
             if !named.has(&["mv_response_column", "response_column"]) {
                 tg.mv_response_column = None;
             }
+            if !named.has(&["subject_variable"]) {
+                tg.subject_variable = None;
+            }
         }
         AnalysisKind::NonlinearRegression(nl) => {
             if !named.has(&["mv_x_columns", "x_columns", "x_column"]) {
@@ -550,7 +553,7 @@ pub(super) fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut Analysi
 /// Kinds whose columns cannot be reset give `None`: a missing column is then an error when the analysis runs.
 pub(super) fn highest_stored_mv_column(kind: &AnalysisKind) -> Option<usize> {
     match kind {
-        AnalysisKind::TwoGroupComparison(tg) => tg.mv_group_column.max(tg.mv_response_column),
+        AnalysisKind::TwoGroupComparison(tg) => tg.mv_group_column.max(tg.mv_response_column).max(tg.subject_variable),
         AnalysisKind::NonlinearRegression(nl) => {
             nl.mv_x_columns.iter().chain(&nl.mv_y_column).chain(&nl.mv_y_columns).chain(&nl.mv_group_columns).copied().max()
         }

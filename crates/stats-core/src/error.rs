@@ -80,6 +80,15 @@ pub enum StatsError {
         /// Name of the group as shown in the table.
         level: String,
     },
+    /// A tidy paired comparison found duplicate active observations for the same `(subject_id, group)`.
+    DuplicateSubjectGroupEntry {
+        /// Trimmed subject/block identifier that appeared more than once in `group`.
+        subject_id: String,
+        /// Group level name containing the duplicate active entries.
+        group: String,
+        /// Number of active observations recorded for `(subject_id, group)`.
+        count: usize,
+    },
     /// Iterative optimization (e.g. REML, IRLS logistic/Poisson, Cox NR) failed to reach convergence tolerance.
     NotConverged {
         /// Name of the iterative algorithm that failed to converge.
@@ -114,6 +123,11 @@ impl fmt::Display for StatsError {
                     )
                 }
             }
+            Self::InvalidParameter { name: "paired_method_on_mv_categorical_grouping", .. } => {
+                f.write_str(
+                    "paired tests on a multivariable table require a subject or block ID column to match observations across groups; select a subject column in the analysis options or switch to an unpaired test",
+                )
+            }
             Self::InvalidParameter { name, value } => {
                 write!(f, "invalid parameter `{name}` = {value}")
             }
@@ -146,6 +160,12 @@ impl fmt::Display for StatsError {
             }
             Self::ReferenceLevelWithoutData { level } => {
                 write!(f, "the comparisons refer to group `{level}`, which has no data in this analysis")
+            }
+            Self::DuplicateSubjectGroupEntry { subject_id, group, count } => {
+                write!(
+                    f,
+                    "duplicate subject-group entries: subject `{subject_id}` has {count} active observations in group `{group}`; aggregate replicates explicitly or use a nested/mixed model"
+                )
             }
             Self::NotConverged { algorithm } => {
                 write!(f, "iterative algorithm `{algorithm}` failed to converge")

@@ -312,3 +312,131 @@ fn shift_function_sheet_omits_excludes_zero_on_zero_se_and_bootstrap_rejects_con
         assert!(matches!(paired.median_difference, Err(StatsError::ZeroVariance { .. })));
     }
 }
+
+#[test]
+fn tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_positional() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DifferenceDirection, MultipleVariablesTable, VariableColumn, VariableRole};
+
+    fn make_mv_sheet(rows: &[(&str, &str, Option<f64>, bool)]) -> DataSheet {
+        let mut subj = VariableColumn::new("Subject", rows.len()).unwrap();
+        subj.role = VariableRole::Label;
+        let mut grp = VariableColumn::new("Group", rows.len()).unwrap();
+        grp.role = VariableRole::Categorical;
+        let mut resp = VariableColumn::new("Response", rows.len()).unwrap();
+        resp.role = VariableRole::Continuous;
+        for (i, &(s, g, y, excl)) in rows.iter().enumerate() {
+            subj.cells[i] = if s.is_empty() { Cell::empty() } else { Cell::text(s) };
+            grp.cells[i] = if g.is_empty() { Cell::empty() } else { Cell::text(g) };
+            resp.cells[i] = match (y, excl) {
+                (Some(v), true) => Cell::excluded_number(v),
+                (Some(v), false) => Cell::number(v),
+                (None, true) => {
+                    let mut c = Cell::empty();
+                    c.excluded = true;
+                    c
+                }
+                (None, false) => Cell::empty(),
+            };
+        }
+        let mv = MultipleVariablesTable { variables: vec![subj, grp, resp], row_titles: Vec::new(), row_titles_expanded: false };
+        DataSheet::new(SheetId::new("mv-paired"), "MV Paired", TableArchetype::MultipleVariables(mv)).unwrap()
+    }
+
+    let ordered_rows = [
+        (" S1 ", "Pre", Some(10.0), false),
+        ("S1", "Post", Some(14.0), false),
+        ("S2", "Pre", Some(20.0), false),
+        ("S2", "Post", Some(26.0), false),
+        ("S3", "Pre", Some(30.0), false),
+        ("S3", "Post", Some(33.0), false),
+        ("S4", "Pre", Some(40.0), false),
+        ("S4", "Post", Some(49.0), false),
+        // Incomplete: only Pre
+        ("S5", "Pre", Some(99.0), false),
+        // Incomplete: Post excluded
+        ("S6", "Pre", Some(50.0), false),
+        ("S6", "Post", Some(99.0), true),
+        // Missing Subject ID
+        ("", "Pre", Some(12.0), false),
+    ];
+    let shuffled_rows = [
+        ordered_rows[9],
+        ordered_rows[5],
+        ordered_rows[11],
+        ordered_rows[1],
+        ordered_rows[7],
+        ordered_rows[8],
+        ordered_rows[0],
+        ordered_rows[10],
+        ordered_rows[4],
+        ordered_rows[3],
+        ordered_rows[6],
+        ordered_rows[2],
+    ];
+
+    let s_ord = make_mv_sheet(&ordered_rows);
+    let s_shuf = make_mv_sheet(&shuffled_rows);
+
+    for method in [TwoGroupMethod::PairedT, TwoGroupMethod::RatioPairedT, TwoGroupMethod::WilcoxonSignedRank] {
+        let tg = TwoGroupSpec { method, mv_group_column: Some(1), mv_response_column: Some(2), subject_variable: Some(0), ..TwoGroupSpec::default() };
+        let spec = AnalysisSpec::new(SheetId::new("res-mv-p"), s_ord.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+        let res_ord = run_two_group_analysis(&s_ord, &spec, &tg).unwrap();
+        let res_shuf = run_two_group_analysis(&s_shuf, &spec, &tg).unwrap();
+        assert_eq!(res_ord.scalars, res_shuf.scalars, "results for {method:?} must be invariant to row order");
+        assert_eq!(res_ord.lookup_scalar("PairsAnalyzed", None), Some(4.0));
+        let chk = res_ord.checklist.iter().find(|c| c.assumption.contains("subject pairing")).expect("pairing checklist item");
+        assert!(chk.explanation.contains("4 paired subjects analysed"), "got {}", chk.explanation);
+        assert!(chk.explanation.contains("2 incomplete subjects excluded from pairing"), "got {}", chk.explanation);
+        assert!(chk.explanation.contains("1 rows omitted with blank/missing subject ID"), "got {}", chk.explanation);
+    }
+
+    // Reversing direction flips the paired mean difference sign cleanly.
+    let tg_fwd = TwoGroupSpec {
+        method: TwoGroupMethod::PairedT,
+        mv_group_column: Some(1),
+        mv_response_column: Some(2),
+        subject_variable: Some(0),
+        difference_direction: Some(DifferenceDirection::FirstMinusSecond),
+        ..TwoGroupSpec::default()
+    };
+    let tg_rev = TwoGroupSpec { difference_direction: Some(DifferenceDirection::SecondMinusFirst), ..tg_fwd.clone() };
+    let sp_fwd = AnalysisSpec::new(SheetId::new("rf"), s_ord.id.clone(), AnalysisKind::TwoGroupComparison(tg_fwd.clone())).unwrap();
+    let sp_rev = AnalysisSpec::new(SheetId::new("rr"), s_ord.id.clone(), AnalysisKind::TwoGroupComparison(tg_rev.clone())).unwrap();
+    let rf = run_two_group_analysis(&s_ord, &sp_fwd, &tg_fwd).unwrap();
+    let rr = run_two_group_analysis(&s_ord, &sp_rev, &tg_rev).unwrap();
+    let t_f = rf.lookup_scalar("t", None).expect("t fwd");
+    let t_r = rr.lookup_scalar("t", None).expect("t rev");
+    assert!((t_f + t_r).abs() < 1e-12, "direction reversal must negate paired t: {t_f} vs {t_r}");
+
+    // Duplicate active (Subject ID, Group) entries fail with typed DuplicateSubjectGroupEntry.
+    let mut dup_rows = ordered_rows.to_vec();
+    dup_rows.push(("S2", "Pre", Some(21.0), false));
+    let s_dup = make_mv_sheet(&dup_rows);
+    let err = run_two_group_analysis(&s_dup, &sp_fwd, &tg_fwd).expect_err("duplicate subject+group must fail");
+    assert!(
+        matches!(err.to_string().as_str(), m if m.contains("duplicate subject-group entries") && m.contains("S2") && m.contains("Pre")),
+        "unexpected duplicate error: {err}"
+    );
+
+    // Legacy wide positional pairing (subject_variable: None) remains unchanged.
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 2, 4).unwrap();
+    col.data_sets[0].title = String::from("Pre");
+    col.data_sets[1].title = String::from("Post");
+    for (r, (a, b)) in [(10.0, 14.0), (20.0, 26.0), (30.0, 33.0), (40.0, 49.0)].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(a);
+        col.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let wide = DataSheet::new(SheetId::new("wide-p"), "Wide Paired", TableArchetype::Column(col)).unwrap();
+    let tg_wide = TwoGroupSpec { method: TwoGroupMethod::PairedT, ..TwoGroupSpec::default() };
+    let sp_wide = AnalysisSpec::new(SheetId::new("rw"), wide.id.clone(), AnalysisKind::TwoGroupComparison(tg_wide.clone())).unwrap();
+    let rw = run_two_group_analysis(&wide, &sp_wide, &tg_wide).unwrap();
+    assert!((rw.lookup_scalar("t", None).unwrap() - t_f).abs() < 1e-12);
+
+    // Paired MV test without a subject column returns plain-language remediation (no raw key).
+    let tg_no_subj =
+        TwoGroupSpec { method: TwoGroupMethod::PairedT, mv_group_column: Some(1), mv_response_column: Some(2), ..TwoGroupSpec::default() };
+    let sp_no_subj = AnalysisSpec::new(SheetId::new("r-nosubj"), s_ord.id.clone(), AnalysisKind::TwoGroupComparison(tg_no_subj.clone())).unwrap();
+    let msg = run_two_group_analysis(&s_ord, &sp_no_subj, &tg_no_subj).expect_err("missing subject column must fail").to_string();
+    assert!(msg.contains("subject or block ID column"), "expected plain remediation, got: {msg}");
+    assert!(!msg.contains("paired_method_on_mv_categorical_grouping"), "must not leak raw key: {msg}");
+}

@@ -606,6 +606,7 @@ pub struct StatsToggleMemory {
     pub tg_equivalence: Option<curvebook_doc::EquivalenceSpec>,
     pub tg_bayes_factor: Option<curvebook_doc::BayesFactorSpec>,
     pub tg_bootstrap_ci: Option<curvebook_doc::BootstrapCiSpec>,
+    pub tg_subject_variable: Option<usize>,
     pub desc_custom_pct: Option<f64>,
     pub desc_bootstrap_ci: Option<curvebook_doc::BootstrapCiSpec>,
     pub freq_explicit_width: Option<f64>,

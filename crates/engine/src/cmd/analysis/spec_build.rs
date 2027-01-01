@@ -808,7 +808,7 @@ fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
         AnalysisKind::SimpleLogisticRegression(_) => matches!(key, "plot_segments"),
         AnalysisKind::NonlinearRegression(_) => matches!(key, "plot_segments" | "mv_y_column" | "output_significant_digits"),
         AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) => {
-            matches!(key, "mv_group_column" | "mv_response_column" | "permutation_count" | "permutation_seed")
+            matches!(key, "mv_group_column" | "mv_response_column" | "subject_variable" | "permutation_count" | "permutation_seed")
         }
         AnalysisKind::FactorialAnova(_) => {
             matches!(

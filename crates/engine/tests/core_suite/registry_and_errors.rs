@@ -364,6 +364,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         StatsError::ZeroVarianceGroups { context: "welch", groups: vec![String::from("Control")] },
         StatsError::MissingColumn { index: 5 },
         StatsError::ReferenceLevelWithoutData { level: String::from("Vehicle") },
+        StatsError::DuplicateSubjectGroupEntry { subject_id: String::from("S1"), group: String::from("Pre"), count: 2 },
         StatsError::NotConverged { algorithm: "reml" },
         StatsError::SummaryPoint(SummaryPointError::MissingSampleSize),
         StatsError::Math(MathError::DomainError { name: "x", value: -1.0 }),
@@ -381,7 +382,8 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | StatsError::UnsupportedSubcolumnMode { .. }
             | StatsError::IncompatibleTable { .. }
             | StatsError::IncompatibleAnalysisSpec { .. }
-            | StatsError::MissingColumn { .. } => ErrorCode::BadInput,
+            | StatsError::MissingColumn { .. }
+            | StatsError::DuplicateSubjectGroupEntry { .. } => ErrorCode::BadInput,
             StatsError::NotConverged { .. } => ErrorCode::SolverFailed,
             StatsError::SummaryPoint(e) => expected_summary_point_code(e),
             StatsError::Math(e) => expected_math_code(e),

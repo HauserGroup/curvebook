@@ -86,7 +86,10 @@ use crate::common::{
 use crate::error::StatsError;
 use crate::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative, validate_and_ln_transform};
 
-use extract::{MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_one_sample_selection, resolve_mv_two_group_inputs};
+use extract::{
+    MvPairedRunCtx, MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_one_sample_selection, resolve_mv_two_group_inputs,
+    run_mv_paired_by_subject_comparison,
+};
 use one_sample::{
     run_multi_column_one_sample_ratio_t, run_multi_column_one_sample_t, run_multi_column_one_sample_wilcoxon,
     run_multi_column_presummarized_one_sample_t,
@@ -562,6 +565,12 @@ fn run_two_group_analysis_inner(
     }
 
     let is_lognormal = matches!(tg.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT);
+
+    if let Some(subject_col) = tg.subject_variable {
+        let run_ctx = MvPairedRunCtx { alternative, conf, bf_prior_r, is_two_sided, fmt, cancelled };
+        run_mv_paired_by_subject_comparison(&mut res, sheet, spec, tg, subject_col, run_ctx)?;
+        return Ok(res);
+    }
 
     if let Some(mv_in) = resolve_mv_two_group_inputs(sheet, spec, tg)? {
         let MvTwoGroupExtraction { mut group_a, mut group_b, skipped_missing, ignored_non_numeric, accounting } = mv_in;

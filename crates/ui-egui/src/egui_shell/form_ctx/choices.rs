@@ -420,6 +420,27 @@ impl FormCtx<'_> {
         .1
     }
 
+    /// Render a self-recording modal inline toggle/action button with an explicit hover tooltip.
+    pub fn modal_seg_btn_with_tooltip(
+        &mut self,
+        widget_id: &str,
+        label: &str,
+        selected: bool,
+        enablement: &ControlEnablement,
+        tooltip: &str,
+    ) -> bool {
+        render_modal_seg_btn_inner(
+            self.ui,
+            self.tokens,
+            self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: Some(tooltip), term_definition: None },
+            0.0,
+        )
+        .1
+    }
+
     /// Render a titled sub-group header inside an expanded disclosure, separating sibling groups
     /// with a quiet divider and `type.section` typography (`I5.8`, `V3.1`, `V5.4`, `V5.8`).
     pub fn disclosure_subgroup_title(&mut self, title: &str, tooltip: Option<&str>, is_first: bool) {

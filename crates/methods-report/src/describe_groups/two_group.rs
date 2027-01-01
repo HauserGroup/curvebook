@@ -543,7 +543,15 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         runs.push(code(g_lbl));
         runs.push(plain(" and response variable "));
         runs.push(code(r_lbl));
-        runs.push(plain(" were extracted from the multivariable table."));
+        runs.push(plain(" were extracted from the multivariable table"));
+        if let Some(subj_idx) = s.subject_variable {
+            let s_lbl = column_title_at(source_ds, subj_idx);
+            let pair_clause = res.observation_accounting.as_ref().map_or_else(String::new, |acc| format!(" ({} matched pairs)", acc.analyzed));
+            runs.push(plain(", matched by "));
+            runs.push(code(s_lbl));
+            runs.push(plain(pair_clause));
+        }
+        runs.push(plain("."));
     }
     vec![ReportBlock::Paragraph(runs)]
 }
@@ -849,5 +857,48 @@ mod tests {
         assert!(txt.contains("marginal (single-row unadjusted) 99.9%"), "{txt}");
         assert!(txt.contains("10 planned, 8 estimable, 8 tested, 2 skipped"), "{txt}");
         Ok(())
+    }
+
+    use curvebook_doc::{Cell, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, SheetId, VariableColumn, VariableRole};
+
+    #[test]
+    fn describe_two_group_names_subject_column_and_matched_pair_count() {
+        let mut subj = VariableColumn::new("PatientID", 2).expect("subj");
+        subj.role = VariableRole::Label;
+        subj.cells[0] = Cell::text("P1");
+        subj.cells[1] = Cell::text("P1");
+        let mut grp = VariableColumn::new("Timepoint", 2).expect("grp");
+        grp.role = VariableRole::Categorical;
+        let mut resp = VariableColumn::new("Value", 2).expect("resp");
+        resp.role = VariableRole::Continuous;
+        let mv = MultipleVariablesTable { variables: vec![subj, grp, resp], row_titles: Vec::new(), row_titles_expanded: false };
+        let ds = DataSheet::new(SheetId::new("mv"), "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let tg = TwoGroupSpec {
+            method: TwoGroupMethod::PairedT,
+            mv_group_column: Some(1),
+            mv_response_column: Some(2),
+            subject_variable: Some(0),
+            ..TwoGroupSpec::default()
+        };
+        let spec = AnalysisSpec::new(SheetId::new("r"), ds.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).expect("spec");
+        let mut res = ResultSheet::new(spec).expect("res");
+        res.observation_accounting = Some(ObservationAccounting::new(ObservationAccountingKind::Paired, 4));
+        let blocks = describe_two_group(&tg, &res, Some(&ds));
+        let text: String = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ReportBlock::Paragraph(runs) => Some(
+                    runs.iter()
+                        .map(|r| match r {
+                            TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => s.as_str(),
+                            TextRun::Math { plain, .. } => plain.as_str(),
+                        })
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("matched by PatientID (4 matched pairs)"), "got: {text}");
     }
 }
