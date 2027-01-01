@@ -1,6 +1,6 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 5 of 6, verifying all four fixes · updated 18:47:30 CET · deadline 22:08:12 CET\
+**Now:** step 5 of 6, verifying all four fixes · updated 18:50:01 CET · deadline 22:08:12 CET\
 **So far:** guard proven on 12 of 19 known bugs · 4 found, 4 fixed\
 **Decisions for you:** 1. Authorize sending the production-source snapshot to a named Codex model service for independent review?
 
@@ -56,6 +56,9 @@
 
 - 18:47:30 Fixed F4. `cargo test --offline --locked --no-fail-fast -p curvebook-cli -p curvebook-ui-egui -p curvebook-mcp --test cli_suite --lib width_only_raster_export_ -- --nocapture` reported `1 passed` each for CLI integration (1.72s), MCP live request forwarding (0.00s) and live control (0.05s). The PNG artifacts from Engine, CLI, batch and MCP report 3543 pixels/metre. Live control reports 90 DPI. The policy localization check also reported `1 passed; 0 failed; finished in 0.09s`.
 
+- 18:48:26 The existing live MCP contract expects an explicit 300 DPI in the forwarded request when no pixel dimensions or DPI are supplied. Preserved that case and kept DPI absent for width-only requests.
+- 18:50:01 `cargo test --offline --locked --no-fail-fast -p curvebook-mcp --lib --test mcp_suite export -- --nocapture` reported `9 passed; 0 failed; finished in 0.40s` for MCP unit tests and `42 passed; 0 failed; finished in 6.74s` for MCP integration tests. The quick gate confirmed the generated command reference (155 commands). Local review complete.
+
 ## Findings
 
 ### F1: Width-only raster export opens at the wrong print size
@@ -73,6 +76,6 @@ P2. Place two 14 pt callouts vertically apart on a wide layout and choose PNG wi
 
 ### F4: Export entry points disagree on the print size of the same width-only PNG
 
-P2. Export a four-inch canvas at 360 px wide without specifying DPI. CLI, batch, MCP and live control substitute 300 DPI before the renderer can infer 90 DPI, while the Engine returns the correct print density after F1. Fixed. Each adapter now carries an omitted DPI through to the shared sizing service, and live MCP forwards DPI only when specified.
+P2. Export a four-inch canvas at 360 px wide without specifying DPI. CLI, batch, MCP and live control substitute 300 DPI before the renderer can infer 90 DPI, while the Engine returns the correct print density after F1. Fixed. Each adapter now carries an omitted DPI through to the shared sizing service, and live MCP leaves DPI absent when pixel dimensions are given without a DPI. Requests with no size override keep the existing 300 DPI default.
 
 ## Final report

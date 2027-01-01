@@ -658,10 +658,11 @@ fn build_live_doc_export_params(
     if let Some(sheet_id) = spec.sheet_id.as_ref() {
         obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
     }
-    if matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg)
-        && let Some(dpi) = spec.dpi
-    {
-        obj.insert(String::from("dpi"), json!(dpi));
+    if matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        let dpi = spec.dpi.or_else(|| (spec.width_px.is_none() && spec.height_px.is_none()).then_some(DEFAULT_EXPORT_DPI));
+        if let Some(dpi) = dpi {
+            obj.insert(String::from("dpi"), json!(dpi));
+        }
     }
     match format {
         DocumentExportFormat::Svg => {
