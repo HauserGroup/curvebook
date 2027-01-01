@@ -9,8 +9,10 @@
 //! `bessel_k_scaled`, `bessel_j_nu`, `bessel_y_nu`, `bessel_i_nu`, `bessel_k_nu`,
 //! `bessel_i_nu_scaled`, `bessel_k_nu_scaled`, `spherical_bessel_j`, `spherical_bessel_y`,
 //! `spherical_bessel_i`, `spherical_bessel_k`), hypergeometric functions (`hyp1f1`, `confluent_u`,
-//! `hyp2f1`), and classical orthogonal polynomials (`legendre_p`, `legendre_p_and_deriv`,
-//! `chebyshev_t`, `chebyshev_u`, `clenshaw_chebyshev`, `laguerre_l`, `hermite_h`, `hermite_he`).
+//! `hyp2f1`), classical orthogonal polynomials (`legendre_p`, `legendre_p_and_deriv`,
+//! `chebyshev_t`, `chebyshev_u`, `clenshaw_chebyshev`, `laguerre_l`, `hermite_h`, `hermite_he`),
+//! and Lambert *W* real branches (`lambert_w0`, `lambert_wm1`, `lambert_w0_branch_offset`,
+//! `lambert_wm1_branch_offset`).
 
 pub mod bessel;
 pub(crate) mod dd;
@@ -20,6 +22,7 @@ pub mod gamma;
 pub mod hypergeom;
 pub mod inc_beta;
 pub mod inc_gamma;
+pub mod lambert_w;
 pub mod orthogonal;
 pub mod work_budget;
 
@@ -36,5 +39,6 @@ pub use gamma::{
 pub use hypergeom::{confluent_u, hyp1f1, hyp2f1};
 pub use inc_beta::{ibeta, ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy};
 pub use inc_gamma::{igamma, igammac, ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv};
+pub use lambert_w::{lambert_w0, lambert_w0_branch_offset, lambert_wm1, lambert_wm1_branch_offset};
 pub use orthogonal::{chebyshev_t, chebyshev_u, clenshaw_chebyshev, hermite_h, hermite_he, laguerre_l, legendre_p, legendre_p_and_deriv};
 pub use work_budget::with_math_work_budget;

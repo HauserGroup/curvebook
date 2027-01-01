@@ -1,0 +1,977 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/dlmf_lambert_w_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 120-dps mpmath reference values for DLMF §4.13 Lambert W (lambert_w0, lambert_wm1, lambert_w0_branch_offset, lambert_wm1_branch_offset) (R43.2).",
+  "cases": [
+    {
+      "id": "w0_near_branch_min_f64",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.3678794411714423
+      },
+      "expected": -0.99999998469574591,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_near_branch_1e_8",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.36787944
+      },
+      "expected": -0.99992019848415148,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_near_branch_1e_4",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.3678
+      },
+      "expected": -0.9793607149578305,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_puiseux_seam_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.36053
+      },
+      "expected": -0.81232354838661069,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_puiseux_seam_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.36051
+      },
+      "expected": -0.81208362188495986,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_neg_0_30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.3
+      },
+      "expected": -0.48940222718021492,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_neg_0_27",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.27
+      },
+      "expected": -0.40468362160507193,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_neg_0_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -0.1
+      },
+      "expected": -0.11183255915896297,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_neg_tiny_1e_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -1e-09
+      },
+      "expected": -1.000000001e-09,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_neg_subnormal_min",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": -5e-324
+      },
+      "expected": -4.9406564584124654e-324,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "w0_pos_subnormal_min",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 5e-324
+      },
+      "expected": 4.9406564584124654e-324,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "w0_pos_min_positive",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 2.2250738585072014e-308
+      },
+      "expected": 2.2250738585072014e-308,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_pos_tiny_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1e-12
+      },
+      "expected": 9.9999999999899993e-13,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_maclaurin_seam_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 9.999e-09
+      },
+      "expected": 9.9989999000200019e-09,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_maclaurin_seam_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1.0001e-08
+      },
+      "expected": 1.000099989998e-08,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 0.5
+      },
+      "expected": 0.35173371124919584,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_omega_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1.0
+      },
+      "expected": 0.56714329040978384,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_2_ln_2",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1.3862943611198906
+      },
+      "expected": 0.69314718055994529,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_euler_e",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 2.718281828459045
+      },
+      "expected": 1,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_log_seam_3",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 3.0
+      },
+      "expected": 1.0499088949640401,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_log_seam_above",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 3.0001
+      },
+      "expected": 1.0499259671952905,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_10_ln_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 23.025850929940457
+      },
+      "expected": 2.3025850929940459,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_100_ln_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 460.51701859880916
+      },
+      "expected": 4.6051701859880918,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_1e10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 10000000000.0
+      },
+      "expected": 20.028685413304952,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_1e100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1e+100
+      },
+      "expected": 224.84310644511851,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_1e200",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1e+200
+      },
+      "expected": 454.39804503371403,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_1e308",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1e+308
+      },
+      "expected": 702.64136203410681,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_f64_max",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0",
+      "inputs": {
+        "fn": "lambert_w0",
+        "x": 1.7976931348623157e+308
+      },
+      "expected": 703.22703310477016,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_near_branch_min_f64",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.3678794411714423
+      },
+      "expected": -1.0000000153042543,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_near_branch_1e_8",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.36787944
+      },
+      "expected": -1.0000798057615958,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_near_branch_1e_4",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.3678
+      },
+      "expected": -1.0209272394094255,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_puiseux_seam_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.36053
+      },
+      "expected": -1.2145712037170595,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_puiseux_seam_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.36051
+      },
+      "expected": -1.2148850310835282,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_0_30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.3
+      },
+      "expected": -1.7813370234216277,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_log_seam_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.2501
+      },
+      "expected": -2.152545567994006,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_log_seam_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.2499
+      },
+      "expected": -2.1540392343625254,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_0_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -0.1
+      },
+      "expected": -3.5771520639572971,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -1e-06
+      },
+      "expected": -16.626508901372475,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_1e_50",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -1e-50
+      },
+      "expected": -119.91604653543682,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_1e_150",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -1e-150
+      },
+      "expected": -351.24926006317088,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_1e_300",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -1e-300
+      },
+      "expected": -697.32277629546013,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_min_positive",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -2.2250738585072014e-308
+      },
+      "expected": -714.96865723796645,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_neg_subnormal_min",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1",
+      "inputs": {
+        "fn": "lambert_wm1",
+        "x": -5e-324
+      },
+      "expected": -751.06155953987911,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_offset_zero",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 0.0
+      },
+      "expected": -1,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "w0_offset_subnormal_min",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 5e-324
+      },
+      "expected": -1,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "w0_offset_1e_32",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e-32
+      },
+      "expected": -0.99999999999999978,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_offset_1e_30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e-30
+      },
+      "expected": -0.99999999999999767,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_offset_1e_24",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e-24
+      },
+      "expected": -0.99999999999766831,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_offset_1e_16",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e-16
+      },
+      "expected": -0.99999997668356033,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_offset_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e-12
+      },
+      "expected": -0.99999766835783055,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_offset_1e_8",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e-08
+      },
+      "expected": -0.99976685372178276,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "w0_offset_seam_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 0.0073
+      },
+      "expected": -0.81291822967192839,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_offset_seam_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 0.0074
+      },
+      "expected": -0.81171772945734688,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_offset_near_inv_e",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 0.36787944117144233
+      },
+      "expected": 1.2428753672788363e-17,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_offset_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1.0
+      },
+      "expected": 0.41670399881776593,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "w0_offset_1e308",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_w0_branch_offset",
+      "inputs": {
+        "fn": "lambert_w0_branch_offset",
+        "delta": 1e+308
+      },
+      "expected": 702.64136203410681,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_offset_zero",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 0.0
+      },
+      "expected": -1,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "wm1_offset_subnormal_min",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 5e-324
+      },
+      "expected": -1,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "wm1_offset_1e_32",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 1e-32
+      },
+      "expected": -1.0000000000000002,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "wm1_offset_1e_30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 1e-30
+      },
+      "expected": -1.0000000000000024,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "wm1_offset_1e_24",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 1e-24
+      },
+      "expected": -1.0000000000023317,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "wm1_offset_1e_16",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 1e-16
+      },
+      "expected": -1.0000000233164399,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "wm1_offset_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 1e-12
+      },
+      "expected": -1.0000023316457938,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "wm1_offset_1e_8",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 1e-08
+      },
+      "expected": -1.0002331825219755,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "wm1_offset_seam_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 0.0073
+      },
+      "expected": -1.213793851976485,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_offset_seam_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 0.0074
+      },
+      "expected": -1.2153638472706867,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_offset_0_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 0.1
+      },
+      "expected": -2.0206252287754038,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_offset_0_3678",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 0.3678
+      },
+      "expected": -11.918593447377106,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "wm1_offset_max_f64",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_lambert_w_oracles.py#lambert_wm1_branch_offset",
+      "inputs": {
+        "fn": "lambert_wm1_branch_offset",
+        "delta": 0.3678794411714423
+      },
+      "expected": -41.406863829595707,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    }
+  ]
+}
