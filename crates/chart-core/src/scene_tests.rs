@@ -338,3 +338,224 @@ fn display_accounting_deduplicates_passes_and_counts_zero_once() {
     assert_eq!(scene.display_accounting[0].total_omitted(), 3);
     assert_eq!(scene.display_accounting[0].zero_on_log_count, 1);
 }
+
+fn make_plotted_point(row: usize, x: f64, y: f64, radius_pt: f64) -> PlottedPointMeta {
+    PlottedPointMeta {
+        center_pt: PointPt::new(x, y),
+        radius_pt,
+        source_cell: SourceCellId { sheet_id: curvebook_doc::SheetId::new("ds-1"), row, col: 0, subcol: 0 },
+        series_label: String::new(),
+        value_summary: String::new(),
+    }
+}
+
+fn brute_force_hit_index(scene: &ChartScene, pt: PointPt, tolerance_pt: f64) -> Option<usize> {
+    if !pt.x.is_finite() || !pt.y.is_finite() {
+        return None;
+    }
+    let tol = if tolerance_pt.is_finite() { tolerance_pt.max(0.0) } else { 0.0 };
+    spatial::hit_test_point_linear(&scene.plotted_points, pt, tol).map(|(idx, _)| idx)
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
+    }
+}
+
+#[test]
+fn spatial_hit_test_matches_linear_scan_across_scatter_stacks_ties_and_nonfinite_cases() {
+    // 1. Randomized 2D scatter (1,200 points) with mixed radii & tolerances (including huge tolerance fallback).
+    let mut rng = Lcg(0x5eed_cafe_1234_5678);
+    let mut scatter = ChartScene::new("sp-scatter", "Scatter", 500.0, 400.0, None);
+    for i in 0..1_200 {
+        let x = 20.0 + rng.next_f64() * 460.0;
+        let y = 20.0 + rng.next_f64() * 360.0;
+        let r = if i % 47 == 0 {
+            f64::NAN
+        } else if i % 53 == 0 {
+            -2.0
+        } else {
+            1.0 + rng.next_f64() * 6.0
+        };
+        scatter.plotted_points.push(make_plotted_point(i, x, y, r));
+    }
+    // Mix in non-finite point coordinates (must never break grid construction or results).
+    scatter.plotted_points.push(make_plotted_point(1_200, f64::NAN, 100.0, 3.0));
+    scatter.plotted_points.push(make_plotted_point(1_201, 100.0, f64::INFINITY, 3.0));
+
+    let tolerances = [0.0, 0.5, 4.0, 15.0, 500.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for q in 0..250 {
+        let pt = if q < 200 {
+            PointPt::new(rng.next_f64() * 520.0 - 10.0, rng.next_f64() * 420.0 - 10.0)
+        } else {
+            // Query directly on or slightly offset from actual plotted points.
+            let target = &scatter.plotted_points[(q * 5) % 1_200];
+            PointPt::new(target.center_pt.x + (rng.next_f64() - 0.5) * 2.0, target.center_pt.y + (rng.next_f64() - 0.5) * 2.0)
+        };
+        let tol = tolerances[q % tolerances.len()];
+        let expected = brute_force_hit_index(&scatter, pt, tol);
+        let actual = scatter.hit_test_point_index(pt, tol);
+        assert_eq!(actual.map(|(i, _)| i), expected, "scatter mismatch at q={q}, pt={pt:?}, tol={tol}");
+        assert_eq!(scatter.hit_test_point(pt, tol).map(std::ptr::from_ref), actual.map(|(_, m)| std::ptr::from_ref(m)));
+    }
+    assert!(scatter.point_hit_index.is_initialized(), ">= 256 points must initialize the spatial index");
+
+    // Non-finite query points always return None.
+    for bad_pt in
+        [PointPt::new(f64::NAN, 100.0), PointPt::new(100.0, f64::NAN), PointPt::new(f64::INFINITY, 100.0), PointPt::new(100.0, f64::NEG_INFINITY)]
+    {
+        assert!(scatter.hit_test_point_index(bad_pt, 10.0).is_none(), "non-finite query {bad_pt:?} must return None");
+    }
+
+    // 2. Dense vertical stack (beeswarm/column, all same X) and horizontal stack (all same Y).
+    let mut vstack = ChartScene::new("sp-vstack", "VStack", 300.0, 300.0, None);
+    for i in 0..600 {
+        vstack.plotted_points.push(make_plotted_point(i, 150.0, 10.0 + (i as f64) * 0.45, 2.5));
+    }
+    for k in 0..80 {
+        let pt = PointPt::new(150.0 + ((k % 5) as f64 - 2.0), 5.0 + (k as f64) * 3.7);
+        assert_eq!(
+            vstack.hit_test_point_index(pt, 3.0).map(|(i, _)| i),
+            brute_force_hit_index(&vstack, pt, 3.0),
+            "vertical stack mismatch at {pt:?}"
+        );
+    }
+
+    let mut hstack = ChartScene::new("sp-hstack", "HStack", 300.0, 300.0, None);
+    for i in 0..600 {
+        hstack.plotted_points.push(make_plotted_point(i, 10.0 + (i as f64) * 0.45, 120.0, 2.5));
+    }
+    for k in 0..80 {
+        let pt = PointPt::new(5.0 + (k as f64) * 3.7, 120.0 + ((k % 5) as f64 - 2.0));
+        assert_eq!(
+            hstack.hit_test_point_index(pt, 3.0).map(|(i, _)| i),
+            brute_force_hit_index(&hstack, pt, 3.0),
+            "horizontal stack mismatch at {pt:?}"
+        );
+    }
+
+    // 3. Exact distance ties across cell boundaries AND identical coordinates: earliest index must win.
+    let mut ties = ChartScene::new("sp-ties", "Ties", 400.0, 400.0, None);
+    // Place index 0 on the right side (higher cell) and index 1 on the left side (lower cell)
+    // equidistant from (200.0, 200.0) so cell iteration visits index 1 before index 0.
+    ties.plotted_points.push(make_plotted_point(0, 205.0, 200.0, 6.0));
+    ties.plotted_points.push(make_plotted_point(1, 195.0, 200.0, 6.0));
+    // Also place exact duplicate coords at index 2 and index 300.
+    ties.plotted_points.push(make_plotted_point(2, 50.0, 50.0, 3.0));
+    for i in 3..300 {
+        ties.plotted_points.push(make_plotted_point(i, i as f64, (i as f64) * 0.5, 2.0));
+    }
+    ties.plotted_points.push(make_plotted_point(300, 50.0, 50.0, 3.0));
+    assert_eq!(ties.hit_test_point_index(PointPt::new(200.0, 200.0), 6.0).map(|(i, _)| i), Some(0));
+    assert_eq!(ties.hit_test_point_index(PointPt::new(50.0, 50.0), 1.0).map(|(i, _)| i), Some(2));
+
+    // 4. +Inf radius point triggers exact IEEE-754 linear fallback.
+    let mut inf_r = ChartScene::new("sp-inf-r", "InfR", 200.0, 200.0, None);
+    for i in 0..300 {
+        inf_r.plotted_points.push(make_plotted_point(i, i as f64, i as f64, 1.0));
+    }
+    inf_r.plotted_points[173].radius_pt = f64::INFINITY;
+    let far_pt = PointPt::new(9_999.0, -9_999.0);
+    assert_eq!(inf_r.hit_test_point_index(far_pt, 0.0).map(|(i, _)| i), Some(173));
+    assert_eq!(inf_r.hit_test_point_index(far_pt, 0.0).map(|(i, _)| i), brute_force_hit_index(&inf_r, far_pt, 0.0));
+}
+
+#[test]
+fn spatial_hit_test_handles_mutations_clone_equality_and_threshold_cleanly() {
+    // 1. Below threshold (< 256 points) never initializes the spatial index.
+    let mut small = ChartScene::new("sp-small", "Small", 200.0, 200.0, None);
+    for i in 0..255 {
+        small.plotted_points.push(make_plotted_point(i, i as f64, 10.0, 2.0));
+    }
+    assert_eq!(small.hit_test_point_index(PointPt::new(100.0, 10.0), 1.0).map(|(i, _)| i), Some(100));
+    assert!(!small.point_hit_index.is_initialized(), "< 256 points must skip spatial index allocation");
+
+    // 2. Build index on >= 256 points, then verify transparent PartialEq, Debug, and safe Clone.
+    let mut scene = ChartScene::new("sp-mut", "Mut", 2000.0, 2000.0, None);
+    for i in 0..300 {
+        scene.plotted_points.push(make_plotted_point(i, (i as f64) * 5.0, (i as f64) * 4.0, 2.0));
+    }
+    let cloned_before = scene.clone();
+    assert_eq!(scene.hit_test_point_index(PointPt::new(500.0, 400.0), 2.0).map(|(i, _)| i), Some(100));
+    assert!(scene.point_hit_index.is_initialized());
+    assert_eq!(scene, cloned_before, "PointHitIndexCell must be transparent to ChartScene PartialEq");
+    assert_eq!(format!("{:?}", scene.point_hit_index), "..");
+
+    let mut cloned_after = scene.clone();
+    assert!(!cloned_after.point_hit_index.is_initialized(), "cloned ChartScene must start with a fresh empty index");
+
+    // 3. Direct external mutations to `pub plotted_points` (edit coord, push, clear) never return stale hits or panic.
+    scene.plotted_points[0].center_pt = PointPt::new(1920.0, 1920.0);
+    assert_eq!(scene.hit_test_point_index(PointPt::new(1920.0, 1920.0), 1.0).map(|(i, _)| i), Some(0));
+    assert_eq!(scene.hit_test_point_index(PointPt::new(0.0, 0.0), 0.5), None);
+
+    scene.plotted_points.push(make_plotted_point(300, 1980.0, 10.0, 2.0));
+    assert_eq!(scene.hit_test_point_index(PointPt::new(1980.0, 10.0), 1.0).map(|(i, _)| i), Some(300));
+
+    scene.plotted_points.clear();
+    assert_eq!(scene.hit_test_point_index(PointPt::new(500.0, 400.0), 5.0), None);
+
+    // 4. `push_plotted_point` invalidates cached index so newly added points are indexed cleanly.
+    assert_eq!(cloned_after.hit_test_point_index(PointPt::new(500.0, 400.0), 2.0).map(|(i, _)| i), Some(100));
+    assert!(cloned_after.point_hit_index.is_initialized());
+    cloned_after.push_plotted_point(PointPt::new(1990.0, 1990.0), 3.0, || {
+        (SourceCellId { sheet_id: curvebook_doc::SheetId::new("ds-1"), row: 300, col: 0, subcol: 0 }, String::new(), String::new())
+    });
+    assert!(!cloned_after.point_hit_index.is_initialized(), "push_plotted_point must invalidate cached index");
+    assert_eq!(cloned_after.hit_test_point_index(PointPt::new(1990.0, 1990.0), 1.0).map(|(i, _)| i), Some(300));
+    assert!(cloned_after.point_hit_index.is_initialized());
+}
+
+#[test]
+fn spatial_hit_test_50k_points_latency_and_disabled_hover_mode_zero_alloc() {
+    // 1. HoverMetaMode::Disabled leaves plotted_points empty and never initializes the index.
+    let mut disabled = ChartScene::new("sp-disabled", "Disabled", 400.0, 300.0, None);
+    with_hover_meta_mode(HoverMetaMode::Disabled, || {
+        for i in 0..1_000 {
+            disabled.push_plotted_point(PointPt::new(i as f64, i as f64), 3.0, || {
+                panic!("HoverMetaMode::Disabled must never evaluate build_full");
+            });
+        }
+    });
+    assert!(disabled.plotted_points.is_empty());
+    assert!(disabled.hit_test_point_index(PointPt::new(10.0, 10.0), 5.0).is_none());
+    assert!(!disabled.point_hit_index.is_initialized());
+
+    // 2. 50,000-point dense scatter: build once, then run 1,000 repeated queries in microseconds each.
+    let mut rng = Lcg(0x1234_5678_9abc_def0);
+    let mut dense = ChartScene::new("sp-50k", "Dense50k", 800.0, 600.0, None);
+    dense.plotted_points.reserve(50_000);
+    for i in 0..50_000 {
+        dense.plotted_points.push(make_plotted_point(i, 40.0 + rng.next_f64() * 720.0, 30.0 + rng.next_f64() * 540.0, 2.5));
+    }
+
+    // Warm up (builds index once) and check parity on sampled queries.
+    for sample_idx in [0_usize, 12_345, 25_000, 49_999] {
+        let p = dense.plotted_points[sample_idx].center_pt;
+        let query = PointPt::new(p.x + 0.25, p.y - 0.25);
+        assert_eq!(dense.hit_test_point_index(query, 3.0).map(|(i, _)| i), brute_force_hit_index(&dense, query, 3.0));
+    }
+    assert!(dense.point_hit_index.is_initialized());
+
+    let start = std::time::Instant::now();
+    let mut hit_count = 0_usize;
+    for q in 0..1_000 {
+        let pt = PointPt::new(40.0 + rng.next_f64() * 720.0, 30.0 + rng.next_f64() * 540.0);
+        if dense.hit_test_point_index(pt, 4.0).is_some() {
+            hit_count += 1;
+        }
+        // Keep query index non-trivially dependent on loop iteration.
+        let _ = q;
+    }
+    let elapsed = start.elapsed();
+    assert!(hit_count > 0, "expected hits in dense 50k scatter");
+    assert!(elapsed < std::time::Duration::from_millis(500), "1,000 indexed hit tests over 50k points took {elapsed:?} (budget 500ms)");
+}
