@@ -1,6 +1,6 @@
 //! Cartesian chrome rendering: axes, frames, ticks, break ornaments, thresholds, and titles.
 
-use curvebook_doc::{AxisThreshold, BreakOrnament, FramePreset, GraphSheet, ProjectDocument, SheetId};
+use curvebook_doc::{AxisThreshold, BreakOrnament, FigureStyleProfile, FramePreset, GraphSheet, ProjectDocument, SheetId};
 use curvebook_palette::Rgba8;
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText};
 
@@ -201,6 +201,7 @@ pub fn render_cartesian_chrome_full(
             &FrameSpinesCtx {
                 plot_rect: r,
                 preset: graph.spec.frame_preset,
+                profile: style.profile,
                 x_axis,
                 y_axis,
                 y2_axis,
@@ -427,6 +428,7 @@ fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>,
 struct FrameSpinesCtx<'a> {
     plot_rect: RectPt,
     preset: FramePreset,
+    profile: FigureStyleProfile,
     x_axis: &'a SegmentedAxis,
     y_axis: &'a SegmentedAxis,
     y2_axis: Option<&'a SegmentedAxis>,
@@ -435,35 +437,65 @@ struct FrameSpinesCtx<'a> {
     y_major_pts: &'a [f64],
 }
 
+/// Outward half-stroke extensions applied only to the outer start/end endpoints of a spine so
+/// meeting `LineCap::Butt` spines form flush square corners without altering interior break gaps.
+#[derive(Debug, Clone, Copy, Default)]
+struct SpineCornerExt {
+    start_pt: f64,
+    end_pt: f64,
+}
+
+impl SpineCornerExt {
+    const NONE: Self = Self { start_pt: 0.0, end_pt: 0.0 };
+
+    const fn new(start_pt: f64, end_pt: f64) -> Self {
+        Self { start_pt, end_pt }
+    }
+}
+
+fn half_corner_ext_pt(extend_corners: bool, perpendicular_stroke_width_pt: f64) -> f64 {
+    if extend_corners && perpendicular_stroke_width_pt.is_finite() && perpendicular_stroke_width_pt > 0.0 {
+        0.5 * perpendicular_stroke_width_pt
+    } else {
+        0.0
+    }
+}
+
 fn emit_frame_spines(primitives: &mut Vec<ScenePrimitive>, ctx: &FrameSpinesCtx<'_>) {
     let r = ctx.plot_rect;
     let (x_spine_y, y_spine_x) = ctx.spine_xy;
     let x_stroke = StrokePaint::solid(Rgba8::BLACK, ctx.x_axis.stroke_width_pt);
     let y_stroke = StrokePaint::solid(Rgba8::BLACK, ctx.y_axis.stroke_width_pt);
+    let right_stroke = ctx.y2_axis.map_or(y_stroke, |y2| StrokePaint::solid(Rgba8::BLACK, y2.stroke_width_pt));
+    let extend_corners = !matches!(ctx.profile, FigureStyleProfile::LegacyV1);
+    let left_ext = half_corner_ext_pt(extend_corners, y_stroke.width_pt);
+    let right_ext = half_corner_ext_pt(extend_corners, right_stroke.width_pt);
 
     match ctx.preset {
         FramePreset::OpenL => {
-            draw_segmented_spine(primitives, x_spine_y, true, ctx.x_axis, x_stroke, None);
-            draw_segmented_spine(primitives, y_spine_x, false, ctx.y_axis, y_stroke, None);
+            draw_segmented_spine(primitives, x_spine_y, true, ctx.x_axis, x_stroke, None, SpineCornerExt::new(left_ext, 0.0));
+            draw_segmented_spine(primitives, y_spine_x, false, ctx.y_axis, y_stroke, None, SpineCornerExt::NONE);
         }
         FramePreset::OffsetRangeTufte => {
-            draw_segmented_spine(primitives, x_spine_y, true, ctx.x_axis, x_stroke, Some(ctx.x_major_pts));
-            draw_segmented_spine(primitives, y_spine_x, false, ctx.y_axis, y_stroke, Some(ctx.y_major_pts));
+            draw_segmented_spine(primitives, x_spine_y, true, ctx.x_axis, x_stroke, Some(ctx.x_major_pts), SpineCornerExt::NONE);
+            draw_segmented_spine(primitives, y_spine_x, false, ctx.y_axis, y_stroke, Some(ctx.y_major_pts), SpineCornerExt::NONE);
         }
         FramePreset::PlainBoxed => {
-            draw_segmented_spine(primitives, r.bottom(), true, ctx.x_axis, x_stroke, None);
-            draw_segmented_spine(primitives, r.y, true, ctx.x_axis, x_stroke, None);
-            draw_segmented_spine(primitives, r.x, false, ctx.y_axis, y_stroke, None);
-            draw_segmented_spine(primitives, r.right(), false, ctx.y2_axis.unwrap_or(ctx.y_axis), y_stroke, None);
+            let h_ext = SpineCornerExt::new(left_ext, right_ext);
+            draw_segmented_spine(primitives, r.bottom(), true, ctx.x_axis, x_stroke, None, h_ext);
+            draw_segmented_spine(primitives, r.y, true, ctx.x_axis, x_stroke, None, h_ext);
+            draw_segmented_spine(primitives, r.x, false, ctx.y_axis, y_stroke, None, SpineCornerExt::NONE);
+            draw_segmented_spine(primitives, r.right(), false, ctx.y2_axis.unwrap_or(ctx.y_axis), right_stroke, None, SpineCornerExt::NONE);
         }
         FramePreset::DualYSecondaryRight => {
-            draw_segmented_spine(primitives, r.bottom(), true, ctx.x_axis, x_stroke, None);
-            draw_segmented_spine(primitives, r.x, false, ctx.y_axis, y_stroke, None);
-            draw_segmented_spine(primitives, r.right(), false, ctx.y2_axis.unwrap_or(ctx.y_axis), y_stroke, None);
+            let h_ext = SpineCornerExt::new(left_ext, right_ext);
+            draw_segmented_spine(primitives, r.bottom(), true, ctx.x_axis, x_stroke, None, h_ext);
+            draw_segmented_spine(primitives, r.x, false, ctx.y_axis, y_stroke, None, SpineCornerExt::NONE);
+            draw_segmented_spine(primitives, r.right(), false, ctx.y2_axis.unwrap_or(ctx.y_axis), right_stroke, None, SpineCornerExt::NONE);
         }
         FramePreset::OriginCrossing => {
-            draw_segmented_spine(primitives, x_spine_y, true, ctx.x_axis, x_stroke, None);
-            draw_segmented_spine(primitives, y_spine_x, false, ctx.y_axis, y_stroke, None);
+            draw_segmented_spine(primitives, x_spine_y, true, ctx.x_axis, x_stroke, None, SpineCornerExt::NONE);
+            draw_segmented_spine(primitives, y_spine_x, false, ctx.y_axis, y_stroke, None, SpineCornerExt::NONE);
         }
     }
 }
@@ -485,10 +517,19 @@ fn draw_segmented_spine(
     axis: &SegmentedAxis,
     stroke: StrokePaint,
     tufte_major_pts: Option<&[f64]>,
+    corner_ext: SpineCornerExt,
 ) {
-    let trim_single = tufte_major_pts.filter(|_| axis.segments.len() == 1);
+    let seg_count = axis.segments.len();
+    let trim_single = tufte_major_pts.filter(|_| seg_count == 1);
     for (idx, seg) in axis.segments.iter().enumerate() {
-        let (s0, s1) = trim_single.map_or((seg.span_start_pt, seg.span_end_pt), |pts| tufte_single_span(pts, seg));
+        let (mut s0, mut s1) = trim_single.map_or((seg.span_start_pt, seg.span_end_pt), |pts| tufte_single_span(pts, seg));
+        let dir = if s1 >= s0 { 1.0 } else { -1.0 };
+        if idx == 0 && corner_ext.start_pt != 0.0 {
+            s0 -= dir * corner_ext.start_pt;
+        }
+        if idx + 1 == seg_count && corner_ext.end_pt != 0.0 {
+            s1 += dir * corner_ext.end_pt;
+        }
         let (p0, p1) =
             if is_horizontal { (PointPt::new(s0, fixed), PointPt::new(s1, fixed)) } else { (PointPt::new(fixed, s0), PointPt::new(fixed, s1)) };
         primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
@@ -799,4 +840,285 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
         );
     }
     major_pts
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AxisSegment, AxisSpec, BreakOrnament, Cell, DataSheet, FigureStyle, FigureStyleProfile, FramePreset, GraphSheet, ProjectDocument, SheetId,
+        SizePt, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    use super::*;
+    use crate::scales::AxisOrientation;
+    use crate::scene::LineCap;
+
+    const EPS: f64 = 1e-9;
+
+    #[derive(Debug, Clone, Copy)]
+    struct SpineSeg {
+        p0: PointPt,
+        p1: PointPt,
+        width_pt: f64,
+        cap: LineCap,
+    }
+
+    fn extract_axes_group_lines(scene: &ChartScene) -> Vec<SpineSeg> {
+        let mut in_axes = false;
+        let mut out = Vec::new();
+        for prim in &scene.primitives {
+            match prim {
+                ScenePrimitive::PushGroup { id } if id.ends_with("-axes") || id == "axes" => in_axes = true,
+                ScenePrimitive::PopGroup if in_axes => in_axes = false,
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: None } if in_axes && path.commands.len() == 2 => {
+                    if let (Some(PathCmd::MoveTo(p0)), Some(PathCmd::LineTo(p1))) = (path.commands.first(), path.commands.get(1)) {
+                        out.push(SpineSeg { p0: *p0, p1: *p1, width_pt: st.width_pt, cap: st.cap });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn build_xy_fixture(profile: FigureStyleProfile, preset: FramePreset, with_y2: bool) -> (ProjectDocument, GraphSheet) {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        for (i, (x, y)) in [(-2.0, -4.0), (0.0, 0.0), (4.0, 6.0)].into_iter().enumerate() {
+            xy.x_cells[i] = vec![Cell::number(x)];
+            xy.data_sets[0].cells[i] = vec![Cell::number(y)];
+        }
+        let ds = DataSheet::new(SheetId::new("ds-spine"), "Data", TableArchetype::Xy(xy)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-spine"), &ds).expect("gs");
+        gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+        gs.spec.figure_style = match profile {
+            FigureStyleProfile::LegacyV1 => FigureStyle::legacy_v1(),
+            FigureStyleProfile::UnifiedV1 => FigureStyle::unified_v1(),
+        };
+        gs.spec.frame_preset = preset;
+        gs.spec.x_axis.segments[0].min = Some(-4.0);
+        gs.spec.x_axis.segments[0].max = Some(6.0);
+        gs.spec.y_axis.segments[0].min = Some(-5.0);
+        gs.spec.y_axis.segments[0].max = Some(10.0);
+        gs.spec.x_axis.stroke_width_pt = 1.5;
+        gs.spec.y_axis.stroke_width_pt = 2.4;
+        if with_y2 {
+            let mut y2 = AxisSpec::linear("Y2");
+            y2.segments[0].min = Some(0.0);
+            y2.segments[0].max = Some(100.0);
+            y2.stroke_width_pt = 0.8;
+            gs.spec.y2_axis = Some(y2);
+        }
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_graph_sheet(gs.clone()).expect("add gs");
+        (doc, gs)
+    }
+
+    fn assert_near(actual: f64, expected: f64, label: &str) {
+        assert!((actual - expected).abs() <= EPS, "{label}: expected {expected:.6}, got {actual:.6}");
+    }
+
+    #[test]
+    fn all_frame_presets_corner_crispness_unified_v1_and_asymmetric_strokes() {
+        let x_w = 1.5;
+        let y_w = 2.4;
+        let y2_w = 0.8;
+
+        // 1. OpenL: bottom X extends left by 0.5 * y_w, right by 0.0; left Y unextended.
+        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::OpenL, false);
+        let sc = crate::compile_graph(&gs, &doc).expect("compile OpenL");
+        let r = sc.plot_rect_pt;
+        let lines = extract_axes_group_lines(&sc);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].cap, LineCap::Butt);
+        assert_eq!(lines[1].cap, LineCap::Butt);
+        assert_near(lines[0].width_pt, x_w, "OpenL x width");
+        assert_near(lines[0].p0.x, r.x - 0.5 * y_w, "OpenL bottom X p0.x");
+        assert_near(lines[0].p1.x, r.right(), "OpenL bottom X p1.x");
+        assert_near(lines[0].p0.y, r.bottom(), "OpenL bottom X y");
+        assert_near(lines[1].width_pt, y_w, "OpenL y width");
+        assert_near(lines[1].p0.x, r.x, "OpenL left Y x");
+        assert_near(lines[1].p0.y, r.bottom(), "OpenL left Y p0.y");
+        assert_near(lines[1].p1.y, r.y, "OpenL left Y p1.y");
+
+        // 2a. PlainBoxed without y2: right spine uses y_w; both X spines extend by (0.5*y_w, 0.5*y_w).
+        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::PlainBoxed, false);
+        let sc = crate::compile_graph(&gs, &doc).expect("compile PlainBoxed");
+        let r = sc.plot_rect_pt;
+        let lines = extract_axes_group_lines(&sc);
+        assert_eq!(lines.len(), 4);
+        for (idx, exp_y) in [(0, r.bottom()), (1, r.y)] {
+            assert_near(lines[idx].width_pt, x_w, "PlainBoxed H width");
+            assert_near(lines[idx].p0.x, r.x - 0.5 * y_w, "PlainBoxed H p0.x");
+            assert_near(lines[idx].p1.x, r.right() + 0.5 * y_w, "PlainBoxed H p1.x");
+            assert_near(lines[idx].p0.y, exp_y, "PlainBoxed H y");
+        }
+        assert_near(lines[2].width_pt, y_w, "PlainBoxed left Y width");
+        assert_near(lines[3].width_pt, y_w, "PlainBoxed right Y width");
+
+        // 2b. PlainBoxed with distinct y2 stroke width: right spine uses y2_w and right corners extend by 0.5*y2_w.
+        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::PlainBoxed, true);
+        let sc = crate::compile_graph(&gs, &doc).expect("compile PlainBoxed+Y2");
+        let r = sc.plot_rect_pt;
+        let lines = extract_axes_group_lines(&sc);
+        assert_eq!(lines.len(), 4);
+        for (idx, exp_y) in [(0, r.bottom()), (1, r.y)] {
+            assert_near(lines[idx].p0.x, r.x - 0.5 * y_w, "PlainBoxed+Y2 H p0.x");
+            assert_near(lines[idx].p1.x, r.right() + 0.5 * y2_w, "PlainBoxed+Y2 H p1.x");
+            assert_near(lines[idx].p0.y, exp_y, "PlainBoxed+Y2 H y");
+        }
+        assert_near(lines[2].p0.y, r.bottom(), "PlainBoxed+Y2 left Y p0.y");
+        assert_near(lines[2].p1.y, r.y, "PlainBoxed+Y2 left Y p1.y");
+        assert_near(lines[3].width_pt, y2_w, "PlainBoxed+Y2 right Y2 width");
+        assert_near(lines[3].p0.x, r.right(), "PlainBoxed+Y2 right Y2 x");
+        assert_near(lines[3].p0.y, r.bottom(), "PlainBoxed+Y2 right Y2 p0.y");
+        assert_near(lines[3].p1.y, r.y, "PlainBoxed+Y2 right Y2 p1.y");
+
+        // 3. DualYSecondaryRight: bottom X extends (0.5*y_w, 0.5*y2_w), right spine uses y2_w.
+        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::DualYSecondaryRight, true);
+        let sc = crate::compile_graph(&gs, &doc).expect("compile DualY");
+        let r = sc.plot_rect_pt;
+        let lines = extract_axes_group_lines(&sc);
+        assert_eq!(lines.len(), 3);
+        assert_near(lines[0].p0.x, r.x - 0.5 * y_w, "DualY bottom X p0.x");
+        assert_near(lines[0].p1.x, r.right() + 0.5 * y2_w, "DualY bottom X p1.x");
+        assert_near(lines[1].width_pt, y_w, "DualY left Y width");
+        assert_near(lines[2].width_pt, y2_w, "DualY right Y2 width");
+
+        // 4. OffsetRangeTufte: spines offset by 4pt and trimmed to ticks with zero corner extension.
+        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::OffsetRangeTufte, false);
+        let sc = crate::compile_graph(&gs, &doc).expect("compile Tufte");
+        let r = sc.plot_rect_pt;
+        let lines = extract_axes_group_lines(&sc);
+        assert_eq!(lines.len(), 2);
+        assert_near(lines[0].p0.y, r.bottom() + 4.0, "Tufte X spine y");
+        assert!(lines[0].p0.x >= r.x - EPS && lines[0].p1.x <= r.right() + EPS, "Tufte X must not extend past plot_rect");
+        assert_near(lines[1].p0.x, r.x - 4.0, "Tufte Y spine x");
+        assert!(lines[1].p0.y <= r.bottom() + EPS && lines[1].p1.y >= r.y - EPS, "Tufte Y must not extend past plot_rect");
+
+        // 5. OriginCrossing: unextended crosshairs at exact [r.x, r.right()] and [r.bottom(), r.y].
+        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::OriginCrossing, false);
+        let sc = crate::compile_graph(&gs, &doc).expect("compile OriginCrossing");
+        let r = sc.plot_rect_pt;
+        let lines = extract_axes_group_lines(&sc);
+        assert_eq!(lines.len(), 2);
+        assert_near(lines[0].p0.x, r.x, "OriginCrossing X p0.x");
+        assert_near(lines[0].p1.x, r.right(), "OriginCrossing X p1.x");
+        assert_near(lines[1].p0.y, r.bottom(), "OriginCrossing Y p0.y");
+        assert_near(lines[1].p1.y, r.y, "OriginCrossing Y p1.y");
+    }
+
+    #[test]
+    fn legacy_v1_preserves_zero_corner_extension_across_all_frame_presets() {
+        for (preset, with_y2, expected_h_count) in [
+            (FramePreset::OpenL, false, 1usize),
+            (FramePreset::PlainBoxed, true, 2),
+            (FramePreset::DualYSecondaryRight, true, 1),
+            (FramePreset::OriginCrossing, false, 1),
+            (FramePreset::OffsetRangeTufte, false, 1),
+        ] {
+            let (doc, gs) = build_xy_fixture(FigureStyleProfile::LegacyV1, preset, with_y2);
+            let sc = crate::compile_graph(&gs, &doc).expect("compile LegacyV1");
+            let r = sc.plot_rect_pt;
+            let lines = extract_axes_group_lines(&sc);
+            let horiz: Vec<SpineSeg> = lines.iter().copied().filter(|s| (s.p0.y - s.p1.y).abs() <= EPS).collect();
+            assert_eq!(horiz.len(), expected_h_count, "LegacyV1 {preset:?} horizontal spine count");
+            for seg in horiz {
+                if preset != FramePreset::OffsetRangeTufte {
+                    assert_near(seg.p0.x, r.x, &format!("LegacyV1 {preset:?} p0.x"));
+                    assert_near(seg.p1.x, r.right(), &format!("LegacyV1 {preset:?} p1.x"));
+                } else {
+                    assert!(seg.p0.x >= r.x - EPS && seg.p1.x <= r.right() + EPS);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn segmented_axis_break_gap_extends_only_outer_corners() {
+        let mut x_spec = AxisSpec::linear("Broken X");
+        x_spec.stroke_width_pt = 1.2;
+        x_spec.gap_width_pt = 10.0;
+        x_spec.break_ornament = BreakOrnament::DoubleSlash;
+        x_spec.segments = vec![
+            AxisSegment { min: Some(0.0), max: Some(10.0), length_share: 1.0, ..AxisSegment::default() },
+            AxisSegment { min: Some(20.0), max: Some(30.0), length_share: 1.0, ..AxisSegment::default() },
+            AxisSegment { min: Some(40.0), max: Some(50.0), length_share: 1.0, ..AxisSegment::default() },
+        ];
+        let mut y_spec = AxisSpec::linear("Y");
+        y_spec.stroke_width_pt = 2.0;
+        let mut y2_spec = AxisSpec::linear("Y2");
+        y2_spec.stroke_width_pt = 3.0;
+
+        let plot = RectPt::new(50.0, 20.0, 220.0, 140.0);
+        let x_axis = SegmentedAxis::build_exact(&x_spec, AxisOrientation::Horizontal, plot.x, plot.right(), (0.0, 50.0));
+        let y_axis = SegmentedAxis::build_exact(&y_spec, AxisOrientation::Vertical, plot.bottom(), plot.y, (0.0, 10.0));
+        let y2_axis = SegmentedAxis::build_exact(&y2_spec, AxisOrientation::Vertical, plot.bottom(), plot.y, (0.0, 100.0));
+        assert_eq!(x_axis.segments.len(), 3);
+
+        let mut prims = Vec::new();
+        emit_frame_spines(
+            &mut prims,
+            &FrameSpinesCtx {
+                plot_rect: plot,
+                preset: FramePreset::PlainBoxed,
+                profile: FigureStyleProfile::UnifiedV1,
+                x_axis: &x_axis,
+                y_axis: &y_axis,
+                y2_axis: Some(&y2_axis),
+                spine_xy: (plot.bottom(), plot.x),
+                x_major_pts: &[],
+                y_major_pts: &[],
+            },
+        );
+
+        let bottom_segs: Vec<(PointPt, PointPt)> = prims
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, .. } if path.commands.len() == 2 => {
+                    let (Some(PathCmd::MoveTo(a)), Some(PathCmd::LineTo(b))) = (path.commands.first(), path.commands.get(1)) else {
+                        return None;
+                    };
+                    ((a.y - plot.bottom()).abs() <= EPS && (b.y - plot.bottom()).abs() <= EPS).then_some((*a, *b))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bottom_segs.len(), 3, "expected 3 horizontal bottom segments");
+
+        // Segment 0: left outer corner extended by 0.5 * y_w = 1.0, right gap edge untouched.
+        assert_near(bottom_segs[0].0.x, x_axis.segments[0].span_start_pt - 1.0, "seg0 outer left");
+        assert_near(bottom_segs[0].1.x, x_axis.segments[0].span_end_pt, "seg0 interior break edge");
+        // Segment 1 (middle): both interior break edges completely untouched.
+        assert_near(bottom_segs[1].0.x, x_axis.segments[1].span_start_pt, "seg1 interior left");
+        assert_near(bottom_segs[1].1.x, x_axis.segments[1].span_end_pt, "seg1 interior right");
+        // Segment 2 (last): left gap edge untouched, right outer corner extended by 0.5 * y2_w = 1.5.
+        assert_near(bottom_segs[2].0.x, x_axis.segments[2].span_start_pt, "seg2 interior break edge");
+        assert_near(bottom_segs[2].1.x, x_axis.segments[2].span_end_pt + 1.5, "seg2 outer right");
+
+        // DoubleSlash break ornaments sit at the exact unmodified gap edges (2 gaps * 2 slashes * 2 horizontal spines = 8 slashes).
+        let slash_centers: Vec<f64> = prims
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, .. } if path.commands.len() == 2 => {
+                    let (Some(PathCmd::MoveTo(a)), Some(PathCmd::LineTo(b))) = (path.commands.first(), path.commands.get(1)) else {
+                        return None;
+                    };
+                    ((a.y - (plot.bottom() + 4.0)).abs() <= EPS && (b.y - (plot.bottom() - 4.0)).abs() <= EPS).then_some(0.5 * (a.x + b.x))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slash_centers.len(), 4);
+        assert_near(slash_centers[0], x_axis.segments[0].span_end_pt, "gap0 slash a");
+        assert_near(slash_centers[1], x_axis.segments[1].span_start_pt, "gap0 slash b");
+        assert_near(slash_centers[2], x_axis.segments[1].span_end_pt, "gap1 slash a");
+        assert_near(slash_centers[3], x_axis.segments[2].span_start_pt, "gap1 slash b");
+
+        // Non-finite / non-positive perpendicular stroke widths produce zero extension.
+        assert_near(half_corner_ext_pt(true, f64::NAN), 0.0, "NaN width");
+        assert_near(half_corner_ext_pt(true, f64::INFINITY), 0.0, "Inf width");
+        assert_near(half_corner_ext_pt(true, -2.0), 0.0, "negative width");
+        assert_near(half_corner_ext_pt(false, 2.0), 0.0, "LegacyV1 disabled");
+    }
 }

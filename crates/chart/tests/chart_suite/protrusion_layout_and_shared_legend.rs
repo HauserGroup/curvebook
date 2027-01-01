@@ -94,16 +94,16 @@ fn find_plot_frames_in_layout(scene: &ChartScene) -> Vec<(f64, f64, f64, f64)> {
             && let (Some(PathCmd::MoveTo(a)), Some(PathCmd::LineTo(b))) = (path.commands.first(), path.commands.get(1))
         {
             if (a.x - b.x).abs() < 1e-4 && (b.y - a.y).abs() > 30.0 {
-                verticals.push((a.x, a.y.min(b.y), a.y.max(b.y)));
+                verticals.push((a.x, a.y.min(b.y), a.y.max(b.y), st.width_pt));
             } else if (a.y - b.y).abs() < 1e-4 && (b.x - a.x).abs() > 30.0 {
                 horizontals.push((a.y, a.x.min(b.x), a.x.max(b.x)));
             }
         }
     }
     let mut frames = Vec::new();
-    for &(vx, vy0, vy1) in &verticals {
-        if let Some(&(_, hx0, hx1)) = horizontals.iter().find(|&&(hy, hx0, _)| (hy - vy1).abs() < 0.5 && (hx0 - vx).abs() < 0.5) {
-            frames.push((vx, vy0, hx1 - hx0, vy1 - vy0));
+    for &(vx, vy0, vy1, vw) in &verticals {
+        if let Some(&(_, _, hx1)) = horizontals.iter().find(|&&(hy, hx0, _)| (hy - vy1).abs() < 0.5 && (hx0 - vx).abs() <= 0.5 * vw + 1e-4) {
+            frames.push((vx, vy0, hx1 - vx, vy1 - vy0));
         }
     }
     frames.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
