@@ -3,6 +3,7 @@
 //! alpha transparency states, sRGB/CMYK/Grayscale colour spaces, and multi-page layouts.
 
 mod fonts;
+mod forms;
 mod images;
 mod ocg;
 mod stream;
@@ -27,6 +28,7 @@ use self::fonts::{
     EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, is_truetype_sfnt, prepare_doc_embedded_face, resolve_embedded_pdf_fonts,
     write_pdf_bytes_literal, write_type0_truetype_font_objects,
 };
+use self::forms::{PdfFormRegistry, write_pdf_form_objects};
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
 use self::ocg::PdfOcgRegistry;
 use self::stream::{PageStreamEncodeCtx, encode_page_stream};
@@ -367,6 +369,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
     let mut all_gs_stroke = BTreeSet::new();
     let mut image_registry = PdfImageRegistry::default();
     let mut ocg_registry = PdfOcgRegistry::default();
+    let mut form_registry = PdfFormRegistry::default();
     let mut layer_renderer = curvebook_render::SceneRenderer::new();
     let mut text_ctx = curvebook_text::TextLayoutContext::new();
 
@@ -413,6 +416,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
                 text_ctx: &mut text_ctx,
                 images: &mut image_registry,
                 ocgs: &mut ocg_registry,
+                forms: &mut form_registry,
                 budgets: &mut budgets,
             },
         )?;
@@ -450,6 +454,14 @@ fn render_pdf_page_refs_with_limits_and_typography(
         encoded_pages.push(EncodedPage { stream_bytes, used });
     }
 
+    let mut form_budgets = PageEncodeBudgets {
+        cumulative_raw_stream_bytes: &mut cumulative_raw_stream_bytes,
+        raw_stream_limit,
+        cumulative_stream_bytes: &mut cumulative_stream_bytes,
+        max_output_bytes,
+    };
+    form_registry.finalize_streams(options, &mut form_budgets)?;
+
     let mut doc_embedded_faces: Vec<DocEmbeddedFace<'_>> = Vec::new();
     for ((face, &was_used), usage) in embedded_fonts.faces().iter().zip(doc_face_used.iter()).zip(doc_face_usage.iter()) {
         if !was_used {
@@ -463,6 +475,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
         embedded_faces: &doc_embedded_faces,
         images: &image_registry,
         ocgs: &ocg_registry,
+        forms: &form_registry,
     };
     assemble_pdf_document(pages, &encoded_pages, &doc_resources, options, max_output_bytes)
 }
@@ -485,6 +498,7 @@ struct PageResourcesUsed {
     gs_both: BTreeSet<u8>,
     gs_stroke: BTreeSet<u8>,
     images: BTreeSet<usize>,
+    forms: BTreeSet<usize>,
     embedded_faces: BTreeSet<usize>,
     ocgs: BTreeSet<usize>,
 }
@@ -510,6 +524,7 @@ struct PdfDocResources<'a> {
     embedded_faces: &'a [DocEmbeddedFace<'a>],
     images: &'a PdfImageRegistry<'a>,
     ocgs: &'a PdfOcgRegistry,
+    forms: &'a PdfFormRegistry,
 }
 
 fn validate_scene_bounds(scene: &ChartScene) -> Result<(), PdfError> {
@@ -530,7 +545,8 @@ fn validate_box_opt(box_opt: Option<RectPt>, label: &str) -> Result<(), PdfError
 
 pub(super) fn compress_slice_bounded(raw: &[u8], max_compressed_bytes: usize, label: &str) -> Result<Vec<u8>, PdfError> {
     const CHUNK_BYTES: usize = 65_536;
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    let initial_cap = (raw.len() / 4).min(max_compressed_bytes).min(4 * 1024 * 1024);
+    let mut encoder = ZlibEncoder::new(Vec::with_capacity(initial_cap), Compression::default());
     for chunk in raw.chunks(CHUNK_BYTES) {
         encoder.write_all(chunk).map_err(|err| PdfError::CompressionFailed { message: err.to_string() })?;
         if encoder.get_ref().len() > max_compressed_bytes {
@@ -651,13 +667,33 @@ fn assemble_pdf_document(
         }
     }
 
+    let mut form_obj_ids = Vec::with_capacity(res.forms.entries.len());
+    for _ in &res.forms.entries {
+        form_obj_ids.push(next_id);
+        next_id += 1;
+    }
+
     let pages_base_id = next_id;
     let total_objs = pages_base_id - 1 + pages.len() * 2;
     let mut offsets = vec![0usize; total_objs + 1];
 
+    let pages_stream_len: usize = encoded_pages.iter().fold(0_usize, |acc, p| acc.saturating_add(p.stream_bytes.len()));
+    let images_total_len: usize = res
+        .images
+        .entries
+        .iter()
+        .fold(0_usize, |acc, e| acc.saturating_add(e.color_stream.len()).saturating_add(e.smask_stream.as_ref().map_or(0, Vec::len)));
+    let forms_total_len = res.forms.encoded_stream_bytes();
     let embedded_total_len: usize =
         res.embedded_faces.iter().map(|e| e.compressed_font.len() + e.compressed_cid_to_gid.len() + e.compressed_tounicode.len()).sum();
-    let mut pdf = Vec::with_capacity(8192 + embedded_total_len);
+    let estimated_pdf_len = 8192_usize
+        .saturating_add(pages_stream_len)
+        .saturating_add(images_total_len)
+        .saturating_add(forms_total_len)
+        .saturating_add(embedded_total_len)
+        .saturating_add(total_objs.saturating_mul(64))
+        .min(max_output_bytes);
+    let mut pdf = Vec::with_capacity(estimated_pdf_len);
     let header: &[u8] = match options.version {
         PdfVersion::Pdf14 => b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n",
         PdfVersion::Pdf17 => b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n",
@@ -720,8 +756,11 @@ fn assemble_pdf_document(
     if !ocg_obj_ids.is_empty() {
         res.ocgs.write_ocg_objects(&mut pdf, &mut offsets, &ocg_obj_ids);
     }
+    if !form_obj_ids.is_empty() {
+        write_pdf_form_objects(&mut pdf, &mut offsets, &res.forms.entries, &form_obj_ids, filter_tag);
+    }
 
-    let page_res_ids = PageResourceIds { fonts: &font_obj_ids, gs: &gs_ids, images: &image_obj_ids, ocgs: &ocg_obj_ids };
+    let page_res_ids = PageResourceIds { fonts: &font_obj_ids, gs: &gs_ids, images: &image_obj_ids, ocgs: &ocg_obj_ids, forms: &form_obj_ids };
 
     for (idx, (&scene, encoded)) in pages.iter().zip(encoded_pages.iter()).enumerate() {
         let content_obj_id = pages_base_id + idx * 2;
@@ -764,6 +803,7 @@ struct PageResourceIds<'a> {
     gs: &'a ExtGStateIds,
     images: &'a [(usize, Option<usize>)],
     ocgs: &'a [usize],
+    forms: &'a [usize],
 }
 
 fn build_page_dict(
@@ -777,6 +817,7 @@ fn build_page_dict(
     let gs_ids = res_ids.gs;
     let image_obj_ids = res_ids.images;
     let ocg_obj_ids = res_ids.ocgs;
+    let form_obj_ids = res_ids.forms;
     let mut dict = String::with_capacity(280);
     let _ = write!(dict, "<< /Type /Page /Parent 2 0 R /MediaBox [0.000 0.000 {:.3} {:.3}]", norm_zero(scene.width_pt), norm_zero(scene.height_pt));
     if let Some(trim) = options.trim_pt {
@@ -811,11 +852,16 @@ fn build_page_dict(
         }
         dict.push_str(" >>");
     }
-    if !encoded.used.images.is_empty() {
+    if !encoded.used.images.is_empty() || !encoded.used.forms.is_empty() {
         dict.push_str(" /XObject <<");
         for &im_idx in &encoded.used.images {
             if let Some(&(obj_id, _)) = image_obj_ids.get(im_idx) {
                 let _ = write!(dict, " /Im{im_idx} {obj_id} 0 R");
+            }
+        }
+        for &form_idx in &encoded.used.forms {
+            if let Some(&obj_id) = form_obj_ids.get(form_idx) {
+                let _ = write!(dict, " /M{form_idx} {obj_id} 0 R");
             }
         }
         dict.push_str(" >>");
