@@ -1,7 +1,7 @@
 //! `[Data]` and `[Model]` tabs for the `Nonlinear Curve Fitting` modal.
 
 use curvebook_doc::{NonlinearFitSpec, ProjectDocument, TableArchetype};
-use curvebook_fit::{DslEquationKind, EquationCatalogEntry, EquationCategory, format_model_equation_tex};
+use curvebook_fit::{EquationCatalogEntry, EquationCategory, format_model_equation_tex};
 use curvebook_math::SafeClamp;
 use egui::{Context, Id, Stroke, Ui, Vec2};
 use serde_json::json;
@@ -244,76 +244,10 @@ pub(super) fn render_fit_model_tab(
         }
     }
 
-    form.ui.add_space(6.0);
+    form.ui.add_space(tokens.metrics.space_xs);
     if state.custom_dsl_enabled {
-        form.section_title_with_tooltip(
-            "Custom Explicit / Implicit / ODE DSL Equation",
-            "Write a custom algebraic, implicit, or differential equation (ODE) model with user-defined parameters.",
-        );
-        if let Some(preset_src) = form.segmented_row([
-            SegmentItem::new("fit.eq.dsl.explicit", "Explicit Example", "Y = Top * X / (Kd + X)", false),
-            SegmentItem::new("fit.eq.dsl.implicit", "Implicit F(X,Y)=0", "Y + Km * ln(Y / Y0) - Y0 + Vmax * X = 0", false),
-            SegmentItem::new("fit.eq.dsl.ode", "ODE Decay dy/dt", "dy/dt = -k_el * Y\ny(0) = Y0", false),
-        ]) {
-            state.custom_equation_draft = String::from(preset_src);
-            edit_fit_draft(spec, intents, |fit| {
-                fit.custom_dsl = Some(state.custom_equation_draft.clone());
-                fit.parameter_rules.clear();
-                fit.relational_constraints.clear();
-                super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
-                sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
-            });
-            clear_fit_parameter_drafts(state);
-        }
-        let edit_resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
-            ui.add_sized(
-                Vec2::new(ui.available_width().max(180.0), 74.0),
-                crate::egui_shell::ui_kit::multiline_text_edit(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
-            )
-        });
-        form.record_response(
-            &edit_resp,
-            crate::egui_shell::FrameInspectEntryInput::new("fit.eq.custom_dsl", "textbox", "Custom DSL Equation")
-                .value(Some(serde_json::json!(state.custom_equation_draft))),
-        );
-        if edit_resp.changed() {
-            let compiled_params = super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft).ok().map(|c| c.param_names);
-            edit_fit_draft(spec, intents, |fit| {
-                fit.custom_dsl = Some(state.custom_equation_draft.clone());
-                if compiled_params.is_some() {
-                    super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
-                    sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
-                }
-            });
-            if let Some(valid) = compiled_params {
-                state.initial_override_drafts.retain(|k, _| valid.contains(k));
-                state.constant_drafts.retain(|k, _| valid.contains(k));
-                state.lower_bound_drafts.retain(|k, _| valid.contains(k));
-                state.upper_bound_drafts.retain(|k, _| valid.contains(k));
-            }
-        }
-        let dsl_valid = match super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft) {
-            Ok(compiled) => {
-                let kind_str = match compiled.kind {
-                    DslEquationKind::Explicit => "Explicit algebraic",
-                    DslEquationKind::Implicit => "Implicit root-solve F(x,y)=0",
-                    DslEquationKind::OdeFirstOrder => "First-order RK45 ODE",
-                };
-                form.ui.label(
-                    egui::RichText::new(format!("Valid equation ({kind_str}): parameters {}", compiled.param_names.join(", ")))
-                        .small()
-                        .color(tokens.text_muted),
-                );
-                true
-            }
-            Err(err) => {
-                let err_resp =
-                    form.ui.add(egui::Label::new(egui::RichText::new(format!("Equation error: {err}")).small().color(tokens.error)).wrap());
-                form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new("fit.eq.custom_dsl.error", "alert", &err));
-                false
-            }
-        };
-        form.ui.add_space(6.0);
+        let dsl_valid = super::dsl_editor::render_custom_dsl_editor(&mut form, spec, short_viewport, state, intents);
+        form.ui.add_space(tokens.metrics.space_xs);
         super::user_equations::render_user_equation_library_panel(&mut form, dsl_valid, state, intents);
     } else {
         let mut active_cat = state.active_category_filter;

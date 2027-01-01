@@ -6,6 +6,10 @@ use std::rc::Rc;
 
 use curvebook_math::{DeterministicRng, SafeClamp, dist, normalize_zero, special, sum};
 
+use super::builtins_special::{
+    eval_clenshaw_chebyshev, eval_special_binary, eval_special_quaternary, eval_special_ternary, eval_special_unary, is_metered_special_fn,
+    validate_special_arity,
+};
 use super::context::{DEFAULT_FORMULA_RNG_SEED, FormulaContext, FormulaValue};
 use super::eval::{EvalRuntime, EvalSlot, SharedValues, eval_column_expr_shared_with_runtime, eval_expr_slot_with_runtime};
 use super::window::eval_scalar_const_arg;
@@ -564,25 +568,6 @@ fn eval_rnd_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'
     Ok(out)
 }
 
-fn is_iterative_special_fn(lower: &str) -> bool {
-    matches!(
-        lower,
-        "ibeta"
-            | "igamma"
-            | "igammac"
-            | "besselj"
-            | "bessely"
-            | "besseli"
-            | "besselk"
-            | "hypgeometricm"
-            | "hyp1f1"
-            | "hypgeometricu"
-            | "confluent_u"
-            | "hypgeometricf"
-            | "hyp2f1"
-    )
-}
-
 pub(super) fn eval_scalar_call(
     lower: &str,
     args: &[Expr],
@@ -594,12 +579,13 @@ pub(super) fn eval_scalar_call(
         "min" | "max" => return eval_streaming_minmax(args, ctx, lower == "min", rt),
         "sum" | "mean" => return eval_streaming_sum_or_mean(args, ctx, lower == "mean", rt),
         "and" | "or" => return eval_streaming_logic(args, ctx, lower == "and", rt),
+        "clenshaw_chebyshev" => return eval_clenshaw_chebyshev(args, ctx, rt),
         _ => {}
     }
 
     let n = ctx.row_count();
     let evaled: Vec<Rc<Vec<FormulaValue>>> = args.iter().map(|a| eval_column_expr_shared_with_runtime(a, ctx, rt)).collect::<Result<_, _>>()?;
-    if is_iterative_special_fn(lower) {
+    if is_metered_special_fn(lower) {
         let mut out = Vec::with_capacity(n);
         for row in 0..n {
             rt.check_cancelled()?;
@@ -740,6 +726,9 @@ fn eval_streaming_logic(
 }
 
 fn validate_scalar_call_arity(lower: &str, argc: usize) -> Result<(), TransformError> {
+    if let Some(res) = validate_special_arity(lower, argc) {
+        return res;
+    }
     match lower {
         "abs" | "sqrt" | "cbrt" | "sqr" | "ln" | "log10" | "log2" | "exp" | "exp10" | "sin" | "cos" | "tan" | "asin" | "arcsin" | "acos"
         | "arccos" | "atan" | "arctan" | "sinh" | "cosh" | "tanh" | "asinh" | "arcsinh" | "acosh" | "arccosh" | "atanh" | "arctanh" | "rad"
@@ -754,19 +743,14 @@ fn validate_scalar_call_arity(lower: &str, argc: usize) -> Result<(), TransformE
                 return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("1 or 2"), actual: argc });
             }
         }
-        "pow" | "mod" | "atan2" | "arctan2" | "igamma" | "igammac" | "beta" | "besselj" | "bessely" | "besseli" | "besselk" => {
+        "pow" | "mod" | "atan2" | "arctan2" => {
             if argc != 2 {
                 return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2"), actual: argc });
             }
         }
-        "clamp" | "ibeta" | "hypgeometricm" | "hyp1f1" | "hypgeometricu" | "confluent_u" => {
+        "clamp" => {
             if argc != 3 {
                 return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("3"), actual: argc });
-            }
-        }
-        "hypgeometricf" | "hyp2f1" => {
-            if argc != 4 {
-                return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("4"), actual: argc });
             }
         }
         "min" | "max" | "sum" | "mean" | "and" | "or" => {
@@ -812,14 +796,6 @@ fn eval_scalar_row(lower: &str, cols: &[Rc<Vec<FormulaValue>>], row: usize) -> R
     Ok(FormulaValue::Missing)
 }
 
-fn as_exact_i32(x: f64) -> Option<i32> {
-    if !x.is_finite() || x.fract() != 0.0 || x < f64::from(i32::MIN) || x > f64::from(i32::MAX) {
-        return None;
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    Some(x as i32)
-}
-
 fn eval_factorial(x: f64) -> f64 {
     if !x.is_finite() || x < 0.0 || x.fract() != 0.0 || x > f64::from(u32::MAX) {
         return f64::NAN;
@@ -828,15 +804,10 @@ fn eval_factorial(x: f64) -> f64 {
     special::factorial(x as u32).unwrap_or(f64::NAN)
 }
 
-/// Maximum absolute Bessel order `|n|` accepted by Formula Studio `BESSEL{J,Y,I,K}` functions
-/// so per-row recurrence cost remains strictly bounded across multi-thousand-row tables.
-const MAX_FORMULA_BESSEL_ORDER: u32 = 1_000;
-
-fn as_exact_bessel_order(x: f64) -> Option<i32> {
-    as_exact_i32(x).filter(|n| n.unsigned_abs() <= MAX_FORMULA_BESSEL_ORDER)
-}
-
 fn eval_binary_math(lower: &str, x: f64, y: f64) -> f64 {
+    if let Some(val) = eval_special_binary(lower, x, y) {
+        return val;
+    }
     match lower {
         "pow" => x.powf(y),
         "mod" => {
@@ -855,18 +826,14 @@ fn eval_binary_math(lower: &str, x: f64, y: f64) -> f64 {
         }
         "round" => eval_round_digits(x, y),
         "atan2" | "arctan2" => x.atan2(y),
-        "igamma" => special::igamma(x, y).unwrap_or(f64::NAN),
-        "igammac" => special::igammac(x, y).unwrap_or(f64::NAN),
-        "beta" => special::beta(x, y).unwrap_or(f64::NAN),
-        "besselj" => as_exact_bessel_order(x).and_then(|n| special::bessel_j(n, y).ok()).unwrap_or(f64::NAN),
-        "bessely" => as_exact_bessel_order(x).and_then(|n| special::bessel_y(n, y).ok()).unwrap_or(f64::NAN),
-        "besseli" => as_exact_bessel_order(x).and_then(|n| special::bessel_i(n, y).ok()).unwrap_or(f64::NAN),
-        "besselk" => as_exact_bessel_order(x).and_then(|n| special::bessel_k(n, y).ok()).unwrap_or(f64::NAN),
         _ => f64::NAN,
     }
 }
 
 pub(super) fn eval_ternary_math(lower: &str, x: f64, y: f64, z: f64) -> f64 {
+    if let Some(val) = eval_special_ternary(lower, x, y, z) {
+        return val;
+    }
     match lower {
         "clamp" => {
             if y.is_nan() || z.is_nan() || y > z {
@@ -875,19 +842,12 @@ pub(super) fn eval_ternary_math(lower: &str, x: f64, y: f64, z: f64) -> f64 {
                 x.clamp_or_lo(y, z)
             }
         }
-        // Formula order is `ibeta(a, b, x)` = I_x(a, b); `curvebook_math::special::ibeta` takes `(x, a, b)`.
-        "ibeta" => special::ibeta(z, x, y).unwrap_or(f64::NAN),
-        "hypgeometricm" | "hyp1f1" => special::hyp1f1(x, y, z).unwrap_or(f64::NAN),
-        "hypgeometricu" | "confluent_u" => special::confluent_u(x, y, z).unwrap_or(f64::NAN),
         _ => f64::NAN,
     }
 }
 
 fn eval_quaternary_math(lower: &str, a: f64, b: f64, c: f64, x: f64) -> f64 {
-    match lower {
-        "hypgeometricf" | "hyp2f1" => special::hyp2f1(a, b, c, x).unwrap_or(f64::NAN),
-        _ => f64::NAN,
-    }
+    eval_special_quaternary(lower, a, b, c, x).unwrap_or(f64::NAN)
 }
 
 fn eval_round_digits(x: f64, digits: f64) -> f64 {
@@ -914,6 +874,9 @@ fn eval_round_digits(x: f64, digits: f64) -> f64 {
 }
 
 fn eval_unary_math(lower: &str, x: f64) -> f64 {
+    if let Some(val) = eval_special_unary(lower, x) {
+        return val;
+    }
     match lower {
         "abs" => x.abs(),
         "sqrt" => x.sqrt(),

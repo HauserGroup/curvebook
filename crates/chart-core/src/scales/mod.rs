@@ -61,7 +61,7 @@ pub(crate) use ticks::{
 pub use ticks::{
     AxisTick, CategoricalTick, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,
     compute_axis_ticks_with_warnings, compute_segment_ticks, compute_segment_ticks_with_warnings, format_tick_rich, format_tick_series_rich,
-    resolve_template_hooks, with_file_hook_path,
+    resolve_template_hooks, with_file_hook_path, with_file_hook_save_date, with_file_hook_sheet_name,
 };
 #[doc(hidden)]
 pub use ticks::{compute_segment_tick_values, format_scalar_clean};

@@ -103,6 +103,7 @@ fn apply_loaded_user_equation_to_modal(app: &mut UiApp, entry: &UserEquationEntr
         fm.selected_user_equation_id = Some(entry.id.clone());
         fm.custom_dsl_enabled = true;
         fm.custom_equation_draft = entry.dsl_source.clone();
+        fm.previous_dsl_draft_before_preset = None;
         fm.user_eq_id_draft = entry.id.clone();
         fm.user_eq_name_draft = entry.name.clone();
         fm.user_eq_category_draft = entry.category.clone();
@@ -457,52 +458,66 @@ pub(super) fn render_user_equation_library_panel(
             let save_en =
                 if can_save { ControlEnablement::enabled() } else { ControlEnablement::disabled(tr(locale, "fit.eq.user.disabled_invalid_save")) };
             let mut trigger_save = false;
-            inner.horizontal_wrapped(|row| {
-                row.ui.label(tr(locale, "fit.eq.user.name_label"));
-                let name_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-                    ui.add_sized(
-                        Vec2::new(150.0, row.tokens.metrics.min_hit_target_pt),
-                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.user_eq_name_draft)
-                            .id(Id::unique("fit.eq.user.name"))
-                            .hint_text(tr(locale, "fit.eq.user.name_hint")),
-                    )
-                });
-                row.record_response(
-                    &name_resp,
-                    FrameInspectEntryInput::new("fit.eq.user.name", "textbox", tr(locale, "fit.eq.user.name_label"))
-                        .value(Some(json!(state.user_eq_name_draft))),
-                );
+            let vis_clip =
+                if inner.meta.viewport_rect.is_positive() { inner.ui.clip_rect().intersect(inner.meta.viewport_rect) } else { inner.ui.clip_rect() };
+            let name_id = Id::unique("fit.eq.user.name");
+            let id_field_id = Id::unique("fit.eq.user.id");
+            let row2_focused = inner.ui.ctx().memory(|m| m.has_focus(name_id) || m.has_focus(id_field_id));
+            let row2_top = inner.ui.cursor().top();
+            let row2_h = tokens.metrics.min_hit_target_pt;
+            if !row2_focused && (row2_top >= vis_clip.bottom() || row2_top + row2_h <= vis_clip.top()) {
+                inner.ui.allocate_space(Vec2::new(inner.ui.available_width().max(120.0), row2_h));
+            } else {
+                inner.horizontal_wrapped(|row| {
+                    row.ui.label(tr(locale, "fit.eq.user.name_label"));
+                    let name_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                        ui.add_sized(
+                            Vec2::new(150.0, row.tokens.metrics.min_hit_target_pt),
+                            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.user_eq_name_draft)
+                                .id(name_id)
+                                .hint_text(tr(locale, "fit.eq.user.name_hint")),
+                        )
+                    });
+                    row.record_visible(
+                        &name_resp,
+                        FrameInspectEntryInput::new("fit.eq.user.name", "textbox", tr(locale, "fit.eq.user.name_label"))
+                            .value(Some(json!(state.user_eq_name_draft))),
+                    );
 
-                row.ui.label(tr(locale, "fit.eq.user.id_label"));
-                let id_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-                    ui.add_sized(
-                        Vec2::new(118.0, row.tokens.metrics.min_hit_target_pt),
-                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.user_eq_id_draft)
-                            .id(Id::unique("fit.eq.user.id"))
-                            .hint_text(tr(locale, "fit.eq.user.id_hint")),
-                    )
-                });
-                row.record_response(
-                    &id_resp,
-                    FrameInspectEntryInput::new("fit.eq.user.id", "textbox", tr(locale, "fit.eq.user.id_label"))
-                        .value(Some(json!(state.user_eq_id_draft))),
-                );
+                    row.ui.label(tr(locale, "fit.eq.user.id_label"));
+                    let id_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                        ui.add_sized(
+                            Vec2::new(118.0, row.tokens.metrics.min_hit_target_pt),
+                            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.user_eq_id_draft)
+                                .id(id_field_id)
+                                .hint_text(tr(locale, "fit.eq.user.id_hint")),
+                        )
+                    });
+                    row.record_visible(
+                        &id_resp,
+                        FrameInspectEntryInput::new("fit.eq.user.id", "textbox", tr(locale, "fit.eq.user.id_label"))
+                            .value(Some(json!(state.user_eq_id_draft))),
+                    );
 
-                let save_resp = row.modal_button(ModalButtonSpec {
-                    widget_id: "fit.eq.user.save",
-                    label: tr(locale, "fit.eq.user.save"),
-                    command_id: Some("fit.saveUserEquation"),
-                    selected: false,
-                    primary: false,
-                    enabled: save_en.enabled,
-                    disabled_reason: save_en.disabled_reason.as_deref(),
-                    ranked: false,
+                    let save_resp = row.modal_button(ModalButtonSpec {
+                        widget_id: "fit.eq.user.save",
+                        label: tr(locale, "fit.eq.user.save"),
+                        command_id: Some("fit.saveUserEquation"),
+                        selected: false,
+                        primary: false,
+                        enabled: save_en.enabled,
+                        disabled_reason: save_en.disabled_reason.as_deref(),
+                        ranked: false,
+                    });
+                    if save_resp.clicked() {
+                        trigger_save = true;
+                    }
                 });
-                if save_resp.clicked() {
-                    trigger_save = true;
-                }
-            });
-            if inner.modal_checkbox(
+            }
+            let ov_top = inner.ui.cursor().top();
+            if ov_top >= vis_clip.bottom() || ov_top + row2_h <= vis_clip.top() {
+                inner.ui.allocate_space(Vec2::new(inner.ui.available_width().max(120.0), row2_h));
+            } else if inner.modal_checkbox(
                 "fit.eq.user.overwrite",
                 tr(locale, "fit.eq.user.overwrite"),
                 state.user_eq_overwrite,

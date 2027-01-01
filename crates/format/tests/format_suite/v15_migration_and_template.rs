@@ -40,7 +40,7 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
@@ -74,7 +74,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
         AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 
     // 1. Migrate a schema-v15 project archive forward to v16 without loss.
     let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
@@ -455,5 +455,344 @@ fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
     assert!(matches!(
         &loaded.result_sheet(&SheetId::new("res-auc-ps")).unwrap().analysis.kind,
         AnalysisKind::AreaUnderCurve(a) if a.effective_replicate_mode() == AucReplicateMode::PerSubject
+    ));
+}
+
+#[test]
+fn v19_template_metadata_roundtrips_and_strips_private_data_and_external_links() {
+    use curvebook_doc::{CellExclusionNote, NamedCheckpoint, SheetOrigin};
+    use curvebook_format::archive::{
+        ArchiveManifest, open_template_bytes_with_metadata, open_template_file_with_metadata, peek_template_metadata_bytes,
+        save_template_bytes_with_metadata, save_template_file_with_metadata,
+    };
+    use curvebook_format::zip::ZipArchive;
+
+    let mut doc = ProjectDocument::new("Dose-Response Template Source").unwrap();
+    let src = col_sheet("ds-src", "Raw", &[10.0, 20.0]);
+    let mut dst = col_sheet("ds-dst", "Derived", &[1.0, 2.0]);
+    if let TableArchetype::Column(ref mut c) = dst.archetype {
+        c.data_sets[0].cells[0][0].excluded = true;
+    }
+    dst.exclusion_notes.push(CellExclusionNote {
+        coord: CellCoord::new(0, 0, 0),
+        reason_tag: String::from("hemolyzed"),
+        note: String::from("Patient sample #9"),
+        timestamp_utc: String::from("2026-01-01T00:00:00Z"),
+    });
+    dst.origin = Some(SheetOrigin {
+        source_label: String::from("private_run.curvebook"),
+        source_format: String::from("curvebook"),
+        merged_at: String::from("2026-01-01T00:00:00Z"),
+    });
+    dst.add_linked_region(LinkedDataRegion::new(
+        "lnk-int",
+        ImportLinkSpec {
+            source: LinkSource::InternalSheet {
+                sheet_id: SheetId::new("ds-src"),
+                kind: InternalLinkKind::DataSheet,
+                tab_id: None,
+                range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+            },
+            filter: ImportFilterSpec::default(),
+            placement: ImportPlacementSpec::default(),
+        },
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        "Raw!A1:A2",
+        None,
+    ))
+    .unwrap();
+    dst.add_linked_region(LinkedDataRegion::new(
+        "lnk-ext",
+        ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile {
+                path: String::from("/lab/private/donor.csv"),
+                relative_path: Some(String::from("donor.csv")),
+                delimiter: ',',
+                decimal_separator: '.',
+            },
+            filter: ImportFilterSpec::default(),
+            placement: ImportPlacementSpec::default(),
+        },
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        "donor.csv",
+        None,
+    ))
+    .unwrap();
+    doc.add_data_sheet(src).unwrap();
+    doc.add_data_sheet(dst).unwrap();
+    let snap = serde_json::to_string(&ProjectDocument::new("Snap").unwrap()).unwrap();
+    doc.checkpoints.push(NamedCheckpoint {
+        id: String::from("cp-private"),
+        name: String::from("Private cohort"),
+        note: String::new(),
+        created_utc: String::from("2026-01-01T00:00:00Z"),
+        snapshot_json: snap,
+    });
+
+    let meta = curvebook_format::TemplateMetadata {
+        title: String::from("4PL Inhibitor Assay"),
+        category: String::from("Dose–Response"),
+        description: String::from("Standard 8-point serial dilution\nwith 4PL fit and residuals."),
+        instructions: Some(String::from("1. Paste log10[M] concentrations in X.\n2. Enter normalized % response in Y.")),
+        help_topic: Some(String::from("nonlinear-regression/4pl-dose-response")),
+    };
+
+    // Bytes round-trip + lightweight manifest peek.
+    let bytes = save_template_bytes_with_metadata(&doc, Some(&meta), None).expect("save template with metadata");
+    let (peeked, peek_warnings) = peek_template_metadata_bytes(&bytes).expect("peek template metadata");
+    assert_eq!(peeked.as_ref(), Some(&meta));
+    assert!(peek_warnings.is_empty());
+
+    let (reopened_doc, reopened_meta, warnings) = open_template_bytes_with_metadata(&bytes).expect("open template with metadata");
+    assert_eq!(reopened_meta.as_ref(), Some(&meta));
+    assert!(warnings.is_empty());
+    assert_eq!(reopened_doc.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(reopened_doc.checkpoints.is_empty());
+    let dst_after = reopened_doc.data_sheet(&SheetId::new("ds-dst")).unwrap();
+    assert!(dst_after.exclusion_notes.is_empty());
+    assert!(dst_after.origin.is_none());
+    assert_eq!(dst_after.linked_regions.len(), 1);
+    assert_eq!(dst_after.linked_regions[0].id, "lnk-int");
+
+    // Disk file round-trip.
+    let dir = crate::common::TempDirGuard::new("tpl-meta-v19").unwrap();
+    let tpl_path = dir.child("assay.cbtemplate");
+    save_template_file_with_metadata(&tpl_path, &doc, Some(&meta), None).expect("save template file with metadata");
+    let (disk_doc, disk_meta, disk_warnings) = open_template_file_with_metadata(&tpl_path).expect("open template file with metadata");
+    assert_eq!(disk_meta.as_ref(), Some(&meta));
+    assert!(disk_warnings.is_empty());
+    assert_eq!(disk_doc, reopened_doc);
+
+    // Project archive omits `template_metadata` cleanly from `manifest.json`.
+    let proj_bytes = save_project_bytes(&doc).expect("save project");
+    let proj_zip = ZipArchive::from_bytes(&proj_bytes).unwrap();
+    let proj_manifest_str = proj_zip.get_utf8("manifest.json").unwrap().unwrap();
+    assert!(!proj_manifest_str.contains("template_metadata"));
+    let proj_manifest: ArchiveManifest = serde_json::from_str(proj_manifest_str).unwrap();
+    assert_eq!(proj_manifest.template_metadata, None);
+}
+
+#[test]
+fn v19_template_metadata_strict_refusals_and_normalize_warnings() {
+    use curvebook_doc::{DocError, MAX_TITLE_BYTES, ValidationMode};
+    use curvebook_format::archive::{
+        MAX_TEMPLATE_CATEGORY_BYTES, MAX_TEMPLATE_DESCRIPTION_BYTES, MAX_TEMPLATE_HELP_TOPIC_BYTES, MAX_TEMPLATE_INSTRUCTIONS_BYTES,
+        TemplateMetadata, open_project_bytes_with_warnings, open_template_bytes_with_metadata, save_template_bytes_with_metadata,
+        validate_template_metadata, validate_template_metadata_with_mode,
+    };
+
+    let doc = ProjectDocument::new("Meta Bounds").unwrap();
+    let valid_base = TemplateMetadata {
+        title: String::from("Assay"),
+        category: String::from("Assay QC"),
+        description: String::from("Line 1\nLine 2\tTabbed"),
+        instructions: Some(String::from("Step 1\nStep 2")),
+        help_topic: Some(String::from("manual/assay-qc#setup")),
+    };
+    validate_template_metadata(&valid_base).expect("valid baseline metadata passes strict");
+
+    // 1. Strict length refusals.
+    let mut bad_title = valid_base.clone();
+    bad_title.title = "t".repeat(MAX_TITLE_BYTES + 1);
+    assert!(matches!(
+        save_template_bytes_with_metadata(&doc, Some(&bad_title), None),
+        Err(FormatError::Doc(DocError::TitleTooLong { byte_len, max })) if byte_len == MAX_TITLE_BYTES + 1 && max == MAX_TITLE_BYTES
+    ));
+
+    let mut bad_cat = valid_base.clone();
+    bad_cat.category = "c".repeat(MAX_TEMPLATE_CATEGORY_BYTES + 1);
+    assert!(matches!(
+        validate_template_metadata(&bad_cat),
+        Err(FormatError::Json(msg)) if msg.contains("template_metadata.category")
+    ));
+
+    let mut bad_desc = valid_base.clone();
+    bad_desc.description = "d".repeat(MAX_TEMPLATE_DESCRIPTION_BYTES + 1);
+    assert!(matches!(
+        validate_template_metadata(&bad_desc),
+        Err(FormatError::Json(msg)) if msg.contains("template_metadata.description")
+    ));
+
+    let mut bad_instr = valid_base.clone();
+    bad_instr.instructions = Some("i".repeat(MAX_TEMPLATE_INSTRUCTIONS_BYTES + 1));
+    assert!(matches!(
+        validate_template_metadata(&bad_instr),
+        Err(FormatError::Json(msg)) if msg.contains("template_metadata.instructions")
+    ));
+
+    let mut bad_help_len = valid_base.clone();
+    bad_help_len.help_topic = Some("h".repeat(MAX_TEMPLATE_HELP_TOPIC_BYTES + 1));
+    assert!(matches!(
+        validate_template_metadata(&bad_help_len),
+        Err(FormatError::Json(msg)) if msg.contains("template_metadata.help_topic")
+    ));
+
+    // 2. Strict control-character & zero-egress `help_topic` refusals.
+    let mut ctrl_title = valid_base.clone();
+    ctrl_title.title = String::from("Line1\nLine2");
+    assert!(matches!(
+        validate_template_metadata(&ctrl_title),
+        Err(FormatError::Json(msg)) if msg.contains("template_metadata.title") && msg.contains("control")
+    ));
+
+    let mut nul_instr = valid_base.clone();
+    nul_instr.instructions = Some(String::from("bad\0nul"));
+    assert!(matches!(
+        validate_template_metadata(&nul_instr),
+        Err(FormatError::Json(msg)) if msg.contains("template_metadata.instructions") && msg.contains("control")
+    ));
+
+    for bad_url in ["https://example.com/guide", "HTTP://evil.test", "file:///etc/passwd", "javascript:alert(1)", "//cdn.test/x", "   "] {
+        let mut m = valid_base.clone();
+        m.help_topic = Some(String::from(bad_url));
+        assert!(
+            matches!(validate_template_metadata(&m), Err(FormatError::Json(msg)) if msg.contains("template_metadata.help_topic")),
+            "expected strict rejection for help_topic `{bad_url}`"
+        );
+    }
+
+    // 3. Normalize truncates oversized UTF-8 fields, strips control chars, clears external URLs, and passes Strict afterwards.
+    let mut noisy = TemplateMetadata {
+        title: format!("é\0{}", "é".repeat(MAX_TITLE_BYTES)),
+        category: format!("QC\n{}", "β".repeat(MAX_TEMPLATE_CATEGORY_BYTES)),
+        description: format!("Desc\x1b{}", "δ".repeat(MAX_TEMPLATE_DESCRIPTION_BYTES)),
+        instructions: Some(format!("Note\0{}", "µ".repeat(MAX_TEMPLATE_INSTRUCTIONS_BYTES))),
+        help_topic: Some(String::from("https://example.com/no-egress")),
+    };
+    let mut norm_warnings = Vec::new();
+    validate_template_metadata_with_mode(&mut noisy, ValidationMode::Normalize, &mut norm_warnings).expect("normalize noisy metadata");
+    assert!(noisy.title.len() <= MAX_TITLE_BYTES);
+    assert!(noisy.category.len() <= MAX_TEMPLATE_CATEGORY_BYTES);
+    assert!(noisy.description.len() <= MAX_TEMPLATE_DESCRIPTION_BYTES);
+    assert!(noisy.instructions.as_ref().unwrap().len() <= MAX_TEMPLATE_INSTRUCTIONS_BYTES);
+    assert_eq!(noisy.help_topic, None);
+    assert!(norm_warnings.len() >= 8, "expected warnings for control chars, truncations, and URL removal; got {norm_warnings:?}");
+    validate_template_metadata(&noisy).expect("normalized metadata must pass strict validation");
+
+    // 4. Archive load (`ValidationMode::Normalize`) truncates oversized `.cbtemplate` manifest metadata with warnings,
+    //    and strips unexpected `template_metadata` from a non-template `.curvebook` archive with a warning.
+    let doc_json = serde_json::to_vec_pretty(&doc).unwrap();
+    let crc = crc32fast::hash(&doc_json);
+    let doc_str = String::from_utf8(doc_json).unwrap();
+
+    let tpl_manifest = serde_json::to_string_pretty(&json!({
+        "format": "curvebook-archive",
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "kind": "Template",
+        "title": "Noisy Template",
+        "document_crc32": crc,
+        "sheets": [],
+        "template_metadata": {
+            "title": "T".repeat(MAX_TITLE_BYTES + 20),
+            "category": "Cat\tSub",
+            "description": "Summary",
+            "instructions": "I".repeat(MAX_TEMPLATE_INSTRUCTIONS_BYTES + 32),
+            "help_topic": "https://blocked.example/manual"
+        }
+    }))
+    .unwrap();
+    let noisy_tpl_zip = build_zip_str_entries(&[("manifest.json", &tpl_manifest), ("document.json", &doc_str)]);
+    let (_, loaded_meta, tpl_warnings) = open_template_bytes_with_metadata(&noisy_tpl_zip).expect("normalize noisy template on load");
+    let loaded_meta = loaded_meta.expect("normalized template_metadata present");
+    assert_eq!(loaded_meta.title.len(), MAX_TITLE_BYTES);
+    assert_eq!(loaded_meta.category, "Cat Sub");
+    assert_eq!(loaded_meta.instructions.as_ref().unwrap().len(), MAX_TEMPLATE_INSTRUCTIONS_BYTES);
+    assert_eq!(loaded_meta.help_topic, None);
+    assert!(tpl_warnings.iter().any(|w| w.contains("template_metadata.title")));
+    assert!(tpl_warnings.iter().any(|w| w.contains("template_metadata.instructions")));
+    assert!(tpl_warnings.iter().any(|w| w.contains("template_metadata.help_topic")));
+
+    let proj_manifest_with_tpl_meta = serde_json::to_string_pretty(&json!({
+        "format": "curvebook-archive",
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "kind": "Project",
+        "title": "Project With Stray Meta",
+        "document_crc32": crc,
+        "sheets": [],
+        "template_metadata": {
+            "title": "Stray",
+            "category": "Stray",
+            "description": "Should be stripped on Project load"
+        }
+    }))
+    .unwrap();
+    let stray_proj_zip = build_zip_str_entries(&[("manifest.json", &proj_manifest_with_tpl_meta), ("document.json", &doc_str)]);
+    let (_, proj_warnings) = open_project_bytes_with_warnings(&stray_proj_zip).expect("project load strips stray template_metadata");
+    assert!(
+        proj_warnings.iter().any(|w| w.contains("stripped unexpected template_metadata")),
+        "expected warning for stripped template_metadata, got {proj_warnings:?}"
+    );
+}
+
+#[test]
+fn v18_to_v19_migration_and_v20_forward_refusal() {
+    use curvebook_format::archive::{ensure_existing_archive_not_newer_bytes, open_template_bytes_with_metadata};
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+
+    let mut doc = ProjectDocument::new("V18 Study").unwrap();
+    doc.add_data_sheet(col_sheet("ds-1", "Assay", &[2.0, 4.0, 6.0])).unwrap();
+    let mut v18_json = serde_json::to_value(&doc).unwrap();
+    v18_json["schema_version"] = json!(18);
+
+    let migrated = migrate_document_json(v18_json.clone(), 18).expect("migrate v18 -> v19");
+    assert_eq!(migrated["schema_version"], json!(19));
+
+    let v18_proj_zip = build_archive_zip_from_doc_json(&v18_json, 18);
+    let reopened = open_project_bytes(&v18_proj_zip).expect("open v18 project archive");
+    assert_eq!(reopened.schema_version, 19);
+    assert_eq!(reopened.data_sheets.len(), 1);
+
+    // v18 `.cbtemplate` without `template_metadata` opens cleanly with `None`.
+    let doc_bytes = serde_json::to_vec_pretty(&v18_json).unwrap();
+    let crc = crc32fast::hash(&doc_bytes);
+    let v18_tpl_manifest = serde_json::to_string_pretty(&json!({
+        "format": "curvebook-archive",
+        "schema_version": 18,
+        "kind": "Template",
+        "title": "V18 Template",
+        "document_crc32": crc,
+        "sheets": [],
+    }))
+    .unwrap();
+    let v18_tpl_zip = build_zip_str_entries(&[("manifest.json", &v18_tpl_manifest), ("document.json", &String::from_utf8(doc_bytes).unwrap())]);
+    let (reopened_tpl, reopened_meta, warnings) = open_template_bytes_with_metadata(&v18_tpl_zip).expect("open v18 template");
+    assert_eq!(reopened_tpl.schema_version, 19);
+    assert_eq!(reopened_meta, None);
+    assert!(warnings.is_empty());
+
+    // Round-trip v19 archive containing {{file:save_date}} and {{file:sheet_name}} tokens and hooks.
+    let mut v19_doc = ProjectDocument::new("V19 Dynamic Tokens").unwrap();
+    let ds = col_sheet("ds-1", "Dose", &[1.0, 2.0, 3.0]);
+    let mut gs = curvebook_doc::GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+    gs.title = String::from("IC50 Curve");
+    gs.spec.title = String::from("{{file:sheet_name}} ({{file:save_date}})");
+    let mut info = InfoSheet::new_preseeded("info-1", "Metadata").unwrap();
+    info.notes_markdown = String::from("Sheet={{file:sheet_name}} Saved={{file:save_date}}");
+    v19_doc.add_data_sheet(ds).unwrap();
+    v19_doc.add_graph_sheet(gs).unwrap();
+    v19_doc.add_info_sheet(info).unwrap();
+
+    let extracted_graph = extract_template_hooks(&v19_doc.graph_sheets[0].spec.title);
+    assert!(extracted_graph.contains(&HookSource::FileConstant(FileConstantKind::SheetName)));
+    assert!(extracted_graph.contains(&HookSource::FileConstant(FileConstantKind::SaveDate)));
+    let extracted_info = extract_template_hooks(&v19_doc.info_sheets[0].notes_markdown);
+    assert!(extracted_info.contains(&HookSource::FileConstant(FileConstantKind::SheetName)));
+    assert!(extracted_info.contains(&HookSource::FileConstant(FileConstantKind::SaveDate)));
+
+    let saved = save_project_bytes(&v19_doc).expect("save v19 project");
+    let reopened = open_project_bytes(&saved).expect("reopen v19 project");
+    assert_eq!(reopened.schema_version, 19);
+    assert_eq!(reopened.graph_sheets[0].spec.title, "{{file:sheet_name}} ({{file:save_date}})");
+    assert_eq!(reopened.info_sheets[0].notes_markdown, "Sheet={{file:sheet_name}} Saved={{file:save_date}}");
+
+    // v20 (`CURRENT_SCHEMA_VERSION + 1`) is refused on open and overwrite-preflight.
+    let mut v20_json = v18_json;
+    v20_json["schema_version"] = json!(20);
+    let v20_zip = build_archive_zip_from_doc_json(&v20_json, 20);
+    assert!(matches!(open_project_bytes(&v20_zip), Err(FormatError::UnsupportedSchemaVersion { version: 20, max_supported: 19 })));
+    assert!(matches!(
+        ensure_existing_archive_not_newer_bytes(&v20_zip),
+        Err(FormatError::UnsupportedSchemaVersion { version: 20, max_supported: 19 })
     ));
 }

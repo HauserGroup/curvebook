@@ -23,7 +23,7 @@
 //!   (`W_{-1}`, `-0.25 <= x < 0`, including `-5e-324`): asymptotic seed (DLMF §4.13.E10–E11)
 //!   refined by log-space Halley iteration on `w + ln|w| - ln|x| = 0`, completely eliminating
 //!   `exp(w)` overflow and underflow.
-//! - Every Halley iteration is metered via [`charge_math_work_step`].
+//! - Every Halley iteration is metered via `charge_math_work_step`.
 //!
 //! # References
 //! - NIST Digital Library of Mathematical Functions (DLMF), <https://dlmf.nist.gov/4.13>

@@ -4,18 +4,178 @@
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    AnalysisKind, AxisSpec, BracketLabelMode, CURRENT_SCHEMA_VERSION, DataSheet, GraphAnnotation, HookSource, LayoutItem, NamedCheckpoint,
-    NormalizeAnchor, ParameterScope, ProjectDocument, SheetId, SimulationMode, TransformAnalysisSpec, ValidationMode, error::MAX_SHEET_ID_BYTES,
-    extract_template_hooks, sha256_bytes, truncate_utf8_to_bytes, validate_title, validate_title_with_mode,
+    AnalysisKind, AxisSpec, BracketLabelMode, CURRENT_SCHEMA_VERSION, DataSheet, GraphAnnotation, HookSource, LayoutItem, MAX_TITLE_BYTES,
+    NamedCheckpoint, NormalizeAnchor, ParameterScope, ProjectDocument, SheetId, SimulationMode, TransformAnalysisSpec, ValidationMode,
+    error::MAX_SHEET_ID_BYTES, extract_template_hooks, sha256_bytes, truncate_utf8_to_bytes, validate_title, validate_title_with_mode,
 };
 
 use crate::error::FormatError;
 use crate::image_asset::check_stored_image_asset;
 
-use super::MAX_ARCHIVE_FILE_BYTES;
 use super::streaming::decode_and_validate_document_inner;
+use super::{
+    ArchiveKind, MAX_ARCHIVE_FILE_BYTES, MAX_TEMPLATE_CATEGORY_BYTES, MAX_TEMPLATE_DESCRIPTION_BYTES, MAX_TEMPLATE_HELP_TOPIC_BYTES,
+    MAX_TEMPLATE_INSTRUCTIONS_BYTES, TemplateMetadata,
+};
 
 pub(super) const MAX_CHECKPOINTS_PER_PROJECT: usize = 64;
+
+fn is_disallowed_multiline_control(ch: char) -> bool {
+    ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')
+}
+
+fn has_disallowed_help_topic_scheme(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("//") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    ["http://", "https://", "ftp://", "ftps://", "file://", "ws://", "wss://", "mailto:", "javascript:", "data:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn validate_single_line_template_field(
+    value: &mut String,
+    field: &str,
+    max_bytes: usize,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if value.chars().any(char::is_control) {
+        if mode == ValidationMode::Strict {
+            return Err(FormatError::Json(format!("template_metadata.{field} must not contain control characters")));
+        }
+        let cleaned: String = value
+            .chars()
+            .filter_map(|ch| {
+                if matches!(ch, '\n' | '\r' | '\t') {
+                    Some(' ')
+                } else if ch.is_control() {
+                    None
+                } else {
+                    Some(ch)
+                }
+            })
+            .collect();
+        *value = cleaned;
+        warnings.push(format!("stripped control characters from template_metadata.{field}"));
+    }
+    if value.len() > max_bytes {
+        if mode == ValidationMode::Strict {
+            if max_bytes == MAX_TITLE_BYTES && field == "title" {
+                return Err(FormatError::Doc(curvebook_doc::DocError::TitleTooLong { byte_len: value.len(), max: max_bytes }));
+            }
+            return Err(FormatError::Json(format!("template_metadata.{field} length {} bytes exceeds maximum {max_bytes}", value.len())));
+        }
+        let len = truncate_utf8_to_bytes(value, max_bytes).len();
+        value.truncate(len);
+        warnings.push(format!("truncated oversized template_metadata.{field} to {max_bytes} UTF-8 bytes"));
+    }
+    Ok(())
+}
+
+fn validate_multiline_template_field(
+    value: &mut String,
+    field: &str,
+    max_bytes: usize,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if value.chars().any(is_disallowed_multiline_control) {
+        if mode == ValidationMode::Strict {
+            return Err(FormatError::Json(format!("template_metadata.{field} must not contain control characters")));
+        }
+        value.retain(|ch| !is_disallowed_multiline_control(ch));
+        warnings.push(format!("stripped control characters from template_metadata.{field}"));
+    }
+    if value.len() > max_bytes {
+        if mode == ValidationMode::Strict {
+            return Err(FormatError::Json(format!("template_metadata.{field} length {} bytes exceeds maximum {max_bytes}", value.len())));
+        }
+        let len = truncate_utf8_to_bytes(value, max_bytes).len();
+        value.truncate(len);
+        warnings.push(format!("truncated oversized template_metadata.{field} to {max_bytes} UTF-8 bytes"));
+    }
+    Ok(())
+}
+
+/// Strictly validate [`TemplateMetadata`] bounds, control characters, and zero-egress `help_topic`
+/// constraints before saving a `.cbtemplate` archive (`R40.61` / `CE-B01`).
+pub fn validate_template_metadata(metadata: &TemplateMetadata) -> Result<(), FormatError> {
+    let mut copy = metadata.clone();
+    let mut warnings = Vec::new();
+    validate_template_metadata_with_mode(&mut copy, ValidationMode::Strict, &mut warnings)
+}
+
+/// Validate or normalize [`TemplateMetadata`] according to `mode`.
+///
+/// - [`ValidationMode::Strict`] rejects over-length fields, control characters, empty `help_topic`
+///   values, and external URL/URI schemes in `help_topic`.
+/// - [`ValidationMode::Normalize`] strips disallowed control characters, truncates oversized
+///   fields on valid UTF-8 boundaries, and clears disallowed `help_topic` schemes with warnings.
+pub fn validate_template_metadata_with_mode(
+    metadata: &mut TemplateMetadata,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    validate_single_line_template_field(&mut metadata.title, "title", MAX_TITLE_BYTES, mode, warnings)?;
+    validate_single_line_template_field(&mut metadata.category, "category", MAX_TEMPLATE_CATEGORY_BYTES, mode, warnings)?;
+    validate_multiline_template_field(&mut metadata.description, "description", MAX_TEMPLATE_DESCRIPTION_BYTES, mode, warnings)?;
+    if let Some(instructions) = &mut metadata.instructions {
+        validate_multiline_template_field(instructions, "instructions", MAX_TEMPLATE_INSTRUCTIONS_BYTES, mode, warnings)?;
+    }
+    if let Some(help_topic) = &mut metadata.help_topic {
+        validate_single_line_template_field(help_topic, "help_topic", MAX_TEMPLATE_HELP_TOPIC_BYTES, mode, warnings)?;
+        let trimmed = help_topic.trim();
+        if trimmed.is_empty() {
+            if mode == ValidationMode::Strict {
+                return Err(FormatError::Json(String::from("template_metadata.help_topic must not be empty when present")));
+            }
+            metadata.help_topic = None;
+            warnings.push(String::from("cleared empty template_metadata.help_topic"));
+        } else if has_disallowed_help_topic_scheme(trimmed) {
+            if mode == ValidationMode::Strict {
+                return Err(FormatError::Json(String::from(
+                    "template_metadata.help_topic must be an internal manual anchor or plain-language reference, not an external URL",
+                )));
+            }
+            metadata.help_topic = None;
+            warnings.push(String::from("cleared disallowed external URL scheme in template_metadata.help_topic"));
+        } else if trimmed != help_topic.as_str() {
+            if mode == ValidationMode::Strict {
+                return Err(FormatError::Json(String::from("template_metadata.help_topic must not have leading or trailing whitespace")));
+            }
+            *help_topic = trimmed.to_owned();
+            warnings.push(String::from("trimmed surrounding whitespace from template_metadata.help_topic"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_manifest_template_metadata_with_mode(
+    kind: ArchiveKind,
+    template_metadata: &mut Option<TemplateMetadata>,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if kind != ArchiveKind::Template {
+        if template_metadata.is_some() {
+            if mode == ValidationMode::Strict {
+                return Err(FormatError::Json(String::from(
+                    "template_metadata is only permitted on Template (.cbtemplate) archives, not Project (.curvebook) archives",
+                )));
+            }
+            *template_metadata = None;
+            warnings.push(String::from("stripped unexpected template_metadata from non-template Project archive manifest"));
+        }
+        return Ok(());
+    }
+    if let Some(meta) = template_metadata.as_mut() {
+        validate_template_metadata_with_mode(meta, mode, warnings)?;
+    }
+    Ok(())
+}
 
 /// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence.
 pub fn validate_project_document(doc: &ProjectDocument) -> Result<(), FormatError> {

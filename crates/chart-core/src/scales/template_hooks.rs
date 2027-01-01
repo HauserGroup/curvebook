@@ -11,6 +11,8 @@ use super::trim_decimal_str;
 
 thread_local! {
     static ACTIVE_FILE_HOOK_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static ACTIVE_FILE_HOOK_SAVE_DATE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ACTIVE_FILE_HOOK_SHEET_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Run `f` with `path` as the project file that `{{file:name}}` and `{{file:stem}}` refer to on this thread.
@@ -27,8 +29,46 @@ pub fn with_file_hook_path<R>(path: Option<&Path>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Run `f` with `save_date` (an ISO 8601 date string supplied by `curvebook-platform` or the caller)
+/// bound to `{{file:save_date}}` on this thread.
+///
+/// Core crates stay strictly OS-free and never read the wall clock. With `None` or a blank string,
+/// the enclosing scope (if any) stays in effect; outside every scope `{{file:save_date}}` remains literal.
+pub fn with_file_hook_save_date<R>(save_date: Option<&str>, f: impl FnOnce() -> R) -> R {
+    let Some(trimmed) = save_date.map(str::trim).filter(|s| !s.is_empty()) else {
+        return f();
+    };
+    let _guard = core::mem::DropGuard::new(ACTIVE_FILE_HOOK_SAVE_DATE.replace(Some(trimmed.to_owned())), |prev| {
+        ACTIVE_FILE_HOOK_SAVE_DATE.set(prev);
+    });
+    f()
+}
+
+/// Run `f` with `sheet_name` as the title of the currently rendered graph, layout, or exported sheet
+/// that `{{file:sheet_name}}` refers to on this thread.
+///
+/// With `None` or an empty string, the enclosing scope (if any) stays in effect; outside every scope
+/// `{{file:sheet_name}}` remains literal.
+pub fn with_file_hook_sheet_name<R>(sheet_name: Option<&str>, f: impl FnOnce() -> R) -> R {
+    let Some(name) = sheet_name.filter(|s| !s.is_empty()) else {
+        return f();
+    };
+    let _guard = core::mem::DropGuard::new(ACTIVE_FILE_HOOK_SHEET_NAME.replace(Some(name.to_owned())), |prev| {
+        ACTIVE_FILE_HOOK_SHEET_NAME.set(prev);
+    });
+    f()
+}
+
 fn active_file_name_part(part: impl Fn(&Path) -> Option<&OsStr>) -> Option<String> {
     ACTIVE_FILE_HOOK_PATH.with_borrow(|path| path.as_deref().and_then(part).map(|name| name.to_string_lossy().into_owned())).filter(|s| !s.is_empty())
+}
+
+fn active_save_date() -> Option<String> {
+    ACTIVE_FILE_HOOK_SAVE_DATE.with_borrow(|date| date.clone()).filter(|s| !s.is_empty())
+}
+
+fn active_sheet_name() -> Option<String> {
+    ACTIVE_FILE_HOOK_SHEET_NAME.with_borrow(|name| name.clone()).filter(|s| !s.is_empty())
 }
 
 pub(in crate::scales) fn resolve_paired_info_id<'a>(doc: &'a ProjectDocument, primary_or_info_id: Option<&'a SheetId>) -> Option<&'a SheetId> {
@@ -157,6 +197,8 @@ fn resolve_single_hook(token: &str, doc: &ProjectDocument, paired_info: Option<&
             FileConstantKind::CurveBookVersion => Some(env!("CARGO_PKG_VERSION").to_owned()),
             FileConstantKind::DataSheetCount => Some(doc.data_sheets.len().to_string()),
             FileConstantKind::GraphSheetCount => Some(doc.graph_sheets.len().to_string()),
+            FileConstantKind::SaveDate => active_save_date(),
+            FileConstantKind::SheetName => active_sheet_name(),
         },
         _ => None,
     }
@@ -177,7 +219,7 @@ mod tests {
 
     use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
 
-    use super::{resolve_template_hooks, with_file_hook_path};
+    use super::{resolve_template_hooks, with_file_hook_path, with_file_hook_save_date, with_file_hook_sheet_name};
 
     #[test]
     fn file_constant_hooks_expand_inside_the_file_scope_only() {
@@ -195,8 +237,25 @@ mod tests {
         });
         assert_eq!(rendered, format!("qpcr_run3.curvebook | qpcr_run3 | {} | 1 | 0", env!("CARGO_PKG_VERSION")));
 
-        // An unsaved project has no file name: only the count and version hooks resolve.
-        assert_eq!(expand("{{file:name}} / {{file:data_sheets}}"), "{{file:name}} / 1");
+        // An unsaved project has no file name or save date: both stay literal while count/version resolve.
+        assert_eq!(
+            expand("{{file:name}} / {{file:save_date}} / {{file:sheet_name}} / {{file:data_sheets}}"),
+            "{{file:name}} / {{file:save_date}} / {{file:sheet_name}} / 1"
+        );
+
+        // SaveDate and SheetName expand only when explicitly supplied in scope, and restore cleanly on drop.
+        let scoped = with_file_hook_save_date(Some("2026-04-15"), || {
+            with_file_hook_sheet_name(Some("Figure 1"), || {
+                let inner = with_file_hook_sheet_name(Some("Panel A"), || expand("{{file:sheet_name}} @ {{file:save_date}}"));
+                assert_eq!(inner, "Panel A @ 2026-04-15");
+                // Blank or None keeps enclosing scope.
+                assert_eq!(with_file_hook_save_date(Some("   "), || expand("{{file:save_date}}")), "2026-04-15");
+                assert_eq!(with_file_hook_sheet_name(None, || expand("{{file:sheet_name}}")), "Figure 1");
+                expand("{{file:sheet_name}} | {{file:save_date}}")
+            })
+        });
+        assert_eq!(scoped, "Figure 1 | 2026-04-15");
+        assert_eq!(expand("{{file:save_date}} | {{file:sheet_name}}"), "{{file:save_date}} | {{file:sheet_name}}");
     }
 
     #[test]

@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod dsl_editor;
+
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, default_viewport};
 use crate::prelude::*;
 use curvebook_doc::analysis::AlternativeHypothesis;

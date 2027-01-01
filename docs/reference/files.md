@@ -74,13 +74,14 @@ A `.curvebook` archive bundles all data tables, exclusion notes, plate well orig
 
 | Format or record | Current version | Migration and compatibility |
 |---|---:|---|
-| Project and template (`document.json`, `manifest.json`) | 18 | Upgrades schemas 0–18 automatically; rejects versions > 18. |
+| Project and template (`document.json`, `manifest.json`) | 19 | Upgrades schemas 0–19 automatically; rejects versions > 19. |
 | Plate map layout (`.cbplate`) | 1 | Upgrades legacy v0 to v1 in memory; rejects versions > 1. |
 | User preferences (`preferences.json`) | 1 | Preserves unknown extension keys; refuses to overwrite versions > 1. |
 | Recovery WAL (`ops.journal` / `curvebook.lock`) | 2 / 1 | Validates per-line CRC-32; upgrades v1 journals to v2 in memory. |
 
 Recent project schema additions:
 
+- **v19:** Adds explicit user-authored dynamic file/sheet tokens `{{file:save_date}}` (expanding only when a save or export date is supplied, staying literal when unsaved) and `{{file:sheet_name}}` (resolving to the title of the currently rendered graph, layout, or exported sheet; projects from v0–v18 open unchanged).
 - **v18:** Adds optional reusable study-role and quantity declarations (`study_design`) on data sheets, copied into new analyses only without rewriting existing analyses (projects from v0–v17 open unchanged).
 - **v17:** Adds the Curvebook and Curvebook bright palettes (projects from v0–v16 open unchanged, and their graphs keep the palette they were saved with).
 - **v16:** Adds the `ConcentrationToLogM` mathematical transform preset converting molar concentrations (`M`, `mM`, `µM`, `nM`, `pM`) directly to `log10[M]` alongside `ConcentrationToNegativeLogM` (`pX = -log10[M]`) (projects from v0–v15 open with additive defaults).

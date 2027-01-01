@@ -628,8 +628,17 @@ fn render_floating_note_body_and_resize(
         render_floating_note_inline_editor(area_ui, views, cx, body_rect, meta, intents);
     } else {
         let owning_info = cx.doc.info_sheet(cx.sheet_id).or_else(|| cx.doc.paired_info_sheet_id(cx.sheet_id).and_then(|id| cx.doc.info_sheet(id)));
+        let sheet_name = cx.doc.sheet_title(cx.sheet_id);
         let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| {
-            crate::egui_shell::info_view::resolve_hook_preview_with_file(cx.doc, owning_info, cx.locale_preset, cx.file_path, tok)
+            crate::egui_shell::info_view::resolve_hook_preview_with_context(
+                cx.doc,
+                owning_info,
+                cx.locale_preset,
+                cx.file_path,
+                None,
+                sheet_name,
+                tok,
+            )
         });
         let mut body_job = egui::text::LayoutJob::single_section(
             expanded,

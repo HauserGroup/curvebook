@@ -237,9 +237,20 @@ An equation consists of newline-separated statements organized into optional sec
 | Rounding and sign | `floor`, `ceil`, `round`, `trunc` (`int`), `sign` (`sgn`) |
 | Trigonometric and inverse | `sin`, `cos`, `tan`, `asin`, `acos`, `atan` (`arctan`), `atan2(y,x)` |
 | Hyperbolic and inverse | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
-| Error, normal, and probability | `erf`, `erfc`, `logit(p)`, `probit(p)`, `normcdf` (`zdist`), `normpdf` (`zpdf`), `norminv` (`zinv`), 3-arg `normdist(x,mean,sd)` / `norminv(p,mean,sd)` / `normpdf(x,mean,sd)`, `tdist(t,df)` / `tinv(p,df)` / `tpdf(t,df)`, `fdist(f,df1,df2)` / `finv(p,df1,df2)` / `fpdf(f,df1,df2)`, `chidist(x2,df)` / `chisqc(x2,df)` / `chiinv(p,df)`, `binomial(k,n,p)` |
-| Gamma, Beta, and Bessel | `gamma`, `lngamma` (`gammaln`, `lgamma`), `beta(a,b)`, `ibeta(a,b,x)`, `igamma(a,x)`, `igammac(a,x)`, `digamma` (`psi`), `besselj0`, `besselj1`, `besseljn`, `bessely0`, `bessely1`, `besselyn`, `besseli0`, `besseli1`, `besseli(n,x)`, `besselk0`, `besselk1`, `besselk(n,x)` |
+| Error, Faddeeva, Voigt, and Dawson | `erf`, `erfc`, `erfcx(x)`, `erfinv(x)` (`erf_inv`), `erfcinv(q)` (`erfc_inv`), `erfi(x)`, `dawson(x)`, `voigt(x, sigma, gamma)` (`voigt_profile`), `faddeeva_re(x, y)`, `faddeeva_im(x, y)` |
+| Normal and probability | `logit(p)`, `probit(p)`, `normcdf` (`zdist`), `normpdf` (`zpdf`), `norminv` (`zinv`), 3-arg `normdist(x,mean,sd)` / `norminv(p,mean,sd)` / `normpdf(x,mean,sd)`, `tdist(t,df)` / `tinv(p,df)` / `tpdf(t,df)`, `fdist(f,df1,df2)` / `finv(p,df1,df2)` / `fpdf(f,df1,df2)`, `chidist(x2,df)` / `chisqc(x2,df)` / `chiinv(p,df)`, `binomial(k,n,p)` |
+| Gamma, Beta, and polygamma | `gamma`, `lngamma` (`gammaln`, `lgamma`), `beta(a,b)`, `lnbeta(a, b)` (`betaln`), `ibeta(a,b,x)`, `igamma(a,x)`, `igammac(a,x)`, `digamma` (`psi`), `trigamma(x)`, `polygamma(m, x)`, `pochhammer(a, n)`, `lnfact(n)` (`lnfactorial`, `factln`), `lnchoose(n, k)` |
+| Lambert W | `lambertw(x)` (`lambertw0`, `lambert_w0`), `lambertwm1(x)` (`lambert_wm1`), `lambertw0_offset(delta)` (`lambert_w0_branch_offset`), `lambertwm1_offset(delta)` (`lambert_wm1_branch_offset`) |
+| Exponential and trigonometric integrals | `expint_e1(x)` (`e1`), `expint_e1_scaled(x)` (`e1x`), `expint_ei(x)` (`ei`), `expint_en(n, x)` (`expint`), `expint_en_scaled(n, x)`, `si(x)` (`sine_integral`), `ci(x)` (`cosine_integral`) |
+| Bessel and spherical Bessel | `besselj0` (`j0`), `besselj1` (`j1`), `besselj(nu, x)` (`besseljn`, `jn`, `besselj_nu`), `bessely0` (`y0`), `bessely1` (`y1`), `bessely(nu, x)` (`besselyn`, `yn`, `bessely_nu`), `besseli0` (`i0`), `besseli1` (`i1`), `besseli(nu, x)` (`besselin`, `besseli_nu`), `besselk0` (`k0`), `besselk1` (`k1`), `besselk(nu, x)` (`besselkn`, `besselk_nu`), `besselix(nu, x)` (`besseli_scaled`, `besseli_nu_scaled`), `besselkx(nu, x)` (`besselk_scaled`, `besselk_nu_scaled`), `sph_besselj(n, x)` (`spherical_bessel_j`), `sph_bessely(n, x)` (`spherical_bessel_y`), `sph_besseli(n, x)` (`spherical_bessel_i`), `sph_besselk(n, x)` (`spherical_bessel_k`) |
+| Orthogonal polynomials | `legendre_p(n, x)`, `legendre_p_deriv(n, x)`, `chebyshev_t(n, x)`, `chebyshev_u(n, x)`, `clenshaw_chebyshev(x, c0, ...)`, `laguerre_l(n, x)` / `laguerre_l(n, alpha, x)`, `hermite_h(n, x)`, `hermite_he(n, x)` |
 | Hypergeometric | `hyp1f1` (`hypgeometricm`), `hyp2f1` (`hypgeometricf`), `confluent_u` (`hypgeometricu`) |
+
+Special-function rules and notes:
+
+- **Real-order Bessel support:** `besselj`, `bessely`, `besseli`, `besselk`, `besselix`, and `besselkx` accept real orders $\nu$ (integer orders match standard integer-order Bessel definitions).
+- **Integer orders and variadic forms:** `polygamma`, `pochhammer`, `expint_en`, `expint_en_scaled`, spherical Bessel functions, and orthogonal polynomials require exact non-negative integer orders within safety bounds; `lnfact` and `lnchoose` require exact non-negative integers. `clenshaw_chebyshev(x, c0, ...)` takes `x` followed by one or more Chebyshev coefficients (`c0`, `c1`, …). `laguerre_l` defaults to $\alpha = 0$ when given two arguments.
+- **Short function aliases vs. parameters:** Bare identifiers such as `e1`, `ei`, `si`, or `ci` without parentheses remain free model parameters; write `e1(X)` or `si(X)` to invoke the function.
 
 ### Implicit equations (`LHS = RHS`)
 

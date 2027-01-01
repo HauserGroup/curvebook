@@ -27,7 +27,7 @@ fn make_note(id: &str, body: &str) -> FloatingNote {
 
 #[test]
 fn v9_display_metadata_roundtrip_and_validation() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
@@ -950,4 +950,25 @@ fn quoted_result_numbers_move_in_every_text_and_setting() {
     let LayoutItem::TextCallout { markdown, .. } = &doc.layout_sheets[0].spec.items[0] else { panic!("callout") };
     let notes = [&doc.info_sheets[0].floating_notes[0], &doc.layout_sheets[0].floating_notes[0]].map(|n| n.body_markdown.as_str());
     assert_eq!([markdown.as_str(), doc.info_sheets[0].notes_markdown.as_str(), notes[0], notes[1]], [moved; 4]);
+}
+
+#[test]
+fn file_constant_save_date_and_sheet_name_tokens_roundtrip() {
+    use curvebook_doc::{FileConstantKind, HookSource, extract_template_hooks};
+
+    for (token, expected, json_literal) in
+        [("save_date", FileConstantKind::SaveDate, "\"save_date\""), ("sheet_name", FileConstantKind::SheetName, "\"sheet_name\"")]
+    {
+        assert_eq!(FileConstantKind::from_token(token), Some(expected));
+        assert_eq!(expected.token_key(), token);
+        let serialized = serde_json::to_string(&expected).expect("serialize FileConstantKind");
+        assert_eq!(serialized, json_literal);
+        let deserialized: FileConstantKind = serde_json::from_str(&serialized).expect("deserialize FileConstantKind");
+        assert_eq!(deserialized, expected);
+    }
+
+    let hooks = extract_template_hooks("{{file:sheet_name}} saved {{file:save_date}} ({{file:unknown}})");
+    assert_eq!(hooks, vec![HookSource::FileConstant(FileConstantKind::SheetName), HookSource::FileConstant(FileConstantKind::SaveDate)]);
+    assert_eq!(hooks[0].upstream_sheet_id(), None);
+    assert_eq!(hooks[1].upstream_sheet_id(), None);
 }

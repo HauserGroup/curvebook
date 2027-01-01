@@ -23,11 +23,11 @@ use super::unpacked::{
     combine_unpacked_entry_fingerprints, read_contained_file, read_contained_file_if_exists, read_contained_file_with_fingerprint,
     read_contained_file_with_fingerprint_if_exists,
 };
-use super::validation::{validate_post_parse_document, validate_project_document_with_flags};
+use super::validation::{validate_post_parse_document, validate_project_document_with_flags, validate_template_metadata};
 use super::{
     ASSETS_DIR, ArchiveKind, ArchiveManifest, AssetManifestEntry, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES,
-    MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, MAX_MANIFEST_BYTES, SheetManifestEntry, native_archive_zip_limits,
-    parse_and_validate_manifest, push_metadata_entries, unique_sheet_csv_path,
+    MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, MAX_MANIFEST_BYTES, SheetManifestEntry, TemplateMetadata, native_archive_zip_limits,
+    parse_and_validate_manifest_with_mode, push_metadata_entries, unique_sheet_csv_path,
 };
 
 #[derive(Clone, Copy)]
@@ -254,10 +254,11 @@ pub fn open_from_source(
         Err(err) => return Err(err),
     };
     bytes_read = bytes_read.saturating_add(manifest_bytes.len());
+    let mut manifest_warnings = Vec::new();
     let manifest = {
         let manifest_text = std::str::from_utf8(&manifest_bytes)
             .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
-        parse_and_validate_manifest(manifest_text)?
+        parse_and_validate_manifest_with_mode(manifest_text, ValidationMode::Normalize, &mut manifest_warnings)?
     };
     if let Some(expected) = expected_kind
         && manifest.kind != expected
@@ -351,37 +352,30 @@ pub fn open_from_source(
 
     source.verify_unread_entries_streaming()?;
 
-    let (mut doc, mut warnings, sheets_already_validated) =
+    let (mut doc, doc_warnings, sheets_already_validated) =
         parse_and_migrate_document_with_mode(&doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
     drop(doc_bytes);
+    let mut warnings = manifest_warnings;
+    warnings.extend(doc_warnings);
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
     validate_post_parse_document(&mut doc, true, sheets_already_validated, ValidationMode::Normalize, &mut warnings)?;
     let unpacked_fingerprint = source.unpacked_fingerprint();
     Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read, unpacked_fingerprint })
 }
 
-pub(super) fn open_archive_bytes_with_options(
-    bytes: &[u8],
-    opts: ArchiveOpenOptions,
-) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
+pub(super) fn open_archive_bytes_loaded(bytes: &[u8], opts: ArchiveOpenOptions) -> Result<LoadedArchive, FormatError> {
     if let Some(max_bytes) = opts.max_file_bytes
         && bytes.len() > max_bytes
     {
         return Err(FormatError::FileTooLarge { path: String::from(".curvebook"), actual_bytes: Some(bytes.len() as u64), limit_bytes: max_bytes });
     }
     let index = ZipIndex::from_bytes_strict_budget(bytes, opts.limits)?;
-    let loaded = open_from_source(&mut ArchiveSource::ZipSlice(index), opts.expected_kind, None, false)?;
-    Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
+    open_from_source(&mut ArchiveSource::ZipSlice(index), opts.expected_kind, None, false)
 }
 
-pub(super) fn open_archive_file_with_options(
-    path: &Path,
-    opts: ArchiveOpenOptions,
-) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
-    let max_file_bytes = opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES);
-    let index = ZipFileIndex::open_path(path, opts.limits, max_file_bytes)?;
-    let loaded = open_from_source(&mut ArchiveSource::ZipFile(index), opts.expected_kind, None, false)?;
-    Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
+pub(super) fn open_archive_file_loaded(path: &Path, opts: ArchiveOpenOptions) -> Result<LoadedArchive, FormatError> {
+    let index = ZipFileIndex::open_path(path, opts.limits, opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES))?;
+    open_from_source(&mut ArchiveSource::ZipFile(index), opts.expected_kind, None, false)
 }
 
 pub(super) fn open_archive_file_with_options_and_fingerprint(
@@ -390,29 +384,32 @@ pub(super) fn open_archive_file_with_options_and_fingerprint(
 ) -> Result<(ArchiveKind, ProjectDocument, Vec<String>, FileFingerprint), FormatError> {
     let max_file_bytes = opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES);
     let (bytes, fingerprint) = curvebook_platform::fs::read_regular_file_bytes_with_fingerprint(path, max_file_bytes)?;
-    let (kind, doc, warnings) = open_archive_bytes_with_options(&bytes, opts)?;
-    Ok((kind, doc, warnings, fingerprint))
+    let loaded = open_archive_bytes_loaded(&bytes, opts)?;
+    Ok((loaded.manifest.kind, loaded.doc, loaded.warnings, fingerprint))
 }
 
-pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {
-    save_archive_file_with_preview(path, doc, kind, None)
-}
-
-pub(super) fn save_archive_file_with_preview(
+pub(super) fn save_archive_file_with_metadata(
     path: &Path,
     doc: &ProjectDocument,
     kind: ArchiveKind,
     preview_png: Option<&[u8]>,
+    template_metadata: Option<&TemplateMetadata>,
 ) -> Result<(), FormatError> {
     let bytes = match kind {
-        ArchiveKind::Project => save_archive_bytes_with_preview(doc, ArchiveKind::Project, preview_png)?,
+        ArchiveKind::Project => {
+            save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::zip_archive(), preview_png, template_metadata)?
+        }
         ArchiveKind::Template => {
+            if let Some(meta) = template_metadata {
+                validate_template_metadata(meta)?;
+            }
             let templated = super::strip_project_data_for_template(doc)?;
             save_archive_bytes_with_options(
                 &templated,
                 ArchiveKind::Template,
                 ArchiveBuildOptions::zip_archive().with_skip_validation(),
                 preview_png,
+                template_metadata,
             )?
         }
     };
@@ -846,34 +843,48 @@ struct NonDocArchiveParts<'a> {
     total_bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+struct CollectFlags {
+    charge_assets: bool,
+    collect_asset_entries: bool,
+    include_csv_mirror: bool,
+}
+
 fn collect_non_doc_entries<'a>(
     doc: &'a ProjectDocument,
     kind: ArchiveKind,
     limits: ZipLimits,
     initial_bytes: u64,
-    charge_assets: bool,
-    collect_asset_entries: bool,
-    include_csv_mirror: bool,
+    flags: CollectFlags,
+    template_metadata: Option<&TemplateMetadata>,
 ) -> Result<NonDocArchiveParts<'a>, FormatError> {
+    if kind != ArchiveKind::Template && template_metadata.is_some() {
+        return Err(FormatError::Json(String::from(
+            "template_metadata is only permitted on Template (.cbtemplate) archives, not Project (.curvebook) archives",
+        )));
+    }
+    if let Some(meta) = template_metadata {
+        validate_template_metadata(meta)?;
+    }
     let mut budget = ArchiveByteBudget::new(limits, initial_bytes);
-    let mut asset_entries = Vec::with_capacity(if collect_asset_entries { doc.image_assets.len() } else { 0 });
+    let mut asset_entries = Vec::with_capacity(if flags.collect_asset_entries { doc.image_assets.len() } else { 0 });
     let mut manifest_assets = Vec::with_capacity(doc.image_assets.len());
     for asset in &doc.image_assets {
         let path = format!("{ASSETS_DIR}/{}.{}", asset.asset_id, asset.media_type.extension());
         let byte_len = asset.bytes.len() as u64;
-        if charge_assets {
+        if flags.charge_assets {
             budget.charge(&path, byte_len)?;
         }
         let crc32 = crc32fast::hash(&asset.bytes);
-        if collect_asset_entries {
+        if flags.collect_asset_entries {
             asset_entries.push(ArchiveEntry { path: path.clone(), bytes: Cow::Borrowed(asset.bytes.as_slice()), crc32: Some(crc32) });
         }
         manifest_assets.push(AssetManifestEntry { asset_id: asset.asset_id.clone(), media_type: asset.media_type, path, byte_len, crc32 });
     }
 
-    let mut csv_entries = Vec::with_capacity(if include_csv_mirror { doc.data_sheets.len() } else { 0 });
+    let mut csv_entries = Vec::with_capacity(if flags.include_csv_mirror { doc.data_sheets.len() } else { 0 });
     let mut manifest_sheets = Vec::with_capacity(doc.total_sheet_count());
-    if include_csv_mirror {
+    if flags.include_csv_mirror {
         let csv_opts = CsvOptions::csv();
         let mut used_paths = HashSet::new();
         for (idx, ds) in doc.data_sheets.iter().enumerate() {
@@ -911,6 +922,7 @@ fn collect_non_doc_entries<'a>(
         document_crc32: u32::MAX,
         sheets: manifest_sheets,
         assets: manifest_assets,
+        template_metadata: template_metadata.cloned(),
     };
     let manifest_placeholder_bytes = serde_json::to_vec_pretty(&manifest)?;
     check_manifest_size(manifest_placeholder_bytes.len())?;
@@ -970,7 +982,8 @@ fn validate_large_archive_save_limits(
     assets_bytes: u64,
     limits: ZipLimits,
 ) -> Result<(), FormatError> {
-    let parts = collect_non_doc_entries(doc, ArchiveKind::Project, limits, doc_compact_bytes.saturating_add(assets_bytes), false, false, true)?;
+    let flags = CollectFlags { charge_assets: false, collect_asset_entries: false, include_csv_mirror: true };
+    let parts = collect_non_doc_entries(doc, ArchiveKind::Project, limits, doc_compact_bytes.saturating_add(assets_bytes), flags, None)?;
     let framing = zip_framing_overhead_bytes(
         [DOCUMENT_PATH, MANIFEST_PATH]
             .into_iter()
@@ -1033,15 +1046,15 @@ impl ArchiveBuildOptions {
 }
 
 pub(super) fn save_archive_bytes(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<u8>, FormatError> {
-    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None)
+    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None, None)
 }
 
 pub(super) fn save_archive_bytes_with_preview(doc: &ProjectDocument, kind: ArchiveKind, preview_png: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
-    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), preview_png)
+    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), preview_png, None)
 }
 
 pub(super) fn save_recovery_snapshot_bytes_inner(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
-    save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::recovery_snapshot(), None)
+    save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::recovery_snapshot(), None, None)
 }
 
 pub(super) fn save_archive_bytes_with_options(
@@ -1049,9 +1062,10 @@ pub(super) fn save_archive_bytes_with_options(
     kind: ArchiveKind,
     opts: ArchiveBuildOptions,
     preview_png: Option<&[u8]>,
+    template_metadata: Option<&TemplateMetadata>,
 ) -> Result<Vec<u8>, FormatError> {
     let limits = native_archive_zip_limits();
-    let entries = build_archive_entries_with_options(doc, kind, opts, preview_png)?;
+    let entries = build_archive_entries_with_options(doc, kind, opts, preview_png, template_metadata)?;
     let mut writer = BorrowedZipWriter::with_limits(limits).with_compression(opts.compression);
     for entry in entries {
         writer.add_entry(&entry.path, entry.bytes, entry.crc32)?;
@@ -1093,11 +1107,11 @@ pub(super) fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits
 }
 
 pub fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
-    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None)
+    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None, None)
 }
 
 pub fn build_unpacked_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
-    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::unpacked(), None)
+    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::unpacked(), None, None)
 }
 
 fn build_archive_entries_with_options<'a>(
@@ -1105,6 +1119,7 @@ fn build_archive_entries_with_options<'a>(
     kind: ArchiveKind,
     opts: ArchiveBuildOptions,
     preview_png: Option<&'a [u8]>,
+    template_metadata: Option<&TemplateMetadata>,
 ) -> Result<Vec<ArchiveEntry<'a>>, FormatError> {
     if !opts.skip_validation {
         ensure_schema_version_supported(doc.schema_version)?;
@@ -1134,7 +1149,8 @@ fn build_archive_entries_with_options<'a>(
     }
 
     let preview_bytes = preview_entry.as_ref().map_or(0_u64, |entry| entry.bytes.len() as u64);
-    let mut parts = collect_non_doc_entries(doc, kind, limits, preview_bytes, true, true, opts.include_csv_mirror)?;
+    let flags = CollectFlags { charge_assets: true, collect_asset_entries: true, include_csv_mirror: opts.include_csv_mirror };
+    let mut parts = collect_non_doc_entries(doc, kind, limits, preview_bytes, flags, template_metadata)?;
 
     let pretty_budget = if opts.pretty_doc_json {
         let framing = zip_framing_overhead_bytes(

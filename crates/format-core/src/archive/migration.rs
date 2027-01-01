@@ -60,6 +60,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 15, apply: migrate_v15_to_v16 },
     VersionStep { from_version: 16, apply: migrate_v16_to_v17 },
     VersionStep { from_version: 17, apply: migrate_v17_to_v18 },
+    VersionStep { from_version: 18, apply: migrate_v18_to_v19 },
 ];
 
 /// Oldest schema version whose migration steps only raise `schema_version`, so its files can be read directly as
@@ -165,6 +166,22 @@ fn migrate_v16_to_v17(value: &mut serde_json::Value) -> Result<(), FormatError> 
 fn migrate_v17_to_v18(value: &mut serde_json::Value) -> Result<(), FormatError> {
     if let Some(obj) = value.as_object_mut() {
         obj.insert(String::from("schema_version"), serde_json::Value::from(18_u32));
+        backfill_top_level_fields(obj);
+    }
+    Ok(())
+}
+
+/// v19 adds:
+/// - Explicit user-authored dynamic file/sheet tokens `FileConstantKind::SaveDate`
+///   (`{{file:save_date}}`) and `FileConstantKind::SheetName` (`{{file:sheet_name}}`, `R40.70` / `CE-B19`).
+/// - Optional `ArchiveManifest::template_metadata` (`TemplateMetadata`) on `.cbtemplate`
+///   archives (`R40.61` / `CE-B01`).
+///
+/// Legacy v0..=v18 documents and archives migrate forward cleanly without altering existing tokens
+/// or fields, and deserialize with `template_metadata: None`.
+fn migrate_v18_to_v19(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(String::from("schema_version"), serde_json::Value::from(19_u32));
         backfill_top_level_fields(obj);
     }
     Ok(())

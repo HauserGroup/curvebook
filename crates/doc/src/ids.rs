@@ -432,6 +432,11 @@ pub enum FileConstantKind {
     DataSheetCount,
     /// Current number of graph sheets in the project.
     GraphSheetCount,
+    /// ISO 8601 date supplied by `curvebook-platform` or the caller at save/export time (`{{file:save_date}}`).
+    /// Remains literal when unsaved or when no save date is supplied.
+    SaveDate,
+    /// Title of the currently rendered graph, layout, or exported sheet (`{{file:sheet_name}}`).
+    SheetName,
 }
 
 impl FileConstantKind {
@@ -444,6 +449,8 @@ impl FileConstantKind {
             "version" => Some(Self::CurveBookVersion),
             "data_sheets" => Some(Self::DataSheetCount),
             "graphs" => Some(Self::GraphSheetCount),
+            "save_date" => Some(Self::SaveDate),
+            "sheet_name" => Some(Self::SheetName),
             _ => None,
         }
     }
@@ -457,6 +464,8 @@ impl FileConstantKind {
             Self::CurveBookVersion => "version",
             Self::DataSheetCount => "data_sheets",
             Self::GraphSheetCount => "graphs",
+            Self::SaveDate => "save_date",
+            Self::SheetName => "sheet_name",
         }
     }
 }

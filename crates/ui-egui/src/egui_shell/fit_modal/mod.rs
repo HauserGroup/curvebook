@@ -3,6 +3,7 @@
 
 mod compare;
 mod constrain_initial;
+mod dsl_editor;
 mod helpers;
 mod hook_picker;
 mod model_data;
@@ -171,6 +172,7 @@ pub(crate) fn cached_dose_response_x_scale_warning(
 pub(crate) struct DslCompileSummary {
     pub kind: curvebook_fit::DslEquationKind,
     pub param_names: Vec<String>,
+    pub warnings: Vec<curvebook_fit::dsl::DslCompileWarning>,
 }
 
 /// Last DSL compile keyed by source text, so the same draft is compiled once instead of 3-4x per frame.
@@ -200,7 +202,7 @@ pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, so
     }
     use curvebook_fit::ParametricModel as _;
     let res = curvebook_fit::CompiledDslModel::compile("custom", source)
-        .map(|m| DslCompileSummary { kind: m.kind(), param_names: m.param_names().to_vec() })
+        .map(|m| DslCompileSummary { kind: m.kind(), param_names: m.param_names().to_vec(), warnings: m.warnings().to_vec() })
         .map_err(|e| e.to_string());
     *slot = Some((source.to_owned(), res.clone()));
     res
@@ -238,6 +240,10 @@ pub struct FitModalEguiState {
     pub last_builtin_equation_id: Option<String>,
     pub custom_equation_draft: String,
     pub custom_dsl_enabled: bool,
+    pub previous_dsl_draft_before_preset: Option<String>,
+    pub dsl_fn_browser_open: bool,
+    pub dsl_fn_search: String,
+    pub dsl_selected_fn: Option<String>,
     pub hook_search_draft: String,
     pub open_session_sheet_id: Option<String>,
     pub open_session_decimal_sep: Option<char>,
@@ -296,6 +302,10 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.hook_search_draft.clear();
     state.custom_dsl_enabled = false;
     state.custom_equation_draft.clear();
+    state.previous_dsl_draft_before_preset = None;
+    state.dsl_fn_browser_open = false;
+    state.dsl_fn_search.clear();
+    state.dsl_selected_fn = None;
     state.r2_threshold_draft.clear();
     state.x_min_draft.clear();
     state.x_max_draft.clear();
@@ -431,7 +441,7 @@ pub fn render_fit_modal(
     let commit_en = blocking_error.as_deref().map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
     let is_create = app.canvas_dialogs.edit_params.pending_create || doc.result_sheet(result_sheet_id).is_none();
     let viewport = ctx.content_rect();
-    let modal_max_h = (viewport.height() - 32.0).clamp_or_lo(240.0, 640.0);
+    let modal_max_h = (viewport.height() - 32.0).clamp_or_lo(240.0, 720.0);
     let compact_footer = (viewport.width() - 56.0).min(788.0) < 360.0;
     let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
 
@@ -661,5 +671,7 @@ mod dsl_cache_tests {
         assert_eq!(cached_dsl_compile(&cache, "Y = Top * X / (Kd + X)"), Ok(ok));
         assert!(cached_dsl_compile(&cache, "Y = = ").is_err(), "invalid source must report an error");
         assert_eq!(cache.borrow().as_ref().map(|(s, _)| s.as_str()), Some("Y = = "));
+        let warned = cached_dsl_compile(&cache, "Y = e * X").expect("reserved lowercase e still compiles with warning");
+        assert!(!warned.warnings.is_empty(), "lowercase `e` must record a DslCompileWarning");
     }
 }

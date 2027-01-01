@@ -135,96 +135,10 @@ pub fn resolve_formula_operand_highlights(vars: &[VariableColumn], formula: &str
     out
 }
 
-struct FormulaFnEntry {
-    name: &'static str,
-    signature: &'static str,
-    insert: &'static str,
-    summary: &'static str,
-}
+#[path = "mv_formula_catalog.rs"]
+mod catalog;
 
-const STUDIO_FORMULA_FUNCS: &[FormulaFnEntry] = &[
-    FormulaFnEntry { name: "ln", signature: "ln(x)", insert: "ln(", summary: "Natural logarithm base e" },
-    FormulaFnEntry { name: "log10", signature: "log10(x)", insert: "log10(", summary: "Common base-10 logarithm" },
-    FormulaFnEntry { name: "exp", signature: "exp(x)", insert: "exp(", summary: "Exponential e^x" },
-    FormulaFnEntry { name: "sqrt", signature: "sqrt(x)", insert: "sqrt(", summary: "Square root of x >= 0" },
-    FormulaFnEntry { name: "abs", signature: "abs(x)", insert: "abs(", summary: "Absolute magnitude |x|" },
-    FormulaFnEntry { name: "mean", signature: "mean(var)", insert: "mean(", summary: "Column arithmetic mean" },
-    FormulaFnEntry { name: "sd", signature: "sd(var)", insert: "sd(", summary: "Sample standard deviation" },
-    FormulaFnEntry { name: "sem", signature: "sem(var)", insert: "sem(", summary: "Standard error of the mean" },
-    FormulaFnEntry { name: "median", signature: "median(var)", insert: "median(", summary: "Sample median (50th pct)" },
-    FormulaFnEntry { name: "iqr", signature: "iqr(var)", insert: "iqr(", summary: "Interquartile range Q3 - Q1" },
-    FormulaFnEntry { name: "if", signature: "if(cond, t, f)", insert: "if(", summary: "Conditional branch per row" },
-    FormulaFnEntry { name: "coalesce", signature: "coalesce(a, b)", insert: "coalesce(", summary: "First non-missing value" },
-    FormulaFnEntry { name: "info", signature: "info(\"Key\")", insert: "info(\"", summary: "Linked InfoSheet constant" },
-    FormulaFnEntry { name: "countif", signature: "countif(cond)", insert: "countif(", summary: "Conditional row count" },
-    FormulaFnEntry { name: "sumif", signature: "sumif(var, cond)", insert: "sumif(", summary: "Conditional column sum" },
-    FormulaFnEntry { name: "meanif", signature: "meanif(var, cond)", insert: "meanif(", summary: "Conditional column mean" },
-    FormulaFnEntry { name: "count", signature: "count(var)", insert: "count(", summary: "Active numeric cell count" },
-    FormulaFnEntry { name: "counta", signature: "counta(var)", insert: "counta(", summary: "Active non-empty numeric or text count" },
-    FormulaFnEntry { name: "sum", signature: "sum(var)", insert: "sum(", summary: "Column or row-wise sum" },
-    FormulaFnEntry { name: "min", signature: "min(var)", insert: "min(", summary: "Column or row-wise minimum" },
-    FormulaFnEntry { name: "max", signature: "max(var)", insert: "max(", summary: "Column or row-wise maximum" },
-    FormulaFnEntry { name: "var", signature: "var(var)", insert: "var(", summary: "Sample variance" },
-    FormulaFnEntry { name: "geo_mean", signature: "geo_mean(var)", insert: "geo_mean(", summary: "Column geometric mean (x > 0)" },
-    FormulaFnEntry { name: "percentile", signature: "percentile(var, p)", insert: "percentile(", summary: "Column p-th percentile (0 to 100)" },
-    FormulaFnEntry { name: "countaif", signature: "countaif(var, cond)", insert: "countaif(", summary: "Conditional non-empty cell count" },
-    FormulaFnEntry { name: "minif", signature: "minif(var, cond)", insert: "minif(", summary: "Conditional column minimum" },
-    FormulaFnEntry { name: "maxif", signature: "maxif(var, cond)", insert: "maxif(", summary: "Conditional column maximum" },
-    FormulaFnEntry { name: "sdif", signature: "sdif(var, cond)", insert: "sdif(", summary: "Conditional sample standard deviation" },
-    FormulaFnEntry { name: "semif", signature: "semif(var, cond)", insert: "semif(", summary: "Conditional standard error of the mean" },
-    FormulaFnEntry { name: "log", signature: "log(x[, base])", insert: "log(", summary: "Base-10 or arbitrary-base logarithm" },
-    FormulaFnEntry { name: "log2", signature: "log2(x)", insert: "log2(", summary: "Base-2 logarithm" },
-    FormulaFnEntry { name: "exp10", signature: "exp10(x)", insert: "exp10(", summary: "Base-10 antilogarithm 10^x" },
-    FormulaFnEntry { name: "pow", signature: "pow(x, y)", insert: "pow(", summary: "Raise x to the power y" },
-    FormulaFnEntry { name: "mod", signature: "mod(x, y)", insert: "mod(", summary: "Remainder of x divided by y" },
-    FormulaFnEntry { name: "fact", signature: "fact(n)", insert: "fact(", summary: "Integer factorial n! (0 <= n <= 170)" },
-    FormulaFnEntry { name: "perc", signature: "perc(x)", insert: "perc(", summary: "Convert percentage x to fraction x / 100" },
-    FormulaFnEntry { name: "pi", signature: "pi([n])", insert: "pi(", summary: "Circle constant pi (or n * pi)" },
-    FormulaFnEntry { name: "null", signature: "null", insert: "null", summary: "Missing or empty cell value literal" },
-    FormulaFnEntry { name: "rad", signature: "rad(deg)", insert: "rad(", summary: "Convert degrees to radians" },
-    FormulaFnEntry { name: "deg", signature: "deg(rad)", insert: "deg(", summary: "Convert radians to degrees" },
-    FormulaFnEntry { name: "asinh", signature: "asinh(x)", insert: "asinh(", summary: "Inverse hyperbolic sine" },
-    FormulaFnEntry { name: "acosh", signature: "acosh(x)", insert: "acosh(", summary: "Inverse hyperbolic cosine (x >= 1)" },
-    FormulaFnEntry { name: "atanh", signature: "atanh(x)", insert: "atanh(", summary: "Inverse hyperbolic tangent (|x| < 1)" },
-    FormulaFnEntry { name: "floor", signature: "floor(x)", insert: "floor(", summary: "Largest integer <= x" },
-    FormulaFnEntry { name: "ceil", signature: "ceil(x)", insert: "ceil(", summary: "Smallest integer >= x" },
-    FormulaFnEntry { name: "round", signature: "round(x[, digits])", insert: "round(", summary: "Round x to nearest integer or digits" },
-    FormulaFnEntry { name: "trunc", signature: "trunc(x)", insert: "trunc(", summary: "Truncate fractional part toward zero" },
-    FormulaFnEntry { name: "clamp", signature: "clamp(x, lo, hi)", insert: "clamp(", summary: "Constrain x to interval [lo, hi]" },
-    FormulaFnEntry { name: "sign", signature: "sign(x)", insert: "sign(", summary: "Sign of x (-1, 0, or 1)" },
-    FormulaFnEntry { name: "gauss", signature: "gauss(mean, sd[, seed])", insert: "gauss(", summary: "Seeded Gaussian random draw" },
-    FormulaFnEntry { name: "rnd", signature: "rnd(lo, hi[, seed])", insert: "rnd(", summary: "Seeded uniform random draw in [lo, hi)" },
-    FormulaFnEntry { name: "concatenate", signature: "concatenate(a, b)", insert: "concatenate(", summary: "Join text and numbers into a string" },
-    FormulaFnEntry { name: "gamma", signature: "gamma(x)", insert: "gamma(", summary: "Euler gamma function Gamma(x)" },
-    FormulaFnEntry { name: "gammaln", signature: "gammaln(x)", insert: "gammaln(", summary: "Natural logarithm of |Gamma(x)|" },
-    FormulaFnEntry { name: "igamma", signature: "igamma(a, x)", insert: "igamma(", summary: "Regularized lower incomplete gamma P(a, x)" },
-    FormulaFnEntry { name: "igammac", signature: "igammac(a, x)", insert: "igammac(", summary: "Regularized upper incomplete gamma Q(a, x)" },
-    FormulaFnEntry { name: "psi", signature: "psi(x)", insert: "psi(", summary: "Digamma function d/dx ln Gamma(x)" },
-    FormulaFnEntry { name: "beta", signature: "beta(a, b)", insert: "beta(", summary: "Euler beta function B(a, b)" },
-    FormulaFnEntry { name: "ibeta", signature: "ibeta(a, b, x)", insert: "ibeta(", summary: "Regularized incomplete beta I_x(a, b)" },
-    FormulaFnEntry { name: "besselj", signature: "besselj(n, x)", insert: "besselj(", summary: "Bessel function of the first kind J_n(x)" },
-    FormulaFnEntry { name: "bessely", signature: "bessely(n, x)", insert: "bessely(", summary: "Bessel function of the second kind Y_n(x)" },
-    FormulaFnEntry { name: "besseli", signature: "besseli(n, x)", insert: "besseli(", summary: "Modified Bessel function of the first kind I_n(x)" },
-    FormulaFnEntry { name: "besselk", signature: "besselk(n, x)", insert: "besselk(", summary: "Modified Bessel function of the second kind K_n(x)" },
-    FormulaFnEntry {
-        name: "hypgeometricm",
-        signature: "hypgeometricm(a, b, z)",
-        insert: "hypgeometricm(",
-        summary: "Confluent hypergeometric function M(a, b, z)",
-    },
-    FormulaFnEntry {
-        name: "hypgeometricu",
-        signature: "hypgeometricu(a, b, z)",
-        insert: "hypgeometricu(",
-        summary: "Confluent hypergeometric function U(a, b, z)",
-    },
-    FormulaFnEntry {
-        name: "hypgeometricf",
-        signature: "hypgeometricf(a, b, c, x)",
-        insert: "hypgeometricf(",
-        summary: "Gauss hypergeometric function 2F1(a, b; c; x)",
-    },
-];
+use catalog::STUDIO_FORMULA_FUNCS;
 
 /// Return the canonical formula signature shown by the trailing Formula Studio (`#14`).
 #[must_use]
@@ -1146,5 +1060,56 @@ mod tests {
         let ctx_new = MvFormulaEvalCtx { creating_new_col: true, ..ctx0 };
         ensure_mv_formula_eval(&mut state, &ctx_new, "= [Response] + 1");
         assert!(state.eval_cache.as_ref().expect("new col cache").formula_status.is_ok());
+    }
+
+    #[test]
+    fn studio_formula_catalog_exposes_all_dlmf_canonical_functions() {
+        for name in [
+            "trigamma",
+            "polygamma",
+            "pochhammer",
+            "lnbeta",
+            "lnfact",
+            "lnchoose",
+            "erfcx",
+            "erfinv",
+            "erfcinv",
+            "erfi",
+            "dawson",
+            "voigt",
+            "faddeeva_re",
+            "faddeeva_im",
+            "lambertw",
+            "lambertwm1",
+            "lambertw0_offset",
+            "lambertwm1_offset",
+            "expint_e1",
+            "expint_e1_scaled",
+            "expint_ei",
+            "expint_en",
+            "expint_en_scaled",
+            "si",
+            "ci",
+            "besselj",
+            "bessely",
+            "besseli",
+            "besselk",
+            "besselix",
+            "besselkx",
+            "sph_besselj",
+            "sph_bessely",
+            "sph_besseli",
+            "sph_besselk",
+            "legendre_p",
+            "legendre_p_deriv",
+            "chebyshev_t",
+            "chebyshev_u",
+            "clenshaw_chebyshev",
+            "laguerre_l",
+            "hermite_h",
+            "hermite_he",
+        ] {
+            assert!(studio_formula_signature(name).is_some(), "missing `{name}` in STUDIO_FORMULA_FUNCS");
+        }
     }
 }
