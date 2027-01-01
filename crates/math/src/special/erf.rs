@@ -1,10 +1,12 @@
 //! Error function (`erf`), tail-safe complementary error function (`erfc`), scaled complementary
-//! error function (`erfcx`), and inverse normal/error quantiles (`norm_ppf`, `norm_isf`, `erfc_inv`).
+//! error function (`erfcx`), and inverse normal/error quantiles (`norm_ppf`, `norm_isf`, `erf_inv`,
+//! `erfc_inv`).
 //!
 //! References:
 //! - NIST Digital Library of Mathematical Functions, Ch. 7 (Error Functions, Dawson's and Fresnel
 //!   Integrals): 7.6.1 (power series), 7.6.2 (Kummer positive series), 7.9.3 (Stieltjes/Laplace
-//!   even continued fraction), 7.12.1 (large-argument asymptotic expansion).
+//!   even continued fraction), 7.12.1 (large-argument asymptotic expansion), 7.17 (inverse error
+//!   function, `https://dlmf.nist.gov/7.17`).
 //! - Blair, J. M., Edwards, C. A., & Johnson, J. H. (1976). Rational Chebyshev approximations for
 //!   the inverse of the error function. *Mathematics of Computation*, 30(136), 827-830.
 
@@ -12,6 +14,7 @@ use crate::SafeClamp;
 use crate::error::MathError;
 
 const TWO_OVER_SQRT_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI;
+const HALF_SQRT_PI: f64 = 0.886_226_925_452_758;
 const INV_SQRT_PI: f64 = 0.564_189_583_547_756_3;
 const SQRT_2_OVER_PI: f64 = 0.797_884_560_802_865_4;
 const HALF_LN_2PI: f64 = 0.918_938_533_204_672_7;
@@ -240,6 +243,57 @@ pub fn erfc_inv(q: f64) -> Result<f64, MathError> {
     Ok(sign * invert_normal_upper_tail(half_tail) * std::f64::consts::FRAC_1_SQRT_2)
 }
 
+/// Inverse error function `erf_inv(x)` solving `erf(w) = x` for `x in [-1, 1]`
+/// (DLMF §7.17, `https://dlmf.nist.gov/7.17`).
+///
+/// Uses odd symmetry `erf_inv(-x) = -erf_inv(x)`, Maclaurin inversion plus Halley refinement near
+/// `0`, and delegates to [`erfc_inv`]`(1.0 - |x|)` for `|x| > 0.75` (exact by Sterbenz's lemma).
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `x` is outside `[-1.0, 1.0]` or `NaN`.
+pub fn erf_inv(x: f64) -> Result<f64, MathError> {
+    if !x.is_finite() || !(-1.0..=1.0).contains(&x) {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    if x == 0.0 {
+        return Ok(0.0);
+    }
+    if x == 1.0 {
+        return Ok(f64::INFINITY);
+    }
+    if x == -1.0 {
+        return Ok(f64::NEG_INFINITY);
+    }
+    let ax = x.abs();
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    if ax > 0.75 {
+        return Ok(sign * erfc_inv(1.0 - ax)?);
+    }
+    // DLMF §7.17.1: in terms of u = (sqrt(pi)/2) * ax,
+    // erf_inv(ax) = u * (1 + u^2/3 + (7/30)*u^4 + (127/630)*u^6 + (4369/22680)*u^8 + ...).
+    let u = HALF_SQRT_PI * ax;
+    let u2 = u * u;
+    if ax < 1e-4 {
+        let w = u * (1.0 + u2 * (1.0 / 3.0 + u2 * (7.0 / 30.0 + u2 * (127.0 / 630.0))));
+        return Ok(sign * w);
+    }
+    let mut w = u * (1.0 + u2 * (1.0 / 3.0 + u2 * (7.0 / 30.0 + u2 * (127.0 / 630.0 + u2 * (4369.0 / 22_680.0)))));
+    // Halley's method on f(w) = erf(w) - ax, where f'(w) = (2/sqrt(pi)) * exp(-w^2) and
+    // f''(w) / f'(w) = -2*w, so the Halley denominator is 1 - 0.5 * delta * (-2*w) = 1 + w * delta.
+    for _ in 0..6 {
+        let resid = erf_kummer_positive(w) - ax;
+        let deriv = TWO_OVER_SQRT_PI * exp_neg_sq(w);
+        let delta = resid / deriv;
+        let denom = (1.0 + w * delta).clamp_or_lo(0.25, 4.0);
+        let step = delta / denom;
+        w = (w - step).max(0.0);
+        if step.abs() <= 0.5 * f64::EPSILON * w {
+            break;
+        }
+    }
+    Ok(sign * w)
+}
+
 /// Solve `ln(0.5 * erfc(z / sqrt(2))) = target_ln` for deep tails (`target_ln <= -27.6`),
 /// avoiding subnormal `0.5 * q` underflow down to `f64::MIN_SUBNORMAL`.
 pub(crate) fn invert_normal_upper_tail_ln(target_ln: f64) -> f64 {
@@ -295,7 +349,8 @@ fn invert_normal_upper_tail(r: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{erf, erfc, erfc_inv, erfcx, norm_isf_raw, norm_ppf_raw};
+    use super::{erf, erf_inv, erfc, erfc_inv, erfcx, norm_isf_raw, norm_ppf_raw};
+    use crate::error::MathError;
 
     #[test]
     fn erf_and_erfc_match_nist_reference_values() {
@@ -335,5 +390,33 @@ mod tests {
         let p = cf.case("norm_ppf_0_975").unwrap().input_f64(&cf.file, "p").unwrap();
         cf.assert_single("norm_ppf_0_975", norm_ppf_raw(p).unwrap());
         assert!((erfc(erfc_inv(1e-30).unwrap()) - 1e-30).abs() / 1e-30 < 1e-13);
+    }
+
+    #[test]
+    fn erf_inv_boundaries_symmetry_subnormals_and_roundtrip() {
+        // oracle: analytical DLMF §7.17 (odd symmetry, exact ±1 -> ±Inf, erf(erf_inv(x)) == x).
+        assert_eq!(erf_inv(0.0).unwrap(), 0.0);
+        assert_eq!(erf_inv(-0.0).unwrap(), 0.0);
+        assert_eq!(erf_inv(1.0).unwrap(), f64::INFINITY);
+        assert_eq!(erf_inv(-1.0).unwrap(), f64::NEG_INFINITY);
+
+        for &bad in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0 + f64::EPSILON, -1.0 - f64::EPSILON, 2.0, -2.0] {
+            assert!(matches!(erf_inv(bad), Err(MathError::DomainError { name: "x", .. })), "bad={bad}");
+        }
+
+        let sub = f64::from_bits(1);
+        for &x in &[sub, f64::MIN_POSITIVE, 1e-300, 1e-12, 1e-5, 0.1, 0.5, 0.749_999, 0.75, 0.750_001, 0.9, 1.0 - 1e-12] {
+            let w_pos = erf_inv(x).unwrap();
+            let w_neg = erf_inv(-x).unwrap();
+            assert_eq!(w_neg, -w_pos, "odd symmetry failed at x={x:e}");
+            let back = erf(w_pos);
+            let tol = 4.0 * f64::EPSILON * x.max(sub);
+            assert!((back - x).abs() <= tol, "roundtrip x={x:e}: w={w_pos:e}, erf(w)={back:e}");
+        }
+        // Near +1 where erf(w) saturates, verify against erfc(w) == 1 - x.
+        let near_one = 1.0 - 1e-15;
+        let w = erf_inv(near_one).unwrap();
+        let tail = 1.0 - near_one;
+        assert!((erfc(w) - tail).abs() / tail < 1e-13);
     }
 }
