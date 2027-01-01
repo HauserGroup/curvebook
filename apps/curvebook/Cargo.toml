@@ -41,6 +41,10 @@ curvebook-ui-egui = { workspace = true, features = ["test-support"] }
 eframe = { workspace = true, features = ["glow"] }
 muda = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = { version = "0.6.1", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.0", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 winsafe = { workspace = true }
 
@@ -50,3 +54,7 @@ wayland-protocols = { workspace = true }
 
 [build-dependencies]
 winresource = { workspace = true }
+
+[[test]]
+name = "macos_menu_appkit"
+harness = false

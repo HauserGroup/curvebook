@@ -156,3 +156,99 @@ fn wait_killer_bounded_returns_promptly_for_exiting_and_hanging_child() {
     assert!(start.elapsed() < Duration::from_secs(2), "wait_killer_bounded stalled: {:?}", start.elapsed());
     let _ = stuck.wait();
 }
+
+#[test]
+fn strip_windows_verbatim_prefix_handles_drive_and_unc_paths() {
+    use super::strip_windows_verbatim_prefix;
+
+    assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\data\export.svg"), r"C:\data\export.svg");
+    assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\export.svg"), r"\\fileserver\share\export.svg");
+    assert_eq!(strip_windows_verbatim_prefix(r"C:\data\export.svg"), r"C:\data\export.svg");
+}
+
+#[test]
+fn reveal_in_file_manager_discards_output_and_handles_windows_explorer_exit_one() {
+    let tmp = std::env::temp_dir();
+    let cmd = super::build_reveal_in_file_manager_command(&tmp, &tmp).expect("build reveal command");
+    assert!(!cmd.capture_stdout, "reveal_in_file_manager must discard stdout so background viewers do not block");
+    assert!(!cmd.capture_stderr, "reveal_in_file_manager must discard stderr so background viewers do not block");
+
+    let ok_zero = super::ProcessOutput { status_code: Some(0), success: true, stdout: Vec::new(), stderr: Vec::new() };
+    let exit_one = super::ProcessOutput { status_code: Some(1), success: false, stdout: Vec::new(), stderr: Vec::new() };
+    let exit_two = super::ProcessOutput { status_code: Some(2), success: false, stdout: Vec::new(), stderr: Vec::new() };
+
+    assert!(super::reveal_exit_succeeded(&ok_zero, false));
+    assert!(super::reveal_exit_succeeded(&ok_zero, true));
+    assert!(!super::reveal_exit_succeeded(&exit_one, false), "Unix exit 1 must remain an error");
+    assert!(super::reveal_exit_succeeded(&exit_one, true), "Windows explorer.exe exit 1 handoff must succeed");
+    assert!(!super::reveal_exit_succeeded(&exit_two, true));
+}
+
+#[test]
+fn windows_system_root_validation_enforces_local_drive_roots_and_fallback() {
+    use super::{allowlisted_windows_parent_env_entry, is_safe_windows_system_root, resolve_windows_system_root_from_pairs};
+
+    for valid in [r"C:\Windows", r"D:\Windows\", "C:/Windows", "d:/WinNT/", r"C:\foo..bar", r"E:\Custom\Win_11"] {
+        assert!(is_safe_windows_system_root(valid), "expected safe Windows SystemRoot `{valid}`");
+        assert!(allowlisted_windows_parent_env_entry("SystemRoot", valid), "SystemRoot={valid} must be allowlisted");
+        assert!(allowlisted_windows_parent_env_entry("WINDIR", valid), "WINDIR={valid} must be allowlisted");
+        assert!(allowlisted_windows_parent_env_entry("systemroot", valid), "case-insensitive systemroot={valid} must be allowlisted");
+    }
+
+    let overlong = format!(r"C:\{}", "a".repeat(258));
+    assert_eq!(overlong.len(), 261);
+    let max_len_ok = format!(r"C:\{}", "a".repeat(257));
+    assert_eq!(max_len_ok.len(), 260);
+    assert!(is_safe_windows_system_root(&max_len_ok));
+
+    for invalid in [
+        "",
+        r"C:",
+        r"C:\",
+        "C:/",
+        r"C:\\\",
+        r"C:Windows",
+        r"1:\Windows",
+        r"\\host\share",
+        r"\\host\share\Windows",
+        r"\\?\C:\Windows",
+        r"C:\Windows\..\Evil",
+        r"C:\Windows/../Evil",
+        r"C:\..",
+        r#"C:\Windows" /c calc"#,
+        r"C:\Windows;D:\Attacker",
+        r"C:\Windows\foo:stream",
+        "C:\\Windows\nEvil",
+        "C:\\Windows\0Evil",
+        overlong.as_str(),
+    ] {
+        assert!(!is_safe_windows_system_root(invalid), "expected unsafe Windows SystemRoot `{invalid}` to be rejected");
+        assert!(!allowlisted_windows_parent_env_entry("SystemRoot", invalid), "SystemRoot={invalid} must be rejected");
+        assert!(!allowlisted_windows_parent_env_entry("WINDIR", invalid), "WINDIR={invalid} must be rejected");
+    }
+
+    // Other allowlisted Windows variables continue using scalar validation.
+    assert!(allowlisted_windows_parent_env_entry("TEMP", r"C:\Temp\CurveBook"));
+    assert!(!allowlisted_windows_parent_env_entry("ARBITRARY_VAR", "value"));
+
+    // Valid SystemRoot wins and trims trailing slashes.
+    let ok_root = resolve_windows_system_root_from_pairs(&[
+        (String::from("SystemRoot"), String::from(r"D:\Windows\")),
+        (String::from("WINDIR"), String::from(r"E:\Fallback")),
+    ]);
+    assert_eq!(ok_root, r"D:\Windows");
+
+    // Poisoned SystemRoot falls back to valid WINDIR.
+    let fallback_windir = resolve_windows_system_root_from_pairs(&[
+        (String::from("SystemRoot"), String::from(r"\\attacker\share")),
+        (String::from("WINDIR"), String::from("E:/Windows/")),
+    ]);
+    assert_eq!(fallback_windir, "E:/Windows");
+
+    // Both poisoned fall back to `C:\Windows`.
+    let fallback_default = resolve_windows_system_root_from_pairs(&[
+        (String::from("SystemRoot"), String::from(r"C:\Windows;C:\Evil")),
+        (String::from("WINDIR"), String::from(r"C:\")),
+    ]);
+    assert_eq!(fallback_default, r"C:\Windows");
+}

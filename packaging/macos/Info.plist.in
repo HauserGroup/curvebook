@@ -4,6 +4,25 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <!-- Synced with BETA_ACTIVE_LOCALES in crates/i18n/src/lib.rs (zh-CN -> zh-Hans, zh-TW -> zh-Hant). -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>de</string>
+    <string>es</string>
+    <string>fr</string>
+    <string>ja</string>
+    <string>ko</string>
+    <string>pt-BR</string>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>it</string>
+    <string>nl</string>
+    <string>pl</string>
+    <string>ru</string>
+    <string>tr</string>
+    <string>da</string>
+  </array>
   <key>CFBundleDisplayName</key>
   <string>CurveBook</string>
   <key>CFBundleExecutable</key>
