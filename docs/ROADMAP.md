@@ -59,6 +59,7 @@ Owner: maintainers · Status: todo · Was: 1.0 readiness review 2026-12-28 · De
 - [ ] **Compatibility rehearsal before rc.1.** Review R38.2, R39.31 and R39.34. Reopen representative projects across every table archetype. Check every released migration, command IDs, CLI flags, MCP schemas, scalar lookups, saved and corrected results, both saved style profiles, newer-file refusal and the [1.x compatibility tests](specs/04-1x-compatibility-and-extensibility.md). Document R30.9 as a known limitation unless the upstream hook lands.
 
 - [ ] **Freeze schema and analysis defaults (`v1.0.0-rc.1`):** Cut `v1.0.0-rc.1` with no breaking changes to files, published automation or result keys, and no statistical or visual default flips during the RC window, and publish the `1.x` stability commitment in the release notes and user manual.
+- [ ] **1.x schema-train budget & pre-1.0 frontload:** Enforce the two-train `1.x` schema budget ([`storage-contract.md` §5.1](implementation/storage-contract.md#51-1x-schema-train-schedule--admission-gate)) after `v1.0.0-rc.1` (no isolated single-feature `CURRENT_SCHEMA_VERSION` bumps); land only the two approved caller-backed pre-1.0 frontload items (`R40.70` `FileConstantKind::{SaveDate, SheetName}` and `R40.61` `TemplateMetadata`) before the freeze.
 - [ ] **Real-world RC soak:** Run `v1.0.0-rc.1` (and any bugfix-only `rc.N` spins) with real lab workflows and external user feedback for at least two weeks with zero open P0/P1 data-loss, crash, or numerical-correctness regressions before tagging `v1.0.0`.
 
 <a id="r1024-windows--linux-desktop-gui-smoke-qa-10-gate"></a>
@@ -100,14 +101,14 @@ Closes remaining headless-only desktop GUI and `.prism` live-recompute gaps iden
 
 <a id="r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui"></a>
 ### R34.6 Connect everyday transforms and table setup
-Owner: open · Status: todo · Depends on: R39.26, R40.28, R40.30, R40.32 · Gate: 1.x · Owns: EW-B03
+Owner: open · Status: todo · Depends on: R39.26, R40.28, R40.30, R40.32 · Gate: 1.x · Owns: EW-B03 · Schema: 1.x Train 1
 
 - [ ] Add one explicit linked-graph option to Transform Values and Transpose. Default it off. Check one undo, source refresh and unchanged ordinary transforms. Retain desktop column simulation from R39.26.
 - [ ] Audit remaining Welcome titles, sequences, elapsed units and summary modes plus arcsine square root, baseline, normalisation and constant snapshots. Fill only missing everyday controls. No duplicate preset or import work. Follow [spec 04](specs/04-1x-compatibility-and-extensibility.md) for headless Monte Carlo, 2 × 2 simulation, Hill, probit and live transform hooks. Preserve saved values.
 
 <a id="r347-wire-missing-core-statistics-and-curve-fitting-modal-controls-and-engine-completions"></a>
 ### R34.7 Complete remaining statistics and fit controls
-Owner: open · Status: todo · Depends on: R39.27 · Gate: 1.x
+Owner: open · Status: todo · Depends on: R39.27 · Gate: 1.x · Schema: 1.x Train 1
 
 - [ ] Cover remaining fit flags, general Y power, per-dataset constants, Y filtering and homoscedasticity. Check supported multiplicity choices, hypothetical values, NNT direction, CMH, competing risks, agreement and smoother pickers, result retargeting and residual power inputs. Preserve saved headless choices. Named methods belong to R40.62.
 - [ ] Retain numerical follow-ups for Working–Hotelling bands, exact diagnostic intervals, Deming repeatability, Huynh–Feldt selection and optional descriptive X inclusion. Split independent numerical changes into individual D1 claims before implementation. Exclude all requirements with a named owner below, including fit Q and inverse-X (R40.42), lack-of-fit (R40.18) and categorical associations (R40.4).
@@ -427,13 +428,13 @@ Owner: open · Status: todo · Depends on: R38.14, R38.24 · Gate: 1.x · Touchp
 - [ ] Verify spoken descriptions, attachment loss and explicit composition changes. Compare desktop and headless output for identical choices.
 
 ### R38.28 Preserve reported bounds through entry and import
-Owner: open · Status: todo · Depends on: R38.2, R38.7, R39.2 · Gate: 1.x · Touchpoints: doc, engine, format-core, format-xlsx
+Owner: open · Status: todo · Depends on: R38.2, R38.7, R39.2 · Gate: 1.x · Touchpoints: doc, engine, format-core, format-xlsx · Schema: 1.x Train 1
 
 - [ ] Compare sparse and cell-level storage, then implement typed upper and lower bounds. Resolve missing, excluded and bounded inputs through the same parser. Preserve an unknown-limit token as distinct from a measured zero or a numerical bound. Preserve exclusion independently. Report unsupported format losses before writing.
 - [ ] Round-trip two different limits, an unknown limit, zero, an excluded bound and literal text through native files and supported delimited paths. Verify spreadsheet import, migration and refusal. Hand this fixture to R40.68 for workbook export and reimport.
 
 ### R38.29 Represent scheduled visits and imputation
-Owner: open · Status: todo · Depends on: R38.2, R38.7 · Gate: 1.x · Touchpoints: doc, engine, transform
+Owner: open · Status: todo · Depends on: R38.2, R38.7 · Gate: 1.x · Touchpoints: doc, engine, transform · Schema: 1.x Train 1
 
 - [ ] Decide how schedules and imputation provenance survive copy, sort and reopen. Keep expected visits independent of cells and link imputed values to their generating result.
 - [ ] Distinguish a missed visit, unscheduled gap, blank and imputed value after sorting, copying, undo and reopening.
@@ -667,7 +668,7 @@ Each item owns the listed Phase B requirements in [specs 01–04](specs/README.m
 | Find work by area | Claims |
 |---|---|
 | [Descriptive statistics and tests](#r401-propagate-uncertainty-through-transforms) | R40.1–8 |
-| [Models, contrasts and survival](#r409-report-effects-and-mixed-model-predictions) | R40.9–21 |
+| [Models, contrasts and survival](#r409-report-effects-and-mixed-model-predictions) | R40.9–21, R40.73 |
 | [Multivariate results, planning and reporting](#r4022-link-pca-outputs-and-figures) | R40.22–27 |
 | [Transforms, tables and workspace](#r4028-complete-logarithm-and-power-presets) | R40.28–38 |
 | [Study design and setup](#r4039-preview-paired-and-repeated-designs) | R40.39–43 |
@@ -697,7 +698,7 @@ Owner: open · Status: todo · Depends on: R39.11 · Gate: 1.x · Owns: SC-B2.6,
 - [ ] Check likelihood ratios, intervals and zero-cell boundaries against independent tables.
 
 ### R40.5 Select correlation pairs and data policy
-Owner: open · Status: todo · Depends on: R39.10 · Gate: 1.x · Owns: EW-B38, EW-B39, SC-B2.8
+Owner: open · Status: todo · Depends on: R39.10 · Gate: 1.x · Owns: EW-B38, EW-B39, SC-B2.8 · Schema: 1.x Train 1
 
 - [ ] Reconcile matrix n, missingness and exactness per pair under each selection.
 
@@ -717,7 +718,7 @@ Owner: open · Status: todo · Depends on: R38.3 · Gate: 1.x · Owns: SC-B2.14
 - [ ] Check ties and endpoints against sorted observations with no bin dependence.
 
 ### R40.9 Report effects and mixed-model predictions
-Owner: open · Status: todo · Depends on: R39.14 · Gate: 1.x · Owns: SC-B3.1, SC-B3.2, SC-B3.3
+Owner: open · Status: todo · Depends on: R39.14, R40.73 · Gate: 1.x · Owns: SC-B3.1, SC-B3.2, SC-B3.3 · Schema: 1.x Train 1
 
 - [ ] Verify effect labels, marginal estimates and variance components on an unbalanced design.
 
@@ -802,7 +803,7 @@ Owner: open · Status: todo · Depends on: R39.25, R39.31 · Gate: 1.x · Owns: 
 - [ ] Verify nested variance inputs, rounded sizes, detectable effects and the effect-size graph. Reuse R39.31 compatibility fixtures. Explain integer rounding only when it occurred and preserve planning-only interpretation.
 
 ### R40.26 Choose descriptive intervals and box rules
-Owner: open · Status: todo · Depends on: R38.36, R39.6 · Gate: 1.x · Owns: SC-B8.5, SC-B8.6, SC-B8.7
+Owner: open · Status: todo · Depends on: R38.36, R39.6 · Gate: 1.x · Owns: SC-B8.5, SC-B8.6, SC-B8.7 · Schema: 1.x Train 1
 
 - [ ] Compare whiskers and mean and median intervals with exact boundary fixtures and caption labels.
 
@@ -812,12 +813,12 @@ Owner: open · Status: todo · Depends on: R38.9 · Gate: 1.x · Owns: SC-B8.8, 
 - [ ] Refit after pasting a live value and a static snapshot. Only the live value changes. Verify symbolic copy separately.
 
 ### R40.28 Complete logarithm and power presets
-Owner: open · Status: todo · Depends on: R40.1 · Gate: 1.x · Owns: EW-B01, EW-B02, EW-B04, EW-B07
+Owner: open · Status: todo · Depends on: R40.1 · Gate: 1.x · Owns: EW-B01, EW-B02, EW-B04, EW-B07 · Schema: 1.x Train 1
 
 - [ ] Round-trip X and Y settings, check invalid domains and use one logarithm selector.
 
 ### R40.29 Scale and normalise quantities
-Owner: open · Status: todo · Depends on: R38.7 · Gate: 1.x · Owns: EW-B05, EW-B06, EW-B08
+Owner: open · Status: todo · Depends on: R38.7 · Gate: 1.x · Owns: EW-B05, EW-B06, EW-B08 · Schema: 1.x Train 1
 
 - [ ] Test unit conversion, zero divisors and per-column references without silent log transforms.
 
@@ -872,7 +873,7 @@ Owner: open · Status: todo · Depends on: R39.8, R39.15 · Gate: 1.x · Owns: E
 - [ ] Check paired status, factor layout and two-level sphericity behaviour without changing the selected analysis.
 
 ### R40.40 Specify control and simple effects
-Owner: open · Status: todo · Depends on: R40.11 · Gate: 1.x · Owns: EW-B40, EW-B41, EW-B42, EW-B43
+Owner: open · Status: todo · Depends on: R40.11, R40.73 · Gate: 1.x · Owns: EW-B40, EW-B41, EW-B42, EW-B43 · Schema: 1.x Train 1
 
 - [ ] Test nested pairs, reference cell, conditioning levels and explicit unadjusted choice. Preserve the full tested family.
 
@@ -907,7 +908,7 @@ Owner: open · Status: todo · Depends on: R38.35, R40.45 · Gate: 1.x · Owns: 
 - [ ] Verify two-factor groups, missing combinations, point identity and the independent-unit display rule.
 
 ### R40.47 Bind axis references and ticks
-Owner: open · Status: todo · Depends on: R38.10 · Gate: 1.x · Owns: CE-B21, FIG-B1, FIG-B2
+Owner: open · Status: todo · Depends on: R38.10 · Gate: 1.x · Owns: CE-B21, FIG-B1, FIG-B2 · Schema: 1.x Train 1
 
 - [ ] Move a linked coordinate. Check lines, bands, ticks, optional grid weights and stale references on export.
 
@@ -932,7 +933,7 @@ Owner: open · Status: todo · Depends on: R40.24 · Gate: 1.x · Owns: FIG-B16,
 - [ ] Verify optimal order against a pinned independent oracle, dendrogram alignment, narrow-cell gaps and unchanged saved order. Close FD22 with evidence.
 
 ### R40.52 Aggregate and inspect heatmap cells
-Owner: open · Status: todo · Depends on: R38.6 · Gate: 1.x · Owns: CE-B25, EW-B53, FIG-B20
+Owner: open · Status: todo · Depends on: R38.6 · Gate: 1.x · Owns: CE-B25, EW-B53, FIG-B20 · Schema: 1.x Train 1
 
 - [ ] Use the same statistic and denominator in grouped and tidy heatmaps. Reconcile hover and keyboard lookup with missing and excluded cells.
 
@@ -962,7 +963,7 @@ Owner: open · Status: todo · Depends on: R38.41 · Gate: 1.x · Owns: FIG-B28
 - [ ] Check colour-vision previews and recent schemes. Saving a palette must leave existing graph colours intact.
 
 ### R40.58 Name and reuse figure styles
-Owner: open · Status: todo · Depends on: R38.41 · Gate: 1.x · Owns: FIG-B29, CE-B23
+Owner: open · Status: todo · Depends on: R38.41 · Gate: 1.x · Owns: FIG-B29, CE-B23 · Schema: 1.x Train 1
 
 - [ ] Use the existing cascade for reusable aspect and style choices. Check copy, precedence and reset without changing the study.
 
@@ -972,12 +973,12 @@ Owner: open · Status: todo · Depends on: R38.42, R40.55 · Gate: 1.x · Owns: 
 - [ ] Match inner scales, origins and shared legends. Check drag and keyboard placement with incompatible units and an independent source.
 
 ### R40.60 Freeze graph snapshots
-Owner: open · Status: todo · Depends on: R38.14 · Gate: 1.x · Owns: FIG-B32
+Owner: open · Status: todo · Depends on: R38.14 · Gate: 1.x · Owns: FIG-B32 · Schema: 1.x Train 1
 
 - [ ] Freeze, edit upstream, export and reopen. Keep the snapshot and provenance stable until explicit unfreeze.
 
 ### R40.61 Prepare portable templates
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.x · Owns: CE-B01, CE-B03, CE-B04
+Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.x · Owns: CE-B01, CE-B03, CE-B04 · Schema: pre-1.0 frontload
 
 - [ ] Strip source data and private identifiers. Resolve built-in, personal and read-only lab starters with explicit metadata.
 
@@ -997,17 +998,17 @@ Owner: open · Status: todo · Depends on: R40.63 · Gate: 1.x · Owns: CE-B15
 - [ ] Reject invalid model subsets and check fitted rows and parameter constraints before comparison.
 
 ### R40.65 Parse typed dates and durations
-Owner: open · Status: todo · Depends on: R39.2 · Gate: 1.x · Owns: CE-B06, CE-B07, CE-B08
+Owner: open · Status: todo · Depends on: R39.2 · Gate: 1.x · Owns: CE-B06, CE-B07, CE-B08 · Schema: 1.x Train 1
 
 - [ ] Verify explicit date order, ambiguous input, elapsed times, clipboard parity and old project reads using one vetted date library.
 
 ### R40.66 Compute time coordinates
-Owner: open · Status: todo · Depends on: R40.65, R39.23 · Gate: 1.x · Owns: CE-B09, CE-B10, CE-B11
+Owner: open · Status: todo · Depends on: R40.65, R39.23 · Gate: 1.x · Owns: CE-B09, CE-B10, CE-B11 · Schema: 1.x Train 1
 
 - [ ] Check explicit offsets, date differences and reversed survival dates without modifying original values.
 
 ### R40.67 Label time axes
-Owner: open · Status: todo · Depends on: R40.66 · Gate: 1.x · Owns: CE-B12, CE-B13
+Owner: open · Status: todo · Depends on: R40.66 · Gate: 1.x · Owns: CE-B12, CE-B13 · Schema: 1.x Train 1
 
 - [ ] Verify calendar boundaries and elapsed ticks across midnight and multi-day durations.
 
@@ -1022,7 +1023,7 @@ Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.x · Owns: CE-B18
 - [ ] Exercise a corrupt sheet and its stale hooks. Preserve unaffected data, original bytes and forward-version refusal.
 
 ### R40.70 Expose explicit provenance choices
-Owner: open · Status: todo · Depends on: R38.9, R38.42 · Gate: 1.x · Owns: CE-B19, CE-B20
+Owner: open · Status: todo · Depends on: R38.9, R38.42 · Gate: 1.x · Owns: CE-B19, CE-B20 · Schema: pre-1.0 frontload
 
 - [ ] Check file and sheet tokens and deterministic default exports with optional personal metadata absent. Verify explicit opt-in independently of visible qualifications.
 
@@ -1035,6 +1036,16 @@ Owner: open · Status: todo · Depends on: R39.2 · Gate: 1.x · Owns: CE-B24
 Owner: open · Status: todo · Depends on: R39.3 · Gate: 1.x · Owns: EW-B57, EW-B58, EW-B59
 
 - [ ] Check range and subset selection, headers and multi-file provenance against individual exports. Keep aggregation headless.
+
+### R40.73 Unified post-estimation reference grid and linear-contrast engine
+Owner: open · Status: todo · Was: post-estimation architecture review 2027-01-01 · Depends on: R14.9, R39.14, R39.15 · Gate: 1.x · Touchpoints: crates/stats-core, crates/stats-anova, crates/stats-regression · Schema: 1.x Train 1
+
+Provides a single shared post-estimation path across linear, mixed, and generalized models so marginal means, simple effects, and contrasts never drift between analyses. Directly powers [`R40.9`](#r409-report-effects-and-mixed-model-predictions) (effects & mixed-model predictions) and [`R40.40`](#r4040-specify-control-and-simple-effects) (control & simple effects).
+
+- [ ] Introduce a shared internal `ReferenceGrid` + linear-contrast engine (`c^T beta_hat`, SE `sqrt(c^T V c)`, residual/Satterthwaite/Kenward–Roger df, simultaneous CIs, and explicit planned/estimable/tested family accounting) in `crates/stats-core` so 1/2/3-way ANOVA, REML mixed models, ANCOVA, and GLMs share one post-estimation path instead of per-analysis contrast code.
+- [ ] Support balanced/proportional marginal means, general `r × c` simple effects (`by =` conditioning with per-slice or whole-family multiplicity), general interaction contrasts beyond 2×2, and link-scale back-transformation (logit/log/log-hazard → probabilities, odds ratios, rate ratios, hazard ratios with asymmetric CIs).
+- [ ] Expose custom linear contrast vectors headless-only (`curvebook-engine`, CLI, MCP) with no desktop contrast-matrix editor, keeping desktop controls limited to existing pairwise, control, and simple-effects choices (`U13`).
+- [ ] Validate marginal means, SEs, df, simultaneous CIs, simple effects, and back-transformed ratios against pinned R `emmeans` `D1` oracles across unbalanced, mixed-model, and GLM fixtures, plus degenerate rank-deficient / empty-cell edge cases.
 
 ---
 
@@ -1293,7 +1304,7 @@ Bring CurveBook's built-in examples, tutorials, workflow how-tos, and reference 
 - [ ] **Verify gates:** Pass `cargo xtask docs-site --check`, `cargo xtask brands`, `cargo xtask screenshots --check`, and `manual_menu_paths` with zero broken links, anchors, or stale menu paths.
 
 ### R17.8 Import OpenReadout plate reads with well provenance
-Owner: open · Status: todo · Depends on: `R17.7` (done) · Gate: none (post-Beta)
+Owner: open · Status: todo · Depends on: `R17.7` (done) · Gate: none (post-Beta) · Schema: 1.x Train 2
 
 Start with a single selected endpoint read from a 96- or 384-well plate. OpenReadout decodes the instrument export offline. CurveBook reviews the layout, imports the measurements, and owns the downstream analyses and figures. Each imported sheet represents one plate and read, and each measured cell can be traced to its well after reopening the project.
 
@@ -1347,7 +1358,7 @@ Extend an existing [five-stage workflow](extending.md#writing-a-workflow-test) t
 3. Prototype a 120–150 ms viewport-only Fit or reveal transition on dense layouts if orientation remains a problem. Direct input interrupts immediately. Keep wheel zoom, panning and panel toggles instant. Never animate between scientific values, fitted curves or axis results.
 
 ### R31.9 Contextual `Text` toolbar, scientific text formatting & toolbar/spec sync
-Owner: open · Status: todo · Was: desktop shell sanity check 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: todo · Was: desktop shell sanity check 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking) · Schema: 1.x Train 1
 
 Keep the Graph/Layout toolbar uncluttered when no text object is selected, unlock scientific text-formatting controls (`x²`, `x₂`, Greek/scientific symbols) without adding idle width, restore clear `Import` / `Export` group labels on data tables, and sync the tracked layout spec with the current shell.
 
@@ -1387,7 +1398,7 @@ Keep the all-data result one click away and factually reported whenever manually
 - [ ] **Verification:** Headless engine tests covering manual exclusions across every supported family, `Dirty`/`FrozenStale`/`Imported`/`Failed` status guards, chained-analysis refusal, active-ROUT labelling, multi-column one-sample, multi-dataset nonlinear, and partial failures; `methods-report` golden tests across all 3 formats; and desktop `WorkflowRun` + AccessKit + cross-locale (`en` vs. `de`) tests confirming non-blocking UI behavior.
 
 ### R26.17 Two-stage comparison of independent-experiment curves
-Owner: open · Status: deferred · Was: statistical-philosophy curve-comparison review 2026-12-11 (rescoped to slimmer two-stage extraction design 2026-12-28) · Depends on: none · Gate: deferred (post-Beta)
+Owner: open · Status: deferred · Was: statistical-philosophy curve-comparison review 2026-12-11 (rescoped to slimmer two-stage extraction design 2026-12-28) · Depends on: none · Gate: deferred (post-Beta) · Schema: 1.x Train 2
 
 Support the standard bench workflow of running *n* = 3–4 independent dose–response experiments per condition without pooling raw points across experiments (pseudoreplication, `SPA6`; Lazic et al., 2018) and without building a separate Stage 2 pooling engine or NLME solver.
 
@@ -1398,7 +1409,7 @@ Support the standard bench workflow of running *n* = 3–4 independent dose–re
 - [ ] **Verification & wiring:** Add headless engine round-trip tests covering one-XY-sheet-per-run extraction, `analyzable_data` chaining into existing lognormal/ratio-paired/RM/run-blocked tests, ambiguous/failed runs, and `SP3.2` post-selection labelling + unselected summary; verify in the GUI that the `ResultSheet` screening table retains flagged/excluded runs and updates downstream analyses reactively. Register through the [`extending.md`](extending.md) seams.
 
 ### R26.18 GPCR ligand-bias workflow (IUPHAR Review 32)
-Owner: open · Status: todo · Was: pharmacology triage of Kolb et al. (2022) & Kenakin et al. (2012), 2026-12-11 · Depends on: R39.35 · Gate: post-Beta (non-blocking)
+Owner: open · Status: todo · Was: pharmacology triage of Kolb et al. (2022) & Kenakin et al. (2012), 2026-12-11 · Depends on: R39.35 · Gate: post-Beta (non-blocking) · Schema: 1.x Train 2
 
 Provide an end-to-end GPCR biased-signalling workflow following the NC-IUPHAR / COST ERNEST consensus guidelines (Kolb et al., 2022, *British Journal of Pharmacology* 179(14), 3651–3674, doi:10.1111/bph.15811) and the Black–Leff transduction-coefficient framework (Kenakin, Watson, Muniz-Medina, Christopoulos & Novick, 2012, *ACS Chemical Neuroscience* 3, 193–203, doi:10.1021/cn200111m), building on CurveBook's existing Black–Leff operational models (`operational_model_agonist`, `operational_model_depletion_log` in `crates/fit-models/src/library/pharma/`) and reusing the `R39.35` joint contrast, profile-likelihood/Fieller ratio-CI, and slope/asymptote diagnostic seam in `crates/fit/src/solver/contrasts/` so within-pathway $\Delta\log R$ / $\Delta\log(E_{\max}/\text{EC}_{50})$ inference is not duplicated. Ship as a dedicated GPCR pharmacology analysis rather than extra toggles on generic 4PL/5PL dialogs.
 
@@ -1459,7 +1470,7 @@ Owner: open · Status: deferred · Was: flow-cytometry standards scope 2026-12-0
 - [ ] **Oracles.** Validate against the ISAC Gating-ML 2.0 compliance data and the logicle reference values; optionally cross-check against a permissively licensed implementation. Document tolerances.
 
 ### R17.15 Read Gating-ML 2.0 gates and assign events to populations
-Owner: open · Status: deferred · Was: flow-cytometry standards scope 2026-12-03 · Depends on: [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) · Gate: nice to have (unscheduled) · Est. note: 35–50 h
+Owner: open · Status: deferred · Was: flow-cytometry standards scope 2026-12-03 · Depends on: [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) · Gate: nice to have (unscheduled) · Est. note: 35–50 h · Schema: 1.x Train 2
 
 Specification: Spidlen, Moore & ISAC Data Standards Task Force, *Cytometry A* 2015;87(7):683–687 (`doi:10.1002/cyto.a.22690`).
 
