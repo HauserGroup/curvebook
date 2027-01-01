@@ -315,3 +315,132 @@ fn ancova_handles_mv_xy_sheets_and_degenerate_inputs() -> Result<(), Box<dyn std
     assert!(fit_general_ancova(&nan_obs, SumOfSquaresType::TypeIII, true, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95).is_err());
     Ok(())
 }
+
+#[test]
+fn structured_residuals_tabs_reconcile_membership_across_anova_and_ancova() -> Result<(), Box<dyn std::error::Error>> {
+    use super::run_ancova_analysis;
+    use crate::{run_factorial_anova, run_one_way_anova};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GroupedTable, OneWayAnovaSpec,
+        OneWayMethod, QqReferenceLineMode, ResultTabKind, SheetId, SubcolumnMode, TableArchetype,
+    };
+
+    let expected_headers = ["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile"];
+
+    // 1. Ordinary one-way ANOVA emits QuartileLine + 9 reconciled rows (zero invented rows).
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 3, 3)?;
+    for (c, vals) in [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]].into_iter().enumerate() {
+        col.data_sets[c].title = format!("G{c}");
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let sh_col = DataSheet::new(SheetId::new("ow-r"), "OneWay", TableArchetype::Column(col))?;
+    let spec_ord = AnalysisSpec::new(
+        SheetId::new("r-ow-ord"),
+        SheetId::new("ow-r"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
+    )?;
+    let rs_ord = run_one_way_anova(&sh_col, &spec_ord, &OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })?;
+    let tab_ord = rs_ord.tabs.iter().find(|t| t.id == "anova-residuals").ok_or("missing anova-residuals")?;
+    assert_eq!(tab_ord.kind, ResultTabKind::Residuals);
+    assert_eq!(tab_ord.column_headers, expected_headers);
+    assert_eq!(tab_ord.rows.len(), rs_ord.observation_accounting.as_ref().unwrap().analyzed);
+    assert_eq!(rs_ord.residual_definition.as_ref().unwrap().qq_reference_line, Some(QqReferenceLineMode::QuartileLine));
+
+    // 2. Welch one-way ANOVA emits IdentityLine + standardized residuals.
+    let spec_w = AnalysisSpec::new(
+        SheetId::new("r-ow-w"),
+        SheetId::new("ow-r"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..Default::default() }),
+    )?;
+    let rs_w = run_one_way_anova(&sh_col, &spec_w, &OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..Default::default() })?;
+    assert_eq!(rs_w.tabs.iter().find(|t| t.id == "anova-residuals").ok_or("missing welch residuals")?.rows.len(), 9);
+    assert_eq!(rs_w.residual_definition.as_ref().unwrap().qq_reference_line, Some(QqReferenceLineMode::IdentityLine));
+
+    // 3. Summary-only one-way ANOVA omits residual tab with factual checklist reason.
+    let mut sum_col = ColumnTable::new(ColumnDesignHint::default(), 3, 1)?;
+    sum_col.subcolumn_mode = SubcolumnMode::MeanSdN;
+    for (c, vals) in [[10.0, 2.0, 5.0], [12.0, 2.5, 5.0], [14.0, 1.8, 5.0]].into_iter().enumerate() {
+        sum_col.data_sets[c].title = format!("S{c}");
+        sum_col.data_sets[c].cells[0] = vals.into_iter().map(Cell::number).collect();
+    }
+    let sh_sum = DataSheet::new(SheetId::new("ow-s"), "Summary", TableArchetype::Column(sum_col))?;
+    let spec_sum = AnalysisSpec::new(
+        SheetId::new("r-ow-s"),
+        SheetId::new("ow-s"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
+    )?;
+    let rs_sum = run_one_way_anova(&sh_sum, &spec_sum, &OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })?;
+    assert!(!rs_sum.tabs.iter().any(|t| t.id == "anova-residuals"));
+    assert!(rs_sum.checklist.iter().any(|c| c.explanation == curvebook_stats_core::residuals::SUMMARY_ONLY_RESIDUALS_REASON));
+
+    // 4. Saturated fixed-effects 2x2 factorial ANOVA emits reconciled factorial-residuals tab with
+    //    Blom quantiles and sum(r^2) == SS_residual.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2)?;
+    grp.row_titles = vec![String::from("R0"), String::from("R1")];
+    for (c, ds) in grp.data_sets.iter_mut().enumerate().take(2) {
+        ds.title = format!("C{c}");
+        for (r, row) in ds.cells.iter_mut().enumerate().take(2) {
+            row[0] = Cell::number((c * 10 + r * 3 + 1) as f64);
+            row[1] = Cell::number((c * 10 + r * 3 + 3) as f64);
+        }
+    }
+    let sh_grp = DataSheet::new(SheetId::new("fac-r"), "Factorial", TableArchetype::Grouped(grp))?;
+    let spec_fac = AnalysisSpec::new(SheetId::new("r-fac"), SheetId::new("fac-r"), AnalysisKind::FactorialAnova(FactorialAnovaSpec::default()))?;
+    let rs_fac = run_factorial_anova(&sh_grp, &spec_fac, &FactorialAnovaSpec::default())?;
+    let tab_fac = rs_fac.tabs.iter().find(|t| t.id == "factorial-residuals").ok_or("missing factorial-residuals")?;
+    assert_eq!(tab_fac.column_headers, expected_headers);
+    assert_eq!(tab_fac.rows.len(), 8);
+    assert_eq!(tab_fac.rows.len(), rs_fac.observation_accounting.as_ref().unwrap().analyzed);
+    assert_eq!(rs_fac.residual_definition.as_ref().unwrap().qq_reference_line, Some(QqReferenceLineMode::QuartileLine));
+    let main_fac = rs_fac.tabs.iter().find(|t| t.id == "factorial-anova").ok_or("missing factorial-anova")?;
+    let res_idx = main_fac.row_labels.iter().position(|l| l == "Residual").ok_or("missing Residual row")?;
+    let ss_res = match main_fac.rows[res_idx][0] {
+        curvebook_doc::ResultCell::Number { value, .. } => value,
+        _ => return Err("expected numeric SS_residual".into()),
+    };
+    let rss: f64 = tab_fac
+        .rows
+        .iter()
+        .map(|row| match row[2] {
+            curvebook_doc::ResultCell::Number { value, .. } => value * value,
+            _ => f64::NAN,
+        })
+        .sum();
+    assert!((rss - ss_res).abs() < 1e-10, "sum(r^2)={rss} vs SS_residual={ss_res}");
+
+    // 5. Classical repeated-measures and main-effects-only factorial ANOVAs do NOT emit mislabeled
+    //    saturated cell-mean PooledRaw residual tabs.
+    let rm_cfg = FactorialAnovaSpec { repeated_measures: curvebook_doc::RepeatedMeasuresDesign::RowFactorMatched, ..Default::default() };
+    let spec_rm = AnalysisSpec::new(SheetId::new("r-fac-rm"), SheetId::new("fac-r"), AnalysisKind::FactorialAnova(rm_cfg.clone()))?;
+    let rs_rm = run_factorial_anova(&sh_grp, &spec_rm, &rm_cfg)?;
+    assert!(!rs_rm.tabs.iter().any(|t| t.id == "factorial-residuals"));
+    assert!(rs_rm.residual_definition.is_none());
+
+    let main_only_cfg = FactorialAnovaSpec { max_interaction_order: 1, ..Default::default() };
+    let spec_mo = AnalysisSpec::new(SheetId::new("r-fac-mo"), SheetId::new("fac-r"), AnalysisKind::FactorialAnova(main_only_cfg.clone()))?;
+    let rs_mo = run_factorial_anova(&sh_grp, &spec_mo, &main_only_cfg)?;
+    assert!(!rs_mo.tabs.iter().any(|t| t.id == "factorial-residuals"));
+    assert!(rs_mo.residual_definition.is_none());
+
+    // 6. Additive ANCOVA emits reconciled 6-column ancova-residuals tab with QuartileLine.
+    let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::Single, 2, 4)?;
+    xy.data_sets[0].title = String::from("Ctrl");
+    xy.data_sets[1].title = String::from("Trt");
+    for (r, (x, y0, y1)) in [(1.0, 2.0, 6.1), (2.0, 4.1, 7.9), (3.0, 5.9, 10.2), (4.0, 8.0, 11.8)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x))?;
+        xy.data_sets[0].cells[r][0] = Cell::number(y0);
+        xy.data_sets[1].cells[r][0] = Cell::number(y1);
+    }
+    let sh_xy = DataSheet::new(SheetId::new("anc-r"), "ANCOVA", TableArchetype::Xy(xy))?;
+    let spec_anc = AnalysisSpec::new(SheetId::new("r-anc"), SheetId::new("anc-r"), AnalysisKind::Ancova(AncovaSpec::default()))?;
+    let rs_anc = run_ancova_analysis(&sh_xy, &spec_anc, &AncovaSpec::default())?;
+    let tab_anc = rs_anc.tabs.iter().find(|t| t.id == "ancova-residuals").ok_or("missing ancova-residuals")?;
+    assert_eq!(tab_anc.kind, ResultTabKind::Residuals);
+    assert_eq!(tab_anc.column_headers, expected_headers);
+    assert_eq!(tab_anc.rows.len(), 8);
+    assert_eq!(tab_anc.rows.len(), rs_anc.observation_accounting.as_ref().unwrap().analyzed);
+    assert_eq!(rs_anc.residual_definition.as_ref().unwrap().qq_reference_line, Some(QqReferenceLineMode::QuartileLine));
+    Ok(())
+}

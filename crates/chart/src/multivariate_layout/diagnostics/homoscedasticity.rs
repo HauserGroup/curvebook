@@ -193,7 +193,22 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
 
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_homoscedasticity_result) {
         let badge = resolve_homoscedasticity_badge(res);
-        if let Some(tab) = find_homoscedasticity_tab(res) {
+        // Standardized group residuals flatten SD differences across groups (VP*); plot raw
+        // |y - group mean| for Welch / Brown-Forsythe ANOVA homoscedasticity instead.
+        let is_group_standardized = res
+            .residual_definition
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, curvebook_doc::ResidualKind::GroupStandardized | curvebook_doc::ResidualKind::LogGroupStandardized));
+        // Non-RM one-way and fixed-effects factorial ANOVAs use the dedicated group-spread
+        // extractors below so plotted points retain per-group series labels and source-cell IDs.
+        let use_anova_group_spread = match &res.analysis.kind {
+            AnalysisKind::OneWayAnova(ow) => {
+                !matches!(ow.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+            }
+            AnalysisKind::FactorialAnova(fac) => !fac.has_repeated_measures() && fac.formula.is_none(),
+            _ => false,
+        };
+        let extract_tab_points = |tab: &ResultTab| -> HomoscedasticityExtracted {
             let (_, x_col, y_col, _) = extract_residuals_cols(&tab.column_headers);
             let x_hdr = x_col.and_then(|c| tab.column_headers.get(c)).cloned().unwrap_or_else(|| String::from("Predicted Value"));
             let y_hdr = y_col.and_then(|c| tab.column_headers.get(c)).map(|h| format!("|{h}|")).unwrap_or_else(|| String::from("|Residual|"));
@@ -204,7 +219,13 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
                     p
                 })
                 .collect();
-            return HomoscedasticityExtracted { points: pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge };
+            HomoscedasticityExtracted { points: pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge.clone() }
+        };
+        if !is_group_standardized
+            && !use_anova_group_spread
+            && let Some(tab) = find_homoscedasticity_tab(res)
+        {
+            return extract_tab_points(tab);
         }
 
         if let AnalysisKind::OneWayAnova(ow) = &res.analysis.kind {
@@ -217,15 +238,30 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
             );
             if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
                 let pts = extract_one_way_group_spread(ds, &res.analysis.selected_data_sets, lognormal, warnings);
-                let x_lbl = if lognormal { "Predicted Mean ln(Y)" } else { "Predicted Group Mean" };
-                let y_lbl = if lognormal { "|Residual ln(Y)|" } else { "|Residual|" };
-                return default_out(pts, x_lbl, y_lbl, badge);
+                if !pts.is_empty() || is_group_standardized {
+                    let x_lbl = if lognormal { "Predicted Mean ln(Y)" } else { "Predicted Group Mean" };
+                    let y_lbl = match (is_group_standardized, lognormal) {
+                        (true, true) => "|Raw residual (ln y - group mean)|",
+                        (true, false) => "|Raw residual (y - group mean)|",
+                        (false, true) => "|Residual ln(Y)|",
+                        (false, false) => "|Residual|",
+                    };
+                    return default_out(pts, x_lbl, y_lbl, badge);
+                }
+            }
+            if !is_group_standardized && let Some(tab) = find_homoscedasticity_tab(res) {
+                return extract_tab_points(tab);
             }
         }
 
         if let AnalysisKind::FactorialAnova(fac) = &res.analysis.kind {
             let pts = extract_factorial_group_spread(res, fac, graph, doc);
-            return default_out(pts, "Predicted Cell Mean", "|Residual|", badge);
+            if !pts.is_empty() || is_group_standardized {
+                return default_out(pts, "Predicted Cell Mean", "|Residual|", badge);
+            }
+            if !is_group_standardized && let Some(tab) = find_homoscedasticity_tab(res) {
+                return extract_tab_points(tab);
+            }
         }
     }
 
@@ -488,4 +524,42 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
     }
 
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_homoscedasticity_points;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet, OneWayAnovaSpec, OneWayMethod,
+        ProjectDocument, SheetId, TableArchetype,
+    };
+
+    #[test]
+    fn welch_anova_homoscedasticity_plots_raw_spread_not_standardized_residuals() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col");
+        col.data_sets[0].title = String::from("LowSD");
+        col.data_sets[1].title = String::from("HighSD");
+        for (r, (a, b)) in [(9.0, 0.0), (9.5, 10.0), (10.0, 20.0), (10.5, 30.0), (11.0, 40.0)].into_iter().enumerate() {
+            col.data_sets[0].cells[r][0] = Cell::number(a);
+            col.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let ds = DataSheet::new(SheetId::new("d-welch"), "Welch", TableArchetype::Column(col)).expect("ds");
+        let anova_spec = OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..Default::default() };
+        let spec = AnalysisSpec::new(SheetId::new("r-welch"), ds.id.clone(), AnalysisKind::OneWayAnova(anova_spec.clone())).expect("spec");
+        let mut rs = curvebook_stats::anova::run_one_way_anova(&ds, &spec, &anova_spec).expect("welch anova");
+        rs.status = curvebook_doc::ResultStatus::UpToDate;
+        let mut doc = ProjectDocument::default();
+        let ds_ref = ds.clone();
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_result_sheet(rs).expect("add rs");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-homo"), &ds_ref).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(curvebook_doc::DiagnosticPlotKind::HomoscedasticityPlot);
+        gs.spec.primary_source_sheet_id = SheetId::new("r-welch");
+        let mut warnings = Vec::new();
+        let ext = extract_homoscedasticity_points(&gs, &doc, &mut warnings);
+        assert!(ext.y_label.contains("Raw residual"), "expected raw residual Y label, got `{}`", ext.y_label);
+        let max_low = ext.points.iter().filter(|p| (p.x - 10.0).abs() < 1e-6).map(|p| p.y).fold(0.0_f64, f64::max);
+        let max_high = ext.points.iter().filter(|p| (p.x - 20.0).abs() < 1e-6).map(|p| p.y).fold(0.0_f64, f64::max);
+        assert!(max_high > max_low * 10.0, "expected HighSD spread >> LowSD spread (not standardized): low={max_low}, high={max_high}");
+    }
 }

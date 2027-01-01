@@ -244,6 +244,8 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         out.tabs.push(int_tab);
     }
 
+    maybe_append_factorial_residuals(&mut out, is_reml_table, &obs.rows, obs.factor_levels.len(), fac_spec, !result.error_strata.is_empty());
+
     if fac_spec.emit_consolidated_data_tab {
         out.tabs.push(build_consolidated_data_tab(&obs));
     }
@@ -550,4 +552,51 @@ fn validate_preselected_cells_observed(
         }
     }
     Ok(())
+}
+
+fn maybe_append_factorial_residuals(
+    out: &mut ResultSheet,
+    is_reml_table: bool,
+    obs_rows: &[(Vec<usize>, f64)],
+    num_factors: usize,
+    fac_spec: &FactorialAnovaSpec,
+    has_error_strata: bool,
+) {
+    if is_reml_table
+        || obs_rows.is_empty()
+        || fac_spec.has_repeated_measures()
+        || has_error_strata
+        || fac_spec.formula.is_some()
+        || fac_spec.max_interaction_order < num_factors
+    {
+        return;
+    }
+    append_factorial_residuals(out, obs_rows, fac_spec.three_way);
+}
+
+fn append_factorial_residuals(out: &mut ResultSheet, obs_rows: &[(Vec<usize>, f64)], three_way: bool) {
+    let mut cell_sums: std::collections::HashMap<&[usize], (f64, usize)> = std::collections::HashMap::new();
+    for (coords, y) in obs_rows {
+        let entry = cell_sums.entry(coords.as_slice()).or_insert((0.0, 0));
+        entry.0 += *y;
+        entry.1 += 1;
+    }
+    let mut obs_v = Vec::with_capacity(obs_rows.len());
+    let mut pred_v = Vec::with_capacity(obs_rows.len());
+    let mut res_v = Vec::with_capacity(obs_rows.len());
+    let mut ord_v = Vec::with_capacity(obs_rows.len());
+    for (idx, (coords, y)) in obs_rows.iter().enumerate() {
+        let (s, cnt) = cell_sums.get(coords.as_slice()).copied().unwrap_or((0.0, 1));
+        let mean = s / (cnt.max(1) as f64);
+        obs_v.push(*y);
+        pred_v.push(mean);
+        res_v.push(*y - mean);
+        ord_v.push(idx + 1);
+    }
+    if let Ok(rows) = curvebook_stats_core::residuals::build_residual_diagnostic_rows(&obs_v, &pred_v, &res_v, &ord_v) {
+        let fac_label = if three_way { "Three-way factorial ANOVA" } else { "Factorial ANOVA" };
+        let def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, fac_label).with_qq_reference_line_for_n(rows.len());
+        out.tabs.push(curvebook_stats_core::residuals::build_residuals_result_tab("factorial-residuals", "Factorial ANOVA Residuals", &def, &rows));
+        out.residual_definition = Some(def);
+    }
 }
