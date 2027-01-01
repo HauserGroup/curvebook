@@ -350,6 +350,7 @@ pub struct MacNativeMenuHost {
     live_nsapp_mode: bool,
     installed_nsmenu: bool,
     live_menu: Option<muda::Menu>,
+    live_window_submenu: Option<muda::Submenu>,
     live_app_items: Vec<(String, muda::MenuItem)>,
     live_items: Vec<(usize, muda::MenuItem)>,
     live_variant_items: Vec<(String, muda::MenuItem)>,
@@ -430,6 +431,7 @@ impl MacNativeMenuHost {
             live_nsapp_mode: false,
             installed_nsmenu: false,
             live_menu: None,
+            live_window_submenu: None,
             live_app_items: Vec::new(),
             live_items: Vec::new(),
             live_variant_items: Vec::new(),
@@ -478,6 +480,9 @@ impl MacNativeMenuHost {
                 self.rebuild_live_muda_menu(locale, gating)?;
                 if let Some(menu) = &self.live_menu {
                     menu.init_for_nsapp();
+                    if let Some(win_sub) = &self.live_window_submenu {
+                        win_sub.set_as_windows_menu_for_nsapp();
+                    }
                     self.installed_nsmenu = true;
                 }
             } else if next_enable_sig != self.enablement_signature {
@@ -599,6 +604,7 @@ impl MacNativeMenuHost {
         let mut next_variants = Vec::new();
         let mut flat_idx = 0usize;
         let mut window_inserted = false;
+        let mut next_window_submenu: Option<muda::Submenu> = None;
 
         for sec in &self.section_specs {
             if sec.menu_key == "menu.window" {
@@ -606,12 +612,14 @@ impl MacNativeMenuHost {
                 append_muda_nodes_filtered(&win_sub, &sec.nodes, &mut next_items, &mut next_variants, &mut flat_idx)?;
                 append_macos_window_predefined_items(&win_sub)?;
                 menu.append(&win_sub).map_err(|err| format!("append Window submenu: {err}"))?;
+                next_window_submenu = Some(win_sub);
                 window_inserted = true;
                 continue;
             }
             if !window_inserted && sec.menu_key == "menu.help" {
                 let win_sub = build_macos_window_submenu(locale)?;
                 menu.append(&win_sub).map_err(|err| format!("append Window submenu: {err}"))?;
+                next_window_submenu = Some(win_sub);
                 window_inserted = true;
             }
             let sub = muda::Submenu::with_id(muda::MenuId::new(&sec.menu_key), &sec.title, true);
@@ -621,9 +629,11 @@ impl MacNativeMenuHost {
         if !window_inserted {
             let win_sub = build_macos_window_submenu(locale)?;
             menu.append(&win_sub).map_err(|err| format!("append Window submenu: {err}"))?;
+            next_window_submenu = Some(win_sub);
         }
 
         self.live_menu = Some(menu);
+        self.live_window_submenu = next_window_submenu;
         self.live_app_items = next_app_items;
         self.live_items = next_items;
         self.live_variant_items = next_variants;

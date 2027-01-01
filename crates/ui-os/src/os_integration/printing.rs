@@ -331,6 +331,16 @@ struct ActivePortalSlot {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+type PortalWorkerHandle = std::thread::JoinHandle<Option<OsAdapterStatus>>;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct PortalLaunchHandle {
+    status: OsAdapterStatus,
+    slot_id: u64,
+    handle: PortalWorkerHandle,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 struct XdgPortalWatchersState {
     max_concurrent: usize,
     response_timeout: Duration,
@@ -339,6 +349,46 @@ struct XdgPortalWatchersState {
     active: Vec<ActivePortalSlot>,
     empty_waiters: Vec<mpsc::SyncSender<()>>,
     timer_tx: Option<mpsc::SyncSender<()>>,
+    timer_done_rx: Option<mpsc::Receiver<()>>,
+    timer_handle: Option<std::thread::JoinHandle<()>>,
+    timer_gen: u64,
+    worker_handles: Vec<(u64, PortalWorkerHandle)>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn take_finished_worker_handles(state: &mut XdgPortalWatchersState, include_exited_slots: bool) -> Vec<PortalWorkerHandle> {
+    let current_tid = std::thread::current().id();
+    let mut reapable = Vec::new();
+    let mut kept = Vec::with_capacity(state.worker_handles.len());
+    for (id, handle) in state.worker_handles.drain(..) {
+        let slot_inactive = include_exited_slots && !state.active.iter().any(|s| s.id == id);
+        if handle.thread().id() != current_tid && (handle.is_finished() || slot_inactive) {
+            reapable.push(handle);
+        } else {
+            kept.push((id, handle));
+        }
+    }
+    state.worker_handles = kept;
+    reapable
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn join_worker_handles(handles: Vec<PortalWorkerHandle>) {
+    let current_tid = std::thread::current().id();
+    for handle in handles {
+        if handle.thread().id() != current_tid {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn join_timer_handle(handle: Option<std::thread::JoinHandle<()>>) {
+    if let Some(h) = handle
+        && h.thread().id() != std::thread::current().id()
+    {
+        let _ = h.join();
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -388,32 +438,50 @@ impl XdgPortalWatchers {
                     active: Vec::new(),
                     empty_waiters: Vec::new(),
                     timer_tx: None,
+                    timer_done_rx: None,
+                    timer_handle: None,
+                    timer_gen: 0,
+                    worker_handles: Vec::new(),
                 },
             )),
         }
     }
 
     fn reserve_slot(&self) -> ReserveSlotOutcome {
-        let Ok(mut guard) = self.state.lock() else {
-            return ReserveSlotOutcome::AtCapacity;
+        let (outcome, reaped_workers, reaped_timer) = {
+            let Ok(mut guard) = self.state.lock() else {
+                return ReserveSlotOutcome::AtCapacity;
+            };
+            let reaped_workers = take_finished_worker_handles(&mut guard, false);
+            let reaped_timer = if guard.timer_tx.is_none() && guard.timer_handle.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+                let _ = guard.timer_done_rx.take();
+                guard.timer_handle.take()
+            } else {
+                None
+            };
+            let outcome = if guard.shutting_down {
+                ReserveSlotOutcome::ShuttingDown
+            } else if guard.active.len() >= guard.max_concurrent {
+                ReserveSlotOutcome::AtCapacity
+            } else {
+                guard.next_id = guard.next_id.saturating_add(1);
+                let id = guard.next_id;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                guard.active.push(ActivePortalSlot { id, deadline: None, cancelled: Arc::clone(&cancelled), cancel_fn: None });
+                ReserveSlotOutcome::Reserved(PortalSlotGuard { watchers: self.clone(), id }, cancelled)
+            };
+            (outcome, reaped_workers, reaped_timer)
         };
-        if guard.shutting_down {
-            return ReserveSlotOutcome::ShuttingDown;
-        }
-        if guard.active.len() >= guard.max_concurrent {
-            return ReserveSlotOutcome::AtCapacity;
-        }
-        guard.next_id = guard.next_id.saturating_add(1);
-        let id = guard.next_id;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        guard.active.push(ActivePortalSlot { id, deadline: None, cancelled: Arc::clone(&cancelled), cancel_fn: None });
-        ReserveSlotOutcome::Reserved(PortalSlotGuard { watchers: self.clone(), id }, cancelled)
+        join_worker_handles(reaped_workers);
+        join_timer_handle(reaped_timer);
+        outcome
     }
 
     fn arm_slot(&self, id: u64, cancel_fn: Option<Box<dyn FnOnce() + Send>>) -> ArmSlotOutcome {
         let mut reject_cancel: Option<Box<dyn FnOnce() + Send>> = None;
         let mut wake_timer: Option<mpsc::SyncSender<()>> = None;
-        let mut spawn_timer_rx: Option<mpsc::Receiver<()>> = None;
+        let mut spawn_timer: Option<(u64, mpsc::Receiver<()>, mpsc::SyncSender<()>)> = None;
+        let mut stale_timer_handle: Option<std::thread::JoinHandle<()>> = None;
 
         let outcome = if let Ok(mut guard) = self.state.lock() {
             if guard.shutting_down {
@@ -431,9 +499,14 @@ impl XdgPortalWatchers {
                     if let Some(tx) = guard.timer_tx.as_ref() {
                         wake_timer = Some(tx.clone());
                     } else {
+                        stale_timer_handle = guard.timer_handle.take();
                         let (tx, rx) = mpsc::sync_channel::<()>(1);
+                        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+                        guard.timer_gen = guard.timer_gen.saturating_add(1);
+                        let spawned_gen = guard.timer_gen;
                         guard.timer_tx = Some(tx);
-                        spawn_timer_rx = Some(rx);
+                        guard.timer_done_rx = Some(done_rx);
+                        spawn_timer = Some((spawned_gen, rx, done_tx));
                     }
                     ArmSlotOutcome::Armed
                 } else {
@@ -446,21 +519,61 @@ impl XdgPortalWatchers {
             ArmSlotOutcome::MissingSlot
         };
 
+        join_timer_handle(stale_timer_handle);
         if let Some(cancel) = reject_cancel {
             cancel();
         }
         if let Some(tx) = wake_timer {
             let _ = tx.try_send(());
         }
-        if let Some(rx) = spawn_timer_rx {
+        if let Some((spawned_gen, rx, done_tx)) = spawn_timer {
             let state_ref = Arc::clone(&self.state);
-            if std::thread::Builder::new().name(String::from("cb-xdg-portal-timer")).spawn(move || xdg_portal_timer_loop(&state_ref, &rx)).is_err()
-                && let Ok(mut guard) = self.state.lock()
-            {
-                guard.timer_tx = None;
+            match std::thread::Builder::new().name(String::from("cb-xdg-portal-timer")).spawn(move || {
+                let _done_guard = std::mem::DropGuard::new(done_tx, |signal| {
+                    let _ = signal.try_send(());
+                });
+                xdg_portal_timer_loop(&state_ref, &rx);
+            }) {
+                Ok(handle) => {
+                    let join_now = if let Ok(mut guard) = self.state.lock() {
+                        if guard.shutting_down || guard.timer_gen != spawned_gen {
+                            Some(handle)
+                        } else {
+                            guard.timer_handle = Some(handle);
+                            None
+                        }
+                    } else {
+                        Some(handle)
+                    };
+                    join_timer_handle(join_now);
+                }
+                Err(_) => {
+                    if let Ok(mut guard) = self.state.lock()
+                        && guard.timer_gen == spawned_gen
+                    {
+                        guard.timer_tx = None;
+                        guard.timer_done_rx = None;
+                    }
+                }
             }
         }
         outcome
+    }
+
+    fn retain_worker_handle(&self, id: u64, handle: PortalWorkerHandle) {
+        let mut to_join = Vec::new();
+        if let Ok(mut guard) = self.state.lock() {
+            to_join = take_finished_worker_handles(&mut guard, false);
+            let slot_still_active = guard.active.iter().any(|s| s.id == id);
+            if handle.is_finished() || (guard.shutting_down && !slot_still_active) {
+                to_join.push(handle);
+            } else {
+                guard.worker_handles.push((id, handle));
+            }
+        } else {
+            to_join.push(handle);
+        }
+        join_worker_handles(to_join);
     }
 
     fn disarm_slot(&self, id: u64) -> bool {
@@ -475,15 +588,22 @@ impl XdgPortalWatchers {
     }
 
     fn release_slot(&self, id: u64) {
-        let (waiters, timer_tx) = if let Ok(mut guard) = self.state.lock() {
+        let (waiters, timer_tx, reaped_workers, reaped_timer) = if let Ok(mut guard) = self.state.lock() {
             if let Some(pos) = guard.active.iter().position(|s| s.id == id) {
                 let _ = guard.active.try_remove(pos);
             }
             let waiters = if guard.active.is_empty() { std::mem::take(&mut guard.empty_waiters) } else { Vec::new() };
             let timer_tx = guard.timer_tx.clone();
-            (waiters, timer_tx)
+            let reaped_workers = take_finished_worker_handles(&mut guard, false);
+            let reaped_timer = if guard.timer_tx.is_none() && guard.timer_handle.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+                let _ = guard.timer_done_rx.take();
+                guard.timer_handle.take()
+            } else {
+                None
+            };
+            (waiters, timer_tx, reaped_workers, reaped_timer)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, Vec::new(), None)
         };
         if let Some(tx) = timer_tx {
             let _ = tx.try_send(());
@@ -491,10 +611,13 @@ impl XdgPortalWatchers {
         for waiter in waiters {
             let _ = waiter.try_send(());
         }
+        join_worker_handles(reaped_workers);
+        join_timer_handle(reaped_timer);
     }
 
     pub(super) fn shutdown(&self, max_wait: Duration) -> bool {
-        let (cancels, done_rx) = {
+        let start = Instant::now();
+        let (cancels, done_rx, timer_done_rx) = {
             let Ok(mut guard) = self.state.lock() else {
                 return false;
             };
@@ -508,6 +631,7 @@ impl XdgPortalWatchers {
                 }
             }
             let _ = guard.timer_tx.take();
+            let timer_done_rx = guard.timer_done_rx.take();
             let done_rx = if guard.active.is_empty() {
                 None
             } else {
@@ -515,7 +639,7 @@ impl XdgPortalWatchers {
                 guard.empty_waiters.push(tx);
                 Some(rx)
             };
-            (cancels, done_rx)
+            (cancels, done_rx, timer_done_rx)
         };
 
         for cancel in cancels {
@@ -524,11 +648,43 @@ impl XdgPortalWatchers {
         if let Some(rx) = done_rx {
             let _ = rx.recv_timeout(max_wait);
         }
-        self.active_count() == 0
+        let timer_finished = match timer_done_rx {
+            Some(rx) => {
+                let remaining = max_wait.saturating_sub(start.elapsed());
+                matches!(rx.recv_timeout(remaining), Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected))
+            }
+            None => true,
+        };
+
+        let (joinable_workers, timer_handle, all_drained) = if let Ok(mut guard) = self.state.lock() {
+            let joinable_workers = take_finished_worker_handles(&mut guard, true);
+            let timer_handle = if timer_finished || guard.timer_handle.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+                guard.timer_handle.take()
+            } else {
+                None
+            };
+            (joinable_workers, timer_handle, guard.active.is_empty())
+        } else {
+            (Vec::new(), None, false)
+        };
+        join_worker_handles(joinable_workers);
+        join_timer_handle(timer_handle);
+        all_drained
     }
 
+    #[cfg(test)]
     pub(super) fn active_count(&self) -> usize {
         self.state.lock().map_or(0, |guard| guard.active.len())
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_worker_count(&self) -> usize {
+        self.state.lock().map_or(0, |guard| guard.worker_handles.len())
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_timer_handle(&self) -> bool {
+        self.state.lock().is_ok_and(|guard| guard.timer_handle.is_some())
     }
 }
 
@@ -648,7 +804,7 @@ pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
     xdg_portal_status_from_response_code(response_code, title)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_os = "macos"), test))]
 pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle<Option<OsAdapterStatus>>);
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -681,14 +837,14 @@ struct PortalWorkerStart<A, F> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(super) fn launch_xdg_print_portal_async_in<A, F>(
+fn launch_xdg_print_portal_async_core<A, F>(
     watchers: &XdgPortalWatchers,
     mut adapter: A,
     stage_dir: &mut Option<StageDirGuard>,
     pdf_path: &std::path::Path,
     title: &str,
     fallback: F,
-) -> Result<Option<XdgPortalAsyncLaunch>, String>
+) -> Result<Option<PortalLaunchHandle>, String>
 where
     A: XdgPrintPortalAdapter + Send + 'static,
     F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
@@ -764,10 +920,46 @@ where
     }
 
     let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
-    Ok(Some((status, handle)))
+    Ok(Some(PortalLaunchHandle { status, slot_id, handle }))
+}
+
+#[cfg(all(unix, not(target_os = "macos"), test))]
+pub(super) fn launch_xdg_print_portal_async_in<A, F>(
+    watchers: &XdgPortalWatchers,
+    adapter: A,
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+    fallback: F,
+) -> Result<Option<XdgPortalAsyncLaunch>, String>
+where
+    A: XdgPrintPortalAdapter + Send + 'static,
+    F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
+{
+    Ok(launch_xdg_print_portal_async_core(watchers, adapter, stage_dir, pdf_path, title, fallback)?.map(|launch| (launch.status, launch.handle)))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn launch_xdg_print_portal_async_tracked_in<A, F>(
+    watchers: &XdgPortalWatchers,
+    adapter: A,
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+    fallback: F,
+) -> Result<Option<OsAdapterStatus>, String>
+where
+    A: XdgPrintPortalAdapter + Send + 'static,
+    F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
+{
+    let Some(launch) = launch_xdg_print_portal_async_core(watchers, adapter, stage_dir, pdf_path, title, fallback)? else {
+        return Ok(None);
+    };
+    watchers.retain_worker_handle(launch.slot_id, launch.handle);
+    Ok(Some(launch.status))
+}
+
+#[cfg(all(unix, not(target_os = "macos"), test))]
 pub(super) fn launch_xdg_print_portal_async_with_fallback<A, F>(
     adapter: A,
     stage_dir: &mut Option<StageDirGuard>,
@@ -785,7 +977,7 @@ where
 /// Submit the XDG Print Portal request and offload the blocking `Request.Response` wait onto a
 /// background worker thread so the main UI loop never freezes while the system print dialog is
 /// open.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_os = "macos"), test))]
 pub(super) fn launch_xdg_print_portal_async_with<A: XdgPrintPortalAdapter + Send + 'static>(
     adapter: A,
     stage_dir: &mut Option<StageDirGuard>,
@@ -806,7 +998,9 @@ fn try_launch_xdg_print_portal_async(
     let Some(adapter) = ZbusPrintPortalAdapter::connect_session() else {
         return Ok(None);
     };
-    Ok(launch_xdg_print_portal_async_with(adapter, stage_dir, pdf_path, title)?.map(|(status, _join_handle)| status))
+    launch_xdg_print_portal_async_tracked_in(global_xdg_portal_watchers(), adapter, stage_dir, pdf_path, title, |guard, path, title| {
+        launch_xdg_open_print_preview(guard, path, title).ok()
+    })
 }
 
 fn open_os_print_dialog_impl(

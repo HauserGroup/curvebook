@@ -1154,3 +1154,129 @@ fn linux_clipboard_bundle_shares_deadline_and_aborts_immediately_on_error() {
     assert_eq!(status.availability, OsAdapterAvailability::Submitted);
     assert_eq!(status.backend, "xclip");
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn xdg_print_portal_retains_reaps_and_joins_worker_and_timer_handles_on_shutdown() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct TrackedMockPortal {
+        rx: mpsc::Receiver<Option<u32>>,
+        cancel_tx: Option<mpsc::Sender<Option<u32>>>,
+    }
+    impl super::XdgPrintPortalAdapter for TrackedMockPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_55")
+        }
+        fn subscribe_response(&mut self, _request_path: &str) -> bool {
+            true
+        }
+        fn call_print(&mut self, _pdf_file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            Some(format!("/org/freedesktop/portal/desktop/request/1_55/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            self.rx.recv().ok().flatten()
+        }
+        fn cancel_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+            let tx = self.cancel_tx.clone()?;
+            Some(Box::new(move || {
+                let _ = tx.send(None);
+            }))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("curvebook-xdg-portal-handles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+
+    let make_stage = |name: &str| -> Result<(Option<super::StageDirGuard>, std::path::PathBuf, std::path::PathBuf), String> {
+        let guard = super::StageDirGuard::create_in(&root, "print-dialog")?;
+        let dir = guard.path().to_path_buf();
+        let pdf = dir.join(name);
+        std::fs::write(&pdf, b"%PDF-1.7\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+        Ok((Some(guard), dir, pdf))
+    };
+
+    // 1. Tracked launches retain worker + timer handles, reap finished handles on subsequent
+    //    launches (never accumulating), and cleanly join both worker and timer handles on shutdown.
+    let watchers = super::printing::XdgPortalWatchers::new(2, Duration::from_secs(60));
+    let (mut stg1, dir1, pdf1) = make_stage("first.pdf")?;
+    let (tx1, rx1) = mpsc::channel();
+    let status1 = super::printing::launch_xdg_print_portal_async_tracked_in(
+        &watchers,
+        TrackedMockPortal { rx: rx1, cancel_tx: Some(tx1.clone()) },
+        &mut stg1,
+        &pdf1,
+        "First",
+        |_, _, _| None,
+    )?;
+    assert!(status1.is_some());
+    assert_eq!(watchers.active_count(), 1);
+    assert_eq!(watchers.retained_worker_count(), 1);
+    assert!(watchers.has_timer_handle());
+
+    // Finish first worker normally and wait until its slot releases and thread exits.
+    tx1.send(Some(0)).map_err(|e| format!("send response 1: {e}"))?;
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while watchers.active_count() != 0 && Instant::now() < wait_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(watchers.active_count(), 0);
+    assert!(!dir1.exists(), "completed portal worker must clean up staged directory");
+    // Give the exited worker thread a brief window to complete thread teardown so `is_finished()` is true.
+    std::thread::sleep(Duration::from_millis(20));
+
+    // Launch second worker: must reap the finished first worker handle instead of accumulating.
+    let (mut stg2, dir2, pdf2) = make_stage("second.pdf")?;
+    let (tx2, rx2) = mpsc::channel();
+    let status2 = super::printing::launch_xdg_print_portal_async_tracked_in(
+        &watchers,
+        TrackedMockPortal { rx: rx2, cancel_tx: Some(tx2) },
+        &mut stg2,
+        &pdf2,
+        "Second",
+        |_, _, _| None,
+    )?;
+    assert!(status2.is_some());
+    assert_eq!(watchers.active_count(), 1);
+    assert_eq!(watchers.retained_worker_count(), 1, "finished worker handle must be reaped before accumulating");
+
+    // Shutdown cancels and joins both the active worker and the timer thread.
+    assert!(watchers.shutdown(Duration::from_secs(2)), "shutdown must drain and join active tracked worker");
+    assert_eq!(watchers.active_count(), 0);
+    assert_eq!(watchers.retained_worker_count(), 0, "shutdown must join all drained worker handles");
+    assert!(!watchers.has_timer_handle(), "shutdown must join timer handle");
+    assert!(!dir2.exists(), "shutdown must remove staged directory of cancelled worker");
+
+    // 2. Hung worker (ignores cancel) must remain bounded by `max_wait` without blocking shutdown forever.
+    let hung_watchers = super::printing::XdgPortalWatchers::new(2, Duration::from_secs(60));
+    let (mut stg_hung, _dir_hung, pdf_hung) = make_stage("hung.pdf")?;
+    let (tx_hung, rx_hung) = mpsc::channel();
+    let status_hung = super::printing::launch_xdg_print_portal_async_tracked_in(
+        &hung_watchers,
+        TrackedMockPortal { rx: rx_hung, cancel_tx: None },
+        &mut stg_hung,
+        &pdf_hung,
+        "Hung",
+        |_, _, _| None,
+    )?;
+    assert!(status_hung.is_some());
+    let start = Instant::now();
+    assert!(!hung_watchers.shutdown(Duration::from_millis(60)), "hung worker must report incomplete drain");
+    assert!(start.elapsed() < Duration::from_secs(1), "shutdown must stay bounded on hung D-Bus thread: {:?}", start.elapsed());
+    assert!(!hung_watchers.has_timer_handle(), "timer thread must still exit and join cleanly on shutdown");
+    assert_eq!(hung_watchers.retained_worker_count(), 1, "hung worker handle must not be joined indefinitely");
+
+    // Unblock the mock hung thread so the test leaves no lingering threads behind.
+    let _ = tx_hung.send(None);
+    let unblock_deadline = Instant::now() + Duration::from_secs(2);
+    while hung_watchers.active_count() != 0 && Instant::now() < unblock_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(hung_watchers.shutdown(Duration::from_secs(1)), "re-running shutdown after unblock must join remaining worker");
+    assert_eq!(hung_watchers.retained_worker_count(), 0);
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

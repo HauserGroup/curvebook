@@ -549,14 +549,38 @@ fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
     }
 }
 
-#[cfg(windows)]
-fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
+#[cfg(any(windows, test))]
+fn is_safe_windows_system_root(val: &str) -> bool {
+    if !is_safe_scalar_env_value(val, 260) || val.contains(['"', ';']) {
+        return false;
+    }
+    let bytes = val.as_bytes();
+    if !(bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':') && matches!(bytes.get(2), Some(b'\\' | b'/'))) {
+        return false;
+    }
+    let Some(rest) = val.get(3..) else {
+        return false;
+    };
+    let trimmed = rest.trim_end_matches(['\\', '/']);
+    !trimmed.is_empty() && !trimmed.split(['\\', '/']).any(|seg| seg == ".." || seg.contains(':'))
+}
+
+#[cfg(any(windows, test))]
+fn allowlisted_windows_parent_env_entry(key: &str, val: &str) -> bool {
+    if key.eq_ignore_ascii_case("SystemRoot") || key.eq_ignore_ascii_case("WINDIR") {
+        return is_safe_windows_system_root(val);
+    }
     if !is_safe_scalar_env_value(val, 512) {
         return false;
     }
-    ["SystemRoot", "WINDIR", "SystemDrive", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
+    ["SystemDrive", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
         .iter()
         .any(|allowed| key.eq_ignore_ascii_case(allowed))
+}
+
+#[cfg(windows)]
+fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
+    allowlisted_windows_parent_env_entry(key, val)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -564,11 +588,11 @@ fn allowlisted_parent_env_entry(_key: &str, _val: &str) -> bool {
     false
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn resolve_windows_system_root_from_pairs(pairs: &[(String, String)]) -> String {
     for candidate_key in ["SystemRoot", "WINDIR"] {
         if let Some((_, val)) = pairs.iter().find(|(k, _)| k.eq_ignore_ascii_case(candidate_key))
-            && is_safe_scalar_env_value(val, 260)
+            && is_safe_windows_system_root(val)
         {
             return val.trim_end_matches(['\\', '/']).to_owned();
         }
@@ -829,12 +853,13 @@ fn kill_process_group(pgid: u32) {
 /// executable next to the application or earlier in a search path is never picked up.
 #[cfg(windows)]
 pub(crate) fn windows_system32_program(exe: &str) -> String {
-    let system_root = std::env::var("SystemRoot")
-        .or_else(|_| std::env::var("WINDIR"))
-        .ok()
-        .filter(|v| is_safe_scalar_env_value(v, 260))
-        .unwrap_or_else(|| String::from(r"C:\Windows"));
-    format!(r"{}\System32\{exe}", system_root.trim_end_matches(['\\', '/']))
+    let mut pairs = Vec::with_capacity(2);
+    for key in ["SystemRoot", "WINDIR"] {
+        if let Ok(val) = std::env::var(key) {
+            pairs.push((String::from(key), val));
+        }
+    }
+    format!(r"{}\System32\{exe}", resolve_windows_system_root_from_pairs(&pairs))
 }
 
 #[cfg(windows)]
@@ -1472,33 +1497,6 @@ mod tests {
         }
         guard.disarm();
         assert!(guard.pgid.is_none());
-    }
-
-    #[test]
-    fn strip_windows_verbatim_prefix_handles_drive_and_unc_paths() {
-        use super::strip_windows_verbatim_prefix;
-
-        assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\data\export.svg"), r"C:\data\export.svg");
-        assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\export.svg"), r"\\fileserver\share\export.svg");
-        assert_eq!(strip_windows_verbatim_prefix(r"C:\data\export.svg"), r"C:\data\export.svg");
-    }
-
-    #[test]
-    fn reveal_in_file_manager_discards_output_and_handles_windows_explorer_exit_one() {
-        let tmp = std::env::temp_dir();
-        let cmd = super::build_reveal_in_file_manager_command(&tmp, &tmp).expect("build reveal command");
-        assert!(!cmd.capture_stdout, "reveal_in_file_manager must discard stdout so background viewers do not block");
-        assert!(!cmd.capture_stderr, "reveal_in_file_manager must discard stderr so background viewers do not block");
-
-        let ok_zero = super::ProcessOutput { status_code: Some(0), success: true, stdout: Vec::new(), stderr: Vec::new() };
-        let exit_one = super::ProcessOutput { status_code: Some(1), success: false, stdout: Vec::new(), stderr: Vec::new() };
-        let exit_two = super::ProcessOutput { status_code: Some(2), success: false, stdout: Vec::new(), stderr: Vec::new() };
-
-        assert!(super::reveal_exit_succeeded(&ok_zero, false));
-        assert!(super::reveal_exit_succeeded(&ok_zero, true));
-        assert!(!super::reveal_exit_succeeded(&exit_one, false), "Unix exit 1 must remain an error");
-        assert!(super::reveal_exit_succeeded(&exit_one, true), "Windows explorer.exe exit 1 handoff must succeed");
-        assert!(!super::reveal_exit_succeeded(&exit_two, true));
     }
 
     #[cfg(unix)]

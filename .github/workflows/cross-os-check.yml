@@ -54,6 +54,9 @@ jobs:
         run: cargo test --locked -p curvebook --bin curvebook
       - name: Run desktop integration suite
         run: cargo test --locked -p curvebook --test desktop_suite
+      - name: Run macOS AppKit main-thread menu test
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p curvebook --test macos_menu_appkit
       - name: Run desktop host-loop integration tests
         run: cargo test --locked -p curvebook --test desktop_host_loop -- --test-threads=1
       - name: Run desktop control-loopback integration tests

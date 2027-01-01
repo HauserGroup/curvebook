@@ -60,6 +60,7 @@ fn assemble_validate_and_sign(root: &Path, app_dir: &Path, version: &str, sha: &
         std::fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
     }
     let plist_tpl = std::fs::read_to_string(root.join(PLIST_IN)).map_err(|e| format!("{PLIST_IN}: {e}"))?;
+    verify_info_plist_localizations(root, &plist_tpl)?;
     let plist_path = contents.join("Info.plist");
     write_atomic(&plist_path, render_info_plist(&plist_tpl, version, sha).as_bytes()).map_err(|e| format!("write Info.plist: {e}"))?;
     validate_info_plist(&plist_path)?;
@@ -153,6 +154,83 @@ fn run_macos_tool(tool: &str, args: &[&str], target: &Path, label: &str) -> Resu
     Ok(())
 }
 
+const I18N_LIB_RS: &str = "crates/i18n/src/lib.rs";
+
+fn apple_bcp47_localization_tag(locale: &str) -> &str {
+    match locale {
+        "zh-CN" => "zh-Hans",
+        "zh-TW" => "zh-Hant",
+        other => other,
+    }
+}
+
+fn parse_beta_active_locales(i18n_src: &str) -> Result<Vec<String>, String> {
+    let decl = "pub const BETA_ACTIVE_LOCALES:";
+    let start = i18n_src.find(decl).ok_or_else(|| format!("{I18N_LIB_RS}: missing `{decl}`"))?;
+    let after_decl = i18n_src.get(start..).ok_or_else(|| format!("{I18N_LIB_RS}: invalid UTF-8 offset"))?;
+    let open = after_decl.find("&[").ok_or_else(|| format!("{I18N_LIB_RS}: missing `&[` in `BETA_ACTIVE_LOCALES`"))?;
+    let after_open = after_decl.get(open + 2..).ok_or_else(|| format!("{I18N_LIB_RS}: truncated `BETA_ACTIVE_LOCALES`"))?;
+    let close = after_open.find("];").ok_or_else(|| format!("{I18N_LIB_RS}: missing `];` in `BETA_ACTIVE_LOCALES`"))?;
+    let body = after_open.get(..close).ok_or_else(|| format!("{I18N_LIB_RS}: invalid slice in `BETA_ACTIVE_LOCALES`"))?;
+    let mut locales = Vec::new();
+    let mut rest = body;
+    while let Some(q1) = rest.find('"') {
+        let after_q1 = rest.get(q1 + 1..).ok_or_else(|| format!("{I18N_LIB_RS}: unterminated string in `BETA_ACTIVE_LOCALES`"))?;
+        let q2 = after_q1.find('"').ok_or_else(|| format!("{I18N_LIB_RS}: unterminated string in `BETA_ACTIVE_LOCALES`"))?;
+        let tag = after_q1.get(..q2).ok_or_else(|| format!("{I18N_LIB_RS}: invalid string slice in `BETA_ACTIVE_LOCALES`"))?;
+        if tag.is_empty() {
+            return Err(format!("{I18N_LIB_RS}: empty locale entry in `BETA_ACTIVE_LOCALES`"));
+        }
+        locales.push(tag.to_owned());
+        rest = after_q1.get(q2 + 1..).unwrap_or("");
+    }
+    if locales.is_empty() {
+        return Err(format!("{I18N_LIB_RS}: parsed zero entries from `BETA_ACTIVE_LOCALES`"));
+    }
+    Ok(locales)
+}
+
+fn parse_plist_string_array(plist: &str, key: &str) -> Result<Vec<String>, String> {
+    let key_tag = format!("<key>{key}</key>");
+    let key_pos = plist.find(&key_tag).ok_or_else(|| format!("{PLIST_IN}: missing `{key_tag}`"))?;
+    let after_key = plist.get(key_pos + key_tag.len()..).ok_or_else(|| format!("{PLIST_IN}: truncated after `{key_tag}`"))?;
+    let arr_open = after_key.find("<array>").ok_or_else(|| format!("{PLIST_IN}: missing `<array>` for `{key}`"))?;
+    let after_arr = after_key.get(arr_open + "<array>".len()..).ok_or_else(|| format!("{PLIST_IN}: truncated `<array>` for `{key}`"))?;
+    let arr_close = after_arr.find("</array>").ok_or_else(|| format!("{PLIST_IN}: missing `</array>` for `{key}`"))?;
+    let body = after_arr.get(..arr_close).ok_or_else(|| format!("{PLIST_IN}: invalid `<array>` slice for `{key}`"))?;
+    let mut values = Vec::new();
+    let mut rest = body;
+    while let Some(s_open) = rest.find("<string>") {
+        let after_s = rest.get(s_open + "<string>".len()..).ok_or_else(|| format!("{PLIST_IN}: truncated `<string>` in `{key}`"))?;
+        let s_close = after_s.find("</string>").ok_or_else(|| format!("{PLIST_IN}: missing `</string>` in `{key}`"))?;
+        let val = after_s.get(..s_close).ok_or_else(|| format!("{PLIST_IN}: invalid `<string>` slice in `{key}`"))?.trim();
+        if val.is_empty() {
+            return Err(format!("{PLIST_IN}: empty `<string>` entry inside `{key}`"));
+        }
+        values.push(val.to_owned());
+        rest = after_s.get(s_close + "</string>".len()..).unwrap_or("");
+    }
+    if values.is_empty() {
+        return Err(format!("{PLIST_IN}: `{key}` array contains no `<string>` entries"));
+    }
+    Ok(values)
+}
+
+/// Verify that `packaging/macos/Info.plist.in`'s `<key>CFBundleLocalizations</key>` array stays
+/// in exact parity with `BETA_ACTIVE_LOCALES` in `crates/i18n/src/lib.rs` (mapped to Apple BCP-47
+/// tags: `zh-CN -> zh-Hans`, `zh-TW -> zh-Hant`).
+pub fn verify_info_plist_localizations(root: &Path, plist_content: &str) -> Result<(), String> {
+    let i18n_src = std::fs::read_to_string(root.join(I18N_LIB_RS)).map_err(|e| format!("{I18N_LIB_RS}: {e}"))?;
+    let expected: Vec<String> = parse_beta_active_locales(&i18n_src)?.into_iter().map(|loc| apple_bcp47_localization_tag(&loc).to_owned()).collect();
+    let actual = parse_plist_string_array(plist_content, "CFBundleLocalizations")?;
+    if actual != expected {
+        return Err(format!(
+            "{PLIST_IN}: `CFBundleLocalizations` ({actual:?}) does not match `BETA_ACTIVE_LOCALES` in {I18N_LIB_RS} mapped to Apple BCP-47 tags ({expected:?})"
+        ));
+    }
+    Ok(())
+}
+
 #[must_use]
 pub fn render_info_plist(template: &str, version: &str, build_sha: &str) -> String {
     let short = version.split('-').next().unwrap_or(version);
@@ -190,7 +268,7 @@ fn set_executable(_path: &Path) -> Result<(), String> {
 mod tests {
     use std::path::Path;
 
-    use super::{adhoc_codesign_and_verify, copy_bundle_legal_docs, render_info_plist, validate_info_plist};
+    use super::{adhoc_codesign_and_verify, copy_bundle_legal_docs, render_info_plist, validate_info_plist, verify_info_plist_localizations};
     use crate::scan_util::test_support::TestDir;
 
     #[test]
@@ -201,6 +279,17 @@ mod tests {
         );
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let tpl = std::fs::read_to_string(root.join("packaging/macos/Info.plist.in")).unwrap();
+        verify_info_plist_localizations(root, &tpl).unwrap();
+        let drifted_plist = tpl.replace("<string>zh-Hans</string>", "<string>zh-CN</string>");
+        assert!(
+            verify_info_plist_localizations(root, &drifted_plist).unwrap_err().contains("CFBundleLocalizations"),
+            "CFBundleLocalizations parity check must fail when Apple BCP-47 tag drifts"
+        );
+        let missing_loc_plist = tpl.replace("    <string>da</string>\n", "");
+        assert!(
+            verify_info_plist_localizations(root, &missing_loc_plist).unwrap_err().contains("BETA_ACTIVE_LOCALES"),
+            "CFBundleLocalizations parity check must fail when a locale is omitted"
+        );
         let dir = TestDir::new("bundle-checks");
         dir.write("ValidInfo.plist", &render_info_plist(&tpl, "0.1.0", "deadbeef1"));
         validate_info_plist(&dir.join("ValidInfo.plist")).unwrap();
