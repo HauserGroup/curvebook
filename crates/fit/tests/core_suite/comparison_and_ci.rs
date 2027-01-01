@@ -536,18 +536,9 @@ mod fit_report_clarity_and_null_diag {
             assert_eq!(tab_row(&rs_indep, "nonlinear_gof", lbl).len(), 3, "expected 3 columns for {lbl}");
         }
 
-        let ptab = find_tab(&rs_indep, "nonlinear_parameters");
-        assert!(
-            ptab.footnotes.len() == 3
-                && ptab.footnotes[1].starts_with("Asymptotic SEs omitted")
-                && ptab.footnotes[2].starts_with("Fit precision classification:"),
-            "{:?}",
-            ptab.footnotes
-        );
-        let footnote = &ptab.footnotes[0];
-        assert!(footnote.contains("R² = "), "footnote must use Unicode R²: {footnote}");
-        assert!(!footnote.contains("R2 ="), "footnote must not use ASCII R2: {footnote}");
-        assert!(footnote.contains("2 of 3 converged; 1 ambiguous"), "expected convergence summary in footnote: {footnote}");
+        let f = &find_tab(&rs_indep, "nonlinear_parameters").footnotes;
+        assert!(f.len() == 3 && f[1].starts_with("Asymptotic SEs omitted") && f[2].starts_with("Fit precision classification:"), "{f:?}");
+        assert!(f[0].contains("R² = ") && !f[0].contains("R2 =") && f[0].contains("2 of 3 converged; 1 ambiguous"), "{}", f[0]);
 
         let mut nl_shared = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
         nl_shared.parameter_rules = vec![rule_shared("Top"), rule_shared("HillSlope")];
