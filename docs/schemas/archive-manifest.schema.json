@@ -99,6 +99,45 @@
         "Layouts"
       ],
       "type": "string"
+    },
+    "TemplateMetadata": {
+      "additionalProperties": false,
+      "description": "Optional descriptive catalog metadata stored on ArchiveKind::Template (.cbtemplate) manifests.",
+      "properties": {
+        "category": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "help_topic": {
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instructions": {
+          "maxLength": 65536,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "description"
+      ],
+      "title": "TemplateMetadata",
+      "type": "object"
     }
   },
   "$id": "https://github.com/HauserGroup/curvebook/blob/main/docs/schemas/archive-manifest.schema.json",
@@ -143,6 +182,17 @@
       },
       "maxItems": 500,
       "type": "array"
+    },
+    "template_metadata": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TemplateMetadata"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional template catalog metadata populated only on Template (.cbtemplate) archives."
     },
     "title": {
       "maxLength": 4096,

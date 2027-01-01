@@ -10,6 +10,7 @@ use curvebook_doc::{
     MAX_TITLE_BYTES, SheetId,
 };
 
+use crate::archive::{MAX_TEMPLATE_CATEGORY_BYTES, MAX_TEMPLATE_DESCRIPTION_BYTES, MAX_TEMPLATE_HELP_TOPIC_BYTES, MAX_TEMPLATE_INSTRUCTIONS_BYTES};
 use crate::plate::CURRENT_PLATE_MAP_VERSION;
 use crate::recovery::{CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION};
 use crate::versioned::{BATCH_SCHEMA_V1, CURRENT_PREFERENCES_VERSION};
@@ -91,6 +92,20 @@ pub fn archive_manifest_schema() -> serde_json::Value {
     )
     .with_title("AssetManifestEntry");
 
+    let template_metadata = object_schema(
+        vec![
+            ("title", string_schema().with_max_length(MAX_TITLE_BYTES as u64)),
+            ("category", string_schema().with_max_length(MAX_TEMPLATE_CATEGORY_BYTES as u64)),
+            ("description", string_schema().with_max_length(MAX_TEMPLATE_DESCRIPTION_BYTES as u64)),
+            ("instructions", nullable_schema(string_schema().with_max_length(MAX_TEMPLATE_INSTRUCTIONS_BYTES as u64))),
+            ("help_topic", nullable_schema(string_schema().with_max_length(MAX_TEMPLATE_HELP_TOPIC_BYTES as u64))),
+        ],
+        &["title", "category", "description"],
+        false,
+    )
+    .with_title("TemplateMetadata")
+    .with_description("Optional descriptive catalog metadata stored on ArchiveKind::Template (.cbtemplate) manifests.");
+
     let node = object_schema(
         vec![
             ("format", const_string_schema("curvebook-archive").with_default_str("curvebook-archive")),
@@ -110,6 +125,11 @@ pub fn archive_manifest_schema() -> serde_json::Value {
                 SchemaNode { max_items: Some(MAX_PROJECT_IMAGE_ASSETS as u64), ..array_schema(ref_schema("AssetManifestEntry")) }
                     .with_description("Optional list of content-addressed raster image assets (defaults to empty array when omitted)."),
             ),
+            (
+                "template_metadata",
+                nullable_schema(ref_schema("TemplateMetadata"))
+                    .with_description("Optional template catalog metadata populated only on Template (.cbtemplate) archives."),
+            ),
         ],
         &["format", "schema_version", "kind", "title", "document_crc32", "sheets"],
         false,
@@ -122,7 +142,8 @@ pub fn archive_manifest_schema() -> serde_json::Value {
     .with_def("SheetSection", enum_schema(&["Data", "Info", "Analyses", "Graphs", "Layouts"]))
     .with_def("SheetManifestEntry", sheet_entry)
     .with_def("ImageMimeKind", enum_schema(&["Png", "Jpeg", "Tiff"]))
-    .with_def("AssetManifestEntry", asset_entry);
+    .with_def("AssetManifestEntry", asset_entry)
+    .with_def("TemplateMetadata", template_metadata);
 
     to_json_value(&node)
 }

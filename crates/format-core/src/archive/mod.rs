@@ -15,7 +15,8 @@ use std::path::Path;
 
 use curvebook_doc::{
     AnalysisKind, CURRENT_SCHEMA_VERSION, CloneDataSheetOptions, GraphAnnotation, ImageMimeKind, LayoutItem, MAX_IMAGE_ASSET_BYTES,
-    MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, is_valid_asset_id, validate_title,
+    MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, ValidationMode, is_valid_asset_id,
+    validate_title,
 };
 
 use crate::error::FormatError;
@@ -41,13 +42,13 @@ pub use unpacked::{
 pub use validation::{
     detect_dependency_cycles, sanitize_circular_hooks, validate_data_sheet_floats, validate_project_document,
     validate_project_document_skip_checkpoints, validate_project_document_skip_checkpoints_and_image_assets, validate_project_document_with_flags,
-    validate_project_document_with_mode,
+    validate_project_document_with_mode, validate_template_metadata, validate_template_metadata_with_mode,
 };
 
 use io::{
-    ArchiveBuildOptions, ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
+    ArchiveBuildOptions, ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_loaded, open_archive_file_loaded,
     open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_bytes_with_options, save_archive_bytes_with_preview,
-    save_archive_file, save_archive_file_with_preview, save_recovery_snapshot_bytes_inner,
+    save_archive_file_with_metadata, save_recovery_snapshot_bytes_inner,
 };
 
 pub const MANIFEST_PATH: &str = "manifest.json";
@@ -89,6 +90,18 @@ pub const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 /// Generously accommodates the maximum valid manifest (`4,096` sheets + `256` image assets) while
 /// bounding metadata decompression and deserialization memory before semantic limits run.
 pub const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum UTF-8 byte length permitted for [`TemplateMetadata::category`].
+pub const MAX_TEMPLATE_CATEGORY_BYTES: usize = 256;
+
+/// Maximum UTF-8 byte length permitted for [`TemplateMetadata::description`].
+pub const MAX_TEMPLATE_DESCRIPTION_BYTES: usize = 4_096;
+
+/// Maximum UTF-8 byte length permitted for [`TemplateMetadata::instructions`] (`64 KiB`).
+pub const MAX_TEMPLATE_INSTRUCTIONS_BYTES: usize = 65_536;
+
+/// Maximum UTF-8 byte length permitted for [`TemplateMetadata::help_topic`].
+pub const MAX_TEMPLATE_HELP_TOPIC_BYTES: usize = 256;
 
 /// Canonical [`ZipLimits`] shared across native `.curvebook`, `.cbtemplate`, and `.curvebook.d/`
 /// save, reopen, and post-import validation paths.
@@ -138,6 +151,26 @@ pub struct AssetManifestEntry {
     pub crc32: u32,
 }
 
+/// Descriptive catalog metadata stored on `ArchiveKind::Template` (`.cbtemplate`) manifests (`R40.61` / `CE-B01`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TemplateMetadata {
+    /// Human-readable template title (bounded by `MAX_TITLE_BYTES`).
+    #[serde(default)]
+    pub title: String,
+    /// Plain-language grouping (for example `"Dose–Response"`, `"Assay QC"`, or `"Teaching Lab"`).
+    #[serde(default)]
+    pub category: String,
+    /// Plain-language summary displayed before creating or applying the template.
+    #[serde(default)]
+    pub description: String,
+    /// Optional usage notes displayed in a non-blocking preview card (max `64 KiB` UTF-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Optional internal manual anchor or plain-language reference citation (never triggers network requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_topic: Option<String>,
+}
+
 /// Top-level `manifest.json` stored inside `.curvebook` and `.cbtemplate` archives.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveManifest {
@@ -149,6 +182,8 @@ pub struct ArchiveManifest {
     pub sheets: Vec<SheetManifestEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<AssetManifestEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_metadata: Option<TemplateMetadata>,
 }
 
 /// Ensure every parent directory component of `path` exists on disk.
@@ -196,8 +231,27 @@ pub fn save_template_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError
 /// Serialize a [`ProjectDocument`] into deterministic `.cbtemplate` archive bytes with an
 /// optional bounded `preview.png` entry.
 pub fn save_template_bytes_with_preview(doc: &ProjectDocument, preview_png: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
+    save_template_bytes_with_metadata(doc, None, preview_png)
+}
+
+/// Serialize a [`ProjectDocument`] into deterministic `.cbtemplate` archive bytes with optional
+/// [`TemplateMetadata`] (validated strictly) and an optional bounded `preview.png` entry.
+pub fn save_template_bytes_with_metadata(
+    doc: &ProjectDocument,
+    metadata: Option<&TemplateMetadata>,
+    preview_png: Option<&[u8]>,
+) -> Result<Vec<u8>, FormatError> {
+    if let Some(meta) = metadata {
+        validate_template_metadata(meta)?;
+    }
     let templated = strip_project_data_for_template(doc)?;
-    save_archive_bytes_with_options(&templated, ArchiveKind::Template, ArchiveBuildOptions::zip_archive().with_skip_validation(), preview_png)
+    save_archive_bytes_with_options(
+        &templated,
+        ArchiveKind::Template,
+        ArchiveBuildOptions::zip_archive().with_skip_validation(),
+        preview_png,
+        metadata,
+    )
 }
 
 /// Load and validate a `.curvebook` project archive from raw bytes.
@@ -207,7 +261,7 @@ pub fn open_project_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError> 
 
 /// Load and validate a `.curvebook` project archive from raw bytes, returning non-fatal load warnings.
 pub fn open_project_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|(_, doc, warnings)| (doc, warnings))
+    open_archive_bytes_loaded(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|l| (l.doc, l.warnings))
 }
 
 /// Parse, migrate, and validate a standalone JSON [`ProjectDocument`] using the same bounded
@@ -227,7 +281,38 @@ pub fn open_template_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError>
 
 /// Load and validate a `.cbtemplate` archive from raw bytes, returning non-fatal load warnings.
 pub fn open_template_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, warnings)| (doc, warnings))
+    open_archive_bytes_loaded(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|l| (l.doc, l.warnings))
+}
+
+/// Load and validate a `.cbtemplate` archive from raw bytes, returning its document, normalized
+/// [`TemplateMetadata`], and any non-fatal load warnings.
+pub fn open_template_bytes_with_metadata(bytes: &[u8]) -> Result<(ProjectDocument, Option<TemplateMetadata>, Vec<String>), FormatError> {
+    let loaded = open_archive_bytes_loaded(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template))?;
+    Ok((loaded.doc, loaded.manifest.template_metadata, loaded.warnings))
+}
+
+/// Inspect only `manifest.json` from raw `.cbtemplate` bytes and return its normalized
+/// [`TemplateMetadata`] alongside any non-fatal manifest warnings without parsing `document.json`.
+pub fn peek_template_metadata_bytes(bytes: &[u8]) -> Result<(Option<TemplateMetadata>, Vec<String>), FormatError> {
+    if bytes.len() > MAX_ARCHIVE_FILE_BYTES {
+        return Err(FormatError::FileTooLarge {
+            path: String::from(".cbtemplate"),
+            actual_bytes: Some(bytes.len() as u64),
+            limit_bytes: MAX_ARCHIVE_FILE_BYTES,
+        });
+    }
+    let mut index = crate::zip::ZipIndex::from_bytes_strict_budget(bytes, native_archive_zip_limits())?;
+    let manifest_bytes = index
+        .read_entry_bounded(MANIFEST_PATH, MAX_MANIFEST_BYTES)?
+        .ok_or_else(|| FormatError::MissingArchiveEntry { path: String::from(MANIFEST_PATH) })?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
+    let mut warnings = Vec::new();
+    let manifest = parse_and_validate_manifest_with_mode(manifest_text, ValidationMode::Normalize, &mut warnings)?;
+    if manifest.kind != ArchiveKind::Template {
+        return Err(FormatError::InvalidArchiveKind { expected: ArchiveKind::Template.as_str(), found: manifest.kind.as_str() });
+    }
+    Ok((manifest.template_metadata, warnings))
 }
 
 /// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]
@@ -239,30 +324,30 @@ pub fn instantiate_template_bytes(bytes: &[u8], new_title: Option<&str>) -> Resu
 /// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]
 /// ready for new experimental data, returning non-fatal migration/load warnings alongside the document.
 pub fn instantiate_template_bytes_with_warnings(bytes: &[u8], new_title: Option<&str>) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    let (_, raw_doc, warnings) = open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive())?;
-    let mut doc = strip_project_data_for_template(&raw_doc)?;
+    let loaded = open_archive_bytes_loaded(bytes, ArchiveOpenOptions::archive())?;
+    let mut doc = strip_project_data_for_template(&loaded.doc)?;
     if let Some(t) = new_title {
         validate_title(t)?;
         doc.title = t.to_owned();
     }
-    Ok((doc, warnings))
+    Ok((doc, loaded.warnings))
 }
 
 /// Load any native CurveBook archive (`.curvebook` or `.cbtemplate`), returning its [`ArchiveKind`]
 /// and validated, schema-migrated [`ProjectDocument`].
 pub fn open_archive_bytes(bytes: &[u8]) -> Result<(ArchiveKind, ProjectDocument), FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive()).map(|(kind, doc, _)| (kind, doc))
+    open_archive_bytes_loaded(bytes, ArchiveOpenOptions::archive()).map(|l| (l.manifest.kind, l.doc))
 }
 
 /// Load any native CurveBook archive (`.curvebook` or `.cbtemplate`), returning its [`ArchiveKind`],
 /// validated [`ProjectDocument`], and any non-fatal load warnings (such as cleared dangling selection IDs).
 pub fn open_archive_bytes_with_warnings(bytes: &[u8]) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive())
+    open_archive_bytes_loaded(bytes, ArchiveOpenOptions::archive()).map(|l| (l.manifest.kind, l.doc, l.warnings))
 }
 
 /// Load a native archive with explicit [`ZipLimits`] for security testing.
 pub fn open_archive_bytes_with_limits(bytes: &[u8], limits: ZipLimits) -> Result<(ArchiveKind, ProjectDocument), FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::with_limits(limits)).map(|(kind, doc, _)| (kind, doc))
+    open_archive_bytes_loaded(bytes, ArchiveOpenOptions::with_limits(limits)).map(|l| (l.manifest.kind, l.doc))
 }
 
 /// Load a native archive with explicit [`ZipLimits`], returning non-fatal load warnings alongside
@@ -271,17 +356,17 @@ pub fn open_archive_bytes_with_limits_and_warnings(
     bytes: &[u8],
     limits: ZipLimits,
 ) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::with_limits(limits))
+    open_archive_bytes_loaded(bytes, ArchiveOpenOptions::with_limits(limits)).map(|l| (l.manifest.kind, l.doc, l.warnings))
 }
 
 /// Write a `.curvebook` archive to disk.
 pub fn save_project_file(path: &Path, doc: &ProjectDocument) -> Result<(), FormatError> {
-    save_archive_file(path, doc, ArchiveKind::Project)
+    save_archive_file_with_metadata(path, doc, ArchiveKind::Project, None, None)
 }
 
 /// Write a `.curvebook` archive to disk, optionally embedding a bounded `preview.png` entry.
 pub fn save_project_file_with_preview(path: &Path, doc: &ProjectDocument, preview_png: Option<&[u8]>) -> Result<(), FormatError> {
-    save_archive_file_with_preview(path, doc, ArchiveKind::Project, preview_png)
+    save_archive_file_with_metadata(path, doc, ArchiveKind::Project, preview_png, None)
 }
 
 /// Read a `.curvebook` archive from disk.
@@ -291,7 +376,7 @@ pub fn open_project_file(path: &Path) -> Result<ProjectDocument, FormatError> {
 
 /// Read a `.curvebook` archive from disk, returning non-fatal load and migration warnings.
 pub fn open_project_file_with_warnings(path: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|(_, doc, warnings)| (doc, warnings))
+    open_archive_file_loaded(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|l| (l.doc, l.warnings))
 }
 
 /// Read a `.curvebook` archive from disk, returning the validated [`ProjectDocument`], non-fatal
@@ -306,7 +391,18 @@ pub fn open_project_file_with_warnings_and_fingerprint(
 
 /// Write a `.cbtemplate` archive to disk.
 pub fn save_template_file(path: &Path, doc: &ProjectDocument) -> Result<(), FormatError> {
-    save_archive_file(path, doc, ArchiveKind::Template)
+    save_archive_file_with_metadata(path, doc, ArchiveKind::Template, None, None)
+}
+
+/// Write a `.cbtemplate` archive to disk with optional [`TemplateMetadata`] (validated strictly)
+/// and an optional bounded `preview.png` entry.
+pub fn save_template_file_with_metadata(
+    path: &Path,
+    doc: &ProjectDocument,
+    metadata: Option<&TemplateMetadata>,
+    preview_png: Option<&[u8]>,
+) -> Result<(), FormatError> {
+    save_archive_file_with_metadata(path, doc, ArchiveKind::Template, preview_png, metadata)
 }
 
 /// Read a `.cbtemplate` archive from disk.
@@ -316,7 +412,14 @@ pub fn open_template_file(path: &Path) -> Result<ProjectDocument, FormatError> {
 
 /// Read a `.cbtemplate` archive from disk, returning non-fatal load and migration warnings.
 pub fn open_template_file_with_warnings(path: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, warnings)| (doc, warnings))
+    open_archive_file_loaded(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|l| (l.doc, l.warnings))
+}
+
+/// Read a `.cbtemplate` archive from disk, returning its document, normalized [`TemplateMetadata`],
+/// and any non-fatal load and migration warnings.
+pub fn open_template_file_with_metadata(path: &Path) -> Result<(ProjectDocument, Option<TemplateMetadata>, Vec<String>), FormatError> {
+    let loaded = open_archive_file_loaded(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template))?;
+    Ok((loaded.doc, loaded.manifest.template_metadata, loaded.warnings))
 }
 
 pub(super) fn validate_sheet_csv_path(raw: &str) -> Result<(), FormatError> {
@@ -388,6 +491,15 @@ fn reject_legacy_archive_magic(format: &str) -> Result<(), FormatError> {
 }
 
 pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<ArchiveManifest, FormatError> {
+    let mut warnings = Vec::new();
+    parse_and_validate_manifest_with_mode(manifest_text, ValidationMode::Strict, &mut warnings)
+}
+
+pub(super) fn parse_and_validate_manifest_with_mode(
+    manifest_text: &str,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<ArchiveManifest, FormatError> {
     let manifest_limit = usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX);
     if (manifest_text.len() as u64) > MAX_MANIFEST_BYTES {
         return Err(FormatError::FileTooLarge {
@@ -404,7 +516,7 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
             ensure_schema_version_supported(clamp_peek_schema_version(version))?;
         }
     }
-    let manifest: ArchiveManifest = serde_json::from_str(manifest_text).map_err(|err| FormatError::json_context(MANIFEST_PATH, &err))?;
+    let mut manifest: ArchiveManifest = serde_json::from_str(manifest_text).map_err(|err| FormatError::json_context(MANIFEST_PATH, &err))?;
     reject_legacy_archive_magic(&manifest.format)?;
     if manifest.format != FORMAT_MAGIC {
         return Err(FormatError::UnsupportedFormat { reason: format!("unexpected archive format `{}`", manifest.format) });
@@ -452,6 +564,7 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
             }));
         }
     }
+    validation::validate_manifest_template_metadata_with_mode(manifest.kind, &mut manifest.template_metadata, mode, warnings)?;
     Ok(manifest)
 }
 
@@ -795,5 +908,18 @@ mod guard_tests {
         let bytes = super::save_template_bytes(&doc).expect("save template");
         let instantiated = super::instantiate_template_bytes(&bytes, Some("Fresh")).expect("instantiate");
         assert!(instantiated.graph_sheets[0].spec.point_overrides.is_empty(), "template must clear point_overrides on emptied tables");
+    }
+
+    #[test]
+    fn strict_manifest_validation_rejects_template_metadata_on_project_archive() {
+        let manifest = format!(
+            r#"{{"format":"curvebook-archive","schema_version":{},"kind":"Project","title":"Proj","document_crc32":0,"sheets":[],"template_metadata":{{"title":"T","category":"C","description":"D"}}}}"#,
+            curvebook_doc::CURRENT_SCHEMA_VERSION
+        );
+        let err = super::parse_and_validate_manifest(&manifest).expect_err("strict validation must reject template_metadata on Project");
+        assert!(
+            matches!(err, FormatError::Json(ref msg) if msg.contains("template_metadata") && msg.contains("Template")),
+            "expected FormatError::Json mentioning template_metadata on Template, got {err:?}"
+        );
     }
 }
