@@ -678,9 +678,10 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
     // 6. MultipleVariables intents: role, recode, explicit order, calculated formula.
     create_table(&mut app, TableKind::MultipleVariables, "mv-rt", "Multivar Roundtrip", (3, 4), None, false);
     let mv_id = SheetId::from("mv-rt");
+    // Leave column 2 empty so formula-bar roundtrip targets an unused column (R39.4 overwrite guard).
     app.execute_command(
         "table.paste",
-        serde_json::json!({ "sheet_id": "mv-rt", "text": "Ctrl\t10\t0\nTret\t20\t0\nCtrl\t30\t0\nTrt\t40\t0", "delimiter": "\t" }),
+        serde_json::json!({ "sheet_id": "mv-rt", "text": "Ctrl\t10\nTret\t20\nCtrl\t30\nTrt\t40", "delimiter": "\t" }),
     )
     .expect("seed mv-rt");
     grid.variables_dialog.open_for_column(app.document().data_sheet(&mv_id).expect("mv"), 0);
