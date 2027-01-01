@@ -125,6 +125,9 @@ fn live_linked_clause_values(doc: &ProjectDocument, gs: &GraphSheet) -> Option<B
             CaptionClause::DispersionRule { .. } => {
                 map.insert(format!("dispersion_rule:{primary_id}"), render_clause_english(clause));
             }
+            CaptionClause::NestedSummary { .. } => {
+                map.insert(format!("nested_summary:{primary_id}"), render_clause_english(clause));
+            }
         }
     }
     Some(map)
