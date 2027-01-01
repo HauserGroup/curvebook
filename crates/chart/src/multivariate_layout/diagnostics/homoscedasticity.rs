@@ -199,7 +199,16 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
             .residual_definition
             .as_ref()
             .is_some_and(|d| matches!(d.kind, curvebook_doc::ResidualKind::GroupStandardized | curvebook_doc::ResidualKind::LogGroupStandardized));
-        if !is_group_standardized && let Some(tab) = find_homoscedasticity_tab(res) {
+        // Non-RM one-way and fixed-effects factorial ANOVAs use the dedicated group-spread
+        // extractors below so plotted points retain per-group series labels and source-cell IDs.
+        let use_anova_group_spread = match &res.analysis.kind {
+            AnalysisKind::OneWayAnova(ow) => {
+                !matches!(ow.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+            }
+            AnalysisKind::FactorialAnova(fac) => !fac.has_repeated_measures() && fac.formula.is_none(),
+            _ => false,
+        };
+        let extract_tab_points = |tab: &ResultTab| -> HomoscedasticityExtracted {
             let (_, x_col, y_col, _) = extract_residuals_cols(&tab.column_headers);
             let x_hdr = x_col.and_then(|c| tab.column_headers.get(c)).cloned().unwrap_or_else(|| String::from("Predicted Value"));
             let y_hdr = y_col.and_then(|c| tab.column_headers.get(c)).map(|h| format!("|{h}|")).unwrap_or_else(|| String::from("|Residual|"));
@@ -210,7 +219,13 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
                     p
                 })
                 .collect();
-            return HomoscedasticityExtracted { points: pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge };
+            HomoscedasticityExtracted { points: pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge.clone() }
+        };
+        if !is_group_standardized
+            && !use_anova_group_spread
+            && let Some(tab) = find_homoscedasticity_tab(res)
+        {
+            return extract_tab_points(tab);
         }
 
         if let AnalysisKind::OneWayAnova(ow) = &res.analysis.kind {
@@ -223,15 +238,30 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
             );
             if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
                 let pts = extract_one_way_group_spread(ds, &res.analysis.selected_data_sets, lognormal, warnings);
-                let x_lbl = if lognormal { "Predicted Mean ln(Y)" } else { "Predicted Group Mean" };
-                let y_lbl = if lognormal { "|Raw residual (ln y - group mean)|" } else { "|Raw residual (y - group mean)|" };
-                return default_out(pts, x_lbl, y_lbl, badge);
+                if !pts.is_empty() || is_group_standardized {
+                    let x_lbl = if lognormal { "Predicted Mean ln(Y)" } else { "Predicted Group Mean" };
+                    let y_lbl = match (is_group_standardized, lognormal) {
+                        (true, true) => "|Raw residual (ln y - group mean)|",
+                        (true, false) => "|Raw residual (y - group mean)|",
+                        (false, true) => "|Residual ln(Y)|",
+                        (false, false) => "|Residual|",
+                    };
+                    return default_out(pts, x_lbl, y_lbl, badge);
+                }
+            }
+            if !is_group_standardized && let Some(tab) = find_homoscedasticity_tab(res) {
+                return extract_tab_points(tab);
             }
         }
 
         if let AnalysisKind::FactorialAnova(fac) = &res.analysis.kind {
             let pts = extract_factorial_group_spread(res, fac, graph, doc);
-            return default_out(pts, "Predicted Cell Mean", "|Residual|", badge);
+            if !pts.is_empty() || is_group_standardized {
+                return default_out(pts, "Predicted Cell Mean", "|Residual|", badge);
+            }
+            if !is_group_standardized && let Some(tab) = find_homoscedasticity_tab(res) {
+                return extract_tab_points(tab);
+            }
         }
     }
 
