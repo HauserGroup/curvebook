@@ -1,8 +1,8 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 4 of 6, adding the figures that are new since v0.5.0 to the guard · updated 19:04 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 9 found, 9 fixed
-**Decisions for you:** none yet
+**Now:** step 4 of 6, adding axis scales, colours and the remaining figures to the guard · updated 19:15 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 14 found, 14 fixed
+**Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)?
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
 
@@ -23,6 +23,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 18:52 Proof complete: 18 of 18 known bugs caught. The figure "mv groups with line" had never drawn a line; it now does and catches CB-1541.
 - 18:54 Sorted the open items. Guard mistakes: the centre of a triangle symbol, and a marker that shares its key with its own line (intended by `merge`). Real: F7 and F8.
 - 19:04 Fixed F1 to F8. The guard now also compares the typed numbers with the warnings, which showed F9 (a violin cut off without a warning); fixed too. Guard: 16 of 16 tests pass. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
+- 19:15 Put 24 more graph kinds and variants through the crop check (146 cases): area fill, XY bars, right axis, fitted curves, stacked, contingency, nested and all diagnostic plots with axes. Found and fixed F10 to F14. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -124,6 +125,31 @@ Fixed: the look is kept per name and occurrence, and a symbol that the user chos
 
 ### F9: a violin is cut off at the axis without a warning
 P2, fixed. Smallest case: a violin without points, values 4 to 98, on an axis from 10 to 60. The same warning as for hidden points now counts the values that are off the axis.
+
+### F10: diagnostic plots drop points outside the axis without a warning
+P2, fixed. Residual, homoscedasticity, QQ, actual-against-predicted, residual-against-row, Bland-Altman, volcano, PCA, gap-statistic and estimation plots, and the estimates of a forest plot. Smallest case: a Bland-Altman plot with a Y axis narrower than its differences.
+
+Fixed: one shared warning counts the hidden marks. Bland-Altman also names a limit-of-agreement line that is off the axis.
+
+### F11: a ROC curve is wrong when the axis is cropped or broken
+P2, fixed. Points off the axis were skipped and the rest joined. So the curve, its area and the chance line lost their visible ends, and a line was drawn across an axis gap. Smallest case: a ROC curve on an X axis from 0.2 to 0.8.
+
+Fixed: curve, area and chance line are cut at the axis edge, as in XY graphs. The gap-statistic, calibration and residual-against-row lines had the same fault and the same fix.
+
+### F12: an XY bar that is taller than the axis disappears whole
+P3, fixed. Column and grouped bars are cut off at the top instead. Smallest case: XY bars of 3 to 42 on a Y axis from 0 to 25.
+
+Fixed: XY bars are cut off too. The warning was there before and stays.
+
+### F13: an estimation plot with two panels ignores the axis limits without saying so
+P3, fixed. Plots with three or more groups, standardized effects or horizontal orientation always show all values on automatic linear axes. Smallest case: three groups and a Y axis from 10 to 40 gives the same figure as no limits.
+
+Fixed: a warning says that the limits, scale or breaks are ignored. Whether they should work is a decision for the maintainer.
+
+### F14: lines with one end off the axis disappear whole
+P3, fixed. In estimation plots the lines that join pairs and the confidence intervals; in PCA plots the loading arrows. Smallest case: a pair of 12 and 31 on an axis from 20 to 40.
+
+Fixed: the visible part is drawn. An arrow whose tip or origin is off the axis is drawn without its head, and a warning counts such arrows.
 
 ## Final report
 

@@ -13,18 +13,16 @@ use curvebook_text::{RichText, parse_markup};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
 use super::scatter_common::{
-    apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
+    apply_default_axis_titles, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame,
+    proportional_axis_pad, warn_hidden_marks,
 };
 use super::{
     find_header_col, find_matching_result_where_checked, has_blocked_matching_result, raw_matching_results, resolve_source_data_sheet_checked,
     result_cell_num,
 };
 use crate::markers::emit_marker;
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, ScenePrimitive, TextAnchor};
-use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, layout_and_render_segmented_chrome, path_close, path_line, path_move, polygon_path,
-    solid_stroke, text_metrics,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, polygon_path, solid_stroke, text_metrics};
 use crate::xy::is_log_like;
 
 // 2d. ROC Curve (Sensitivity vs 1-Specificity + Diagonal + AUC)
@@ -51,52 +49,20 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, x_scale), (0.0, y_scale), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
-    if let (Some((_, x0)), Some((_, y0)), Some((_, x1)), Some((_, y1))) =
-        (x_axis.map_value(0.0), y_axis.map_value(0.0), x_axis.map_value(x_scale), y_axis.map_value(y_scale))
-    {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(x0, y0), PointPt::new(x1, y1)),
-            fill: None,
-            stroke: Some(solid_stroke(Rgba8::rgb(130, 138, 148), 1.0, LineDashStyle::Dashed)),
-            clip: Some(r),
-        });
-    }
+    let chance_stroke = solid_stroke(Rgba8::rgb(130, 138, 148), 1.0, LineDashStyle::Dashed);
+    emit_mapped_polyline(scene, &x_axis, &y_axis, [(0.0, 0.0), (x_scale, y_scale)].into_iter(), chance_stroke);
 
     let color = graph.spec.palette.color_at(0);
-    let mut curve_p = Path2D::new();
-    let mut area_p = Path2D::new();
-    let mut started = false;
-    let mut last_px = r.right();
-    for &(fpr, tpr) in &points {
-        let (Some((_, px)), Some((_, py))) =
-            (x_axis.map_value(crate::clamp_f64_safe(fpr, 0.0, 1.0) * x_scale), y_axis.map_value(crate::clamp_f64_safe(tpr, 0.0, 1.0) * y_scale))
-        else {
-            continue;
-        };
-        if !started {
-            path_move(&mut curve_p, PointPt::new(px, py));
-            path_move(&mut area_p, PointPt::new(px, r.bottom()));
-            path_line(&mut area_p, PointPt::new(px, py));
-            started = true;
-        } else {
-            path_line(&mut curve_p, PointPt::new(px, py));
-            path_line(&mut area_p, PointPt::new(px, py));
-        }
-        last_px = px;
-    }
+    let curve: Vec<(f64, f64)> =
+        points.iter().map(|&(fpr, tpr)| (crate::clamp_f64_safe(fpr, 0.0, 1.0) * x_scale, crate::clamp_f64_safe(tpr, 0.0, 1.0) * y_scale)).collect();
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let curve_clip = if legacy_v1 { r } else { r.expand(1.5) };
-    if started {
-        path_line(&mut area_p, PointPt::new(last_px, r.bottom()));
-        path_close(&mut area_p);
-        scene.primitives.push(ScenePrimitive::Path { path: area_p, fill: Some(alpha_fill(color, 34)), stroke: None, clip: Some(r) });
-        scene.primitives.push(ScenePrimitive::Path {
-            path: curve_p,
-            fill: None,
-            stroke: Some(solid_stroke(color, 2.0, LineDashStyle::Solid)),
-            clip: Some(curve_clip),
-        });
+    crate::xy::emit_area_under_line(scene, &curve, (&x_axis, &y_axis), 0.0, color.with_alpha(34));
+    let curve_stroke = solid_stroke(color, 2.0, LineDashStyle::Solid);
+    let mut diag = crate::scales::ScaleDiagnostics::default();
+    for part in crate::scales::split_polyline_across_segments(&curve, &x_axis.resolved, &y_axis.resolved, &mut diag) {
+        let clip = if legacy_v1 { part.clip_rect } else { part.clip_rect.expand(1.5) };
+        scene.primitives.push(ScenePrimitive::Path { path: part.path, fill: None, stroke: Some(curve_stroke), clip: Some(clip) });
     }
 
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -503,6 +469,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let pooled_col = graph.spec.palette.color_at(1);
     let avail_left_w = (r.x - 6.0 - 2.0).max(8.0);
     let avail_right_w = (scene.width_pt - 2.0 - (r.right() + 6.0)).max(8.0);
+    let mut hidden_estimates = 0_usize;
     for (idx, (entry, ci_text)) in entries.iter().zip(ci_labels.iter()).enumerate() {
         let cy = r.y + ((idx as f64) + 0.5) * row_h;
         let mut raw_rich = RichText::plain(&entry.label);
@@ -554,6 +521,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             continue;
         }
         let x_est_opt = x_axis.map_value(entry.estimate);
+        hidden_estimates += usize::from(x_est_opt.is_none());
         if is_log && (entry.lower <= 0.0 || entry.upper <= 0.0 || entry.estimate <= 0.0) {
             scene.warnings.push(ChartWarning::new(
                 "log_axis_floor_clip",
@@ -640,6 +608,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             }
         }
     }
+    warn_hidden_marks(scene, hidden_estimates, "estimate");
     if let Some(lbl) = disclosure_label {
         super::contrast_forest::emit_comparison_disclosure_badge(scene, &lbl, typography);
     }

@@ -3,10 +3,9 @@
 //! and panel badges in gutters without distorting `plot_rect` sizes, honoring `tell_width`,
 //! `tell_height`, separate row/column gutters, and `tight_fit` canvas sizing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use curvebook_doc::{LayoutItem, LayoutSheet, ProjectDocument, Protrusions, SharedLegendPosition, SheetId, SizePt};
-use curvebook_palette::{MarkerShape, Rgba8};
 use curvebook_text::ExportTypography;
 
 use super::layout_sheet::{

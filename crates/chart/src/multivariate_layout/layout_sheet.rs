@@ -1,9 +1,9 @@
 //! Multi-panel publication `LayoutSheet` scene compilation, origin alignment, and budget guards.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId, SizePt};
-use curvebook_palette::{LineDashStyle, MarkerShape, Rgba8};
+use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{ExportTypography, parse_markup};
 
 use super::layout_vocab::{

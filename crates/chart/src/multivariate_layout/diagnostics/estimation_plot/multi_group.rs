@@ -3,11 +3,11 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::LocaleNumberPolicy;
 
-use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
+use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_interval};
 use super::cumming_data::{CummingData, CummingGroup, extract_cumming_data};
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
-use crate::scene::{ChartError, ChartScene, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
+use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke, update_plot_rect_for_labels};
 use crate::xy::{ChromeAxes, SegmentedAxis, render_cartesian_chrome_full};
 
@@ -217,23 +217,9 @@ fn emit_cumming_contrasts(
                 },
             );
         }
-        if let Some((ci_lo, ci_hi)) = c.ci
-            && ci_lo.is_finite()
-            && ci_hi.is_finite()
-            && ci_lo < ci_hi
-            && let (Some((_, p_lo)), Some((_, p_hi))) = (val_axis.map_value(ci_lo), val_axis.map_value(ci_hi))
-            && (p_hi - p_lo).abs() > 1e-6
-        {
-            if is_horizontal {
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(p_lo, base_coord), PointPt::new(p_hi, base_coord)),
-                    fill: None,
-                    stroke: Some(StrokePaint::solid(Rgba8::BLACK, 2.0)),
-                    clip: Some(eff_rect),
-                });
-            } else {
-                emit_vertical_whisker(scene, base_coord, p_lo, p_hi, 3.2, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_rect);
-            }
+        if let Some(ci) = c.ci {
+            let cap_half = if is_horizontal { 0.0 } else { 3.2 };
+            emit_interval(scene, val_axis, ci, base_coord, cap_half, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_rect);
         }
         if let Some((_, p_est)) = val_axis.map_value(c.estimate) {
             let center = if is_horizontal { PointPt::new(p_est, base_coord) } else { PointPt::new(base_coord, p_est) };
@@ -352,6 +338,19 @@ fn compile_cumming_horizontal(
     scene.plot_rect_pt = union_r;
 }
 
+/// Both panels scale themselves to all their data. Say so when the user asked for something else.
+fn warn_ignored_axis_settings(graph: &GraphSheet, scene: &mut ChartScene) {
+    let asked = |axis: &AxisSpec| {
+        axis.segments.len() > 1 || axis.segments.iter().any(|s| s.min.is_some() || s.max.is_some() || s.scale != AxisSegment::default().scale)
+    };
+    if asked(&graph.spec.x_axis) || asked(&graph.spec.y_axis) {
+        scene.warnings.push(ChartWarning::new(
+            "estimation_plot_axis_settings_ignored",
+            "two-panel estimation plot always shows all values on automatic linear axes; ignoring the axis limits, scale or breaks",
+        ));
+    }
+}
+
 pub(super) fn compile_cumming_estimation(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -365,6 +364,7 @@ pub(super) fn compile_cumming_estimation(
             "insufficient multi-group observations (need at least 2 finite values per group) for estimation plot",
         );
     };
+    warn_ignored_axis_settings(graph, scene);
     let (raw_bounds, eff_bounds, contrast_title) = compute_cumming_bounds(&data);
     let raw_y_title = if graph.spec.y_axis.title == "Y" || graph.spec.y_axis.title.trim().is_empty() {
         String::from("Value")

@@ -417,7 +417,7 @@ impl Map<'_> {
 
 /// Differences between two windows that the design allows, worked out from the typed numbers.
 #[derive(Debug, Default)]
-struct Allowed {
+pub(super) struct Allowed {
     /// Ranges across the value axis (0 to 1) where lines may be missing.
     line_gaps: Vec<(f64, f64)>,
     /// Symbols on the zero line stand for empty bins, not for data.
@@ -481,7 +481,7 @@ fn check_announced(report: &mut Report, case: &str, fig: &Figure, d: &Data, w: &
 }
 
 /// Compare one figure on two windows. Returns `(rule, detail)` per kind of mismatch.
-fn compare(
+pub(super) fn compare(
     wide: &ChartScene,
     ww: &Window,
     narrow: &ChartScene,

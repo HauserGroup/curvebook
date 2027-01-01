@@ -10,7 +10,7 @@ use curvebook_stats::column::summarize_trimmed_mean;
 use curvebook_stats::two_group::{lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, yuen_unpaired_test};
 use curvebook_text::{LocaleNumberPolicy, RichText};
 
-use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
+use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_interval, emit_mapped_polyline, warn_hidden_marks};
 use super::super::{
     find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
 };
@@ -21,7 +21,7 @@ use super::shared::{
     BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, linked_trimmed_bootstrap,
     resolve_bootstrap_distribution, sanitize_ci_bounds, unpaired_diff_ci,
 };
-use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
+use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon, warn_hidden_summary};
 use crate::markers::emit_marker;
 use crate::scales::{compute_segment_tick_values, format_tick_series_rich};
 use crate::scene::{
@@ -177,14 +177,7 @@ pub(super) fn compile_gardner_altman(
     if data.draw_paired_lines && !data.paired_links.is_empty() {
         let slope_stroke = solid_stroke(Rgba8::rgba(95, 105, 118, 165), 0.9, LineDashStyle::Solid);
         for &(va, vb) in &data.paired_links {
-            if let (Some((_, ya)), Some((_, yb))) = (y_axis.map_value(va), y_axis.map_value(vb)) {
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(xa_pt, ya), PointPt::new(xb_pt, yb)),
-                    fill: None,
-                    stroke: Some(slope_stroke),
-                    clip: Some(left_r),
-                });
-            }
+            emit_mapped_polyline(scene, &x_axis, &y_axis, [(0.0, va), (1.0, vb)].into_iter(), slope_stroke);
         }
     }
 
@@ -291,13 +284,8 @@ struct FloatingAxisLayout {
 
 fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, y_axis: &SegmentedAxis, clip: RectPt, color: Rgba8, paired: bool) {
     let ci_stroke = StrokePaint::solid(Rgba8::rgb(25, 28, 34), 1.5);
-    if group.ci_lo.is_finite()
-        && group.ci_hi.is_finite()
-        && group.ci_lo < group.ci_hi
-        && let (Some((_, y_lo_pt)), Some((_, y_hi_pt))) = (y_axis.map_value(group.ci_lo), y_axis.map_value(group.ci_hi))
-    {
-        emit_vertical_whisker(scene, cx, y_lo_pt, y_hi_pt, 3.2, ci_stroke, clip);
-    }
+    emit_interval(scene, y_axis, (group.ci_lo, group.ci_hi), cx, 3.2, ci_stroke, clip);
+    warn_hidden_summary(&mut scene.warnings, y_axis, &group.label, group.mean, "its mark is");
     if let Some((_, y_mean_pt)) = y_axis.map_value(group.mean) {
         if paired {
             let marker = MarkerStyle {
@@ -533,21 +521,15 @@ fn render_floating_difference_axis(
         );
     }
 
-    let mut drew_diff_ci = false;
-    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci
-        && diff_ci_lo.is_finite()
-        && diff_ci_hi.is_finite()
-        && diff_ci_lo < diff_ci_hi
-        && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
-            (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
-        && (y_ci_hi - y_ci_lo).abs() > 1e-6
-    {
-        emit_vertical_whisker(scene, effect_x, y_ci_lo, y_ci_hi, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip);
-        drew_diff_ci = true;
-    }
+    let drew_diff_ci = data.diff_ci.is_some_and(|(lo, hi)| {
+        let anchored = (effect_anchor_value(data, lo), effect_anchor_value(data, hi));
+        emit_interval(scene, y_axis, anchored, effect_x, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip)
+    });
     if let Some((_, y_eff_pt)) = y_axis.map_value(effect_anchor_value(data, data.diff)) {
         let eff_marker = diag_circle_marker(&graph.spec, Rgba8::BLACK, 6.8, 0.9);
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
+    } else {
+        warn_hidden_marks(scene, 1, "estimate of the difference");
     }
 
     let ci_suffix = if drew_diff_ci {

@@ -9,7 +9,7 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, emit_diag_scatter_points, emit_diag_stat_badge, emit_empty_diagnostic,
-    emit_mapped_polyline, emit_segmented_line_pairs, format_diag_p_eq, layout_diag_xy_frame, proportional_axis_pad,
+    emit_mapped_polyline, emit_segmented_line_pairs, format_diag_p_eq, layout_diag_xy_frame, proportional_axis_pad, warn_hidden_marks,
 };
 use super::{
     DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, blocks_raw_fallback_for_linked_result,
@@ -139,6 +139,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
             sorted_bins.iter().map(|&(exp_r, obs_r, _)| (exp_r, obs_r)),
             solid_stroke(cal_color, 1.6, LineDashStyle::Solid),
         );
+        let n_bins = sorted_bins.len();
         let mapped_bins: Vec<_> = sorted_bins
             .into_iter()
             .filter_map(|(exp_r, obs_r, lbl)| match (x_axis.map_value(exp_r), y_axis.map_value(obs_r)) {
@@ -146,6 +147,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
                 _ => None,
             })
             .collect();
+        warn_hidden_marks(scene, n_bins - mapped_bins.len(), "calibration bin");
         let bin_marker = MarkerStyle {
             shape: MarkerShape::Diamond,
             fill_mode: MarkerFillMode::Filled,

@@ -12,6 +12,7 @@ use curvebook_text::RichText;
 
 use super::scatter_common::{
     apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, layout_diag_xy_frame,
+    warn_hidden_marks,
 };
 use super::{find_header_col, find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
@@ -155,8 +156,10 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         ErrorBarSpec { stroke_width_pt: Some(style.error_bar_pt), cap_width_pt: Some(6.4), color: Some(primary), ..ErrorBarSpec::default() };
     let opt_eb =
         ErrorBarSpec { stroke_width_pt: Some(style.error_bar_pt * 1.15), cap_width_pt: Some(6.4), color: Some(accent), ..ErrorBarSpec::default() };
+    let mut hidden = 0_usize;
     for (idx, pt) in pts.iter().enumerate() {
         let (Some((_, px)), Some((y_seg_idx, py))) = (x_axis.map_value(pt.k), y_axis.map_value(pt.gap)) else {
+            hidden += 1;
             continue;
         };
         let is_opt = optimal_k.is_some_and(|ok| (pt.k - ok).abs() <= 1e-6);
@@ -196,6 +199,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
             value_summary: format!("k={}, Gap={} ± {}", format_point_value(pt.k), format_point_value(pt.gap), format_point_value(pt.se)),
         });
     }
+    warn_hidden_marks(scene, hidden, "gap value");
 
     Ok(())
 }

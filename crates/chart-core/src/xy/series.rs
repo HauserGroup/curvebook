@@ -1027,6 +1027,25 @@ fn emit_xy_area_fill(
     }
 }
 
+/// Fill the area between a line through `points` and `baseline`, cut to the axis segments.
+#[doc(hidden)]
+pub fn emit_area_under_line(scene: &mut ChartScene, points: &[(f64, f64)], axes: (&SegmentedAxis, &SegmentedAxis), baseline: f64, fill_color: Rgba8) {
+    let clip = scene.plot_rect_pt;
+    let fill = curvebook_doc::AreaFillSpec { baseline_y: baseline, fill_color };
+    let first = scene.primitives.len();
+    emit_xy_area_fill(scene, fill, None, &[points.to_vec()], axes, (0.0, 0.0), clip);
+    // Start each outline on the baseline, as the scenes of saved V1 figures do.
+    for prim in scene.primitives.iter_mut().skip(first) {
+        if let ScenePrimitive::Path { path, .. } = prim
+            && let [PathCmd::MoveTo(top), .., PathCmd::LineTo(base), PathCmd::Close] = *path.commands.as_slice()
+        {
+            path.commands.truncate(path.commands.len() - 2);
+            path.commands.splice(0..1, [PathCmd::MoveTo(base), PathCmd::LineTo(top)]);
+            path.commands.push(PathCmd::Close);
+        }
+    }
+}
+
 struct XyErrorBarStyle<'a> {
     series_color: Rgba8,
     legacy_v1: bool,
@@ -1157,7 +1176,7 @@ fn render_xy_series(
     let markers_emit_replicates =
         marker_opt.is_some() && !data.replicates.is_empty() && (spec.y_error_bars.is_none() || !data.omitted_small_n_rows.is_empty());
     let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
-    let CollectedXyRuns { data_runs, summary_markers, mut active_accounting } = collect_xy_runs_and_hidden_warnings(
+    let CollectedXyRuns { data_runs, summary_markers, y_hidden, mut active_accounting } = collect_xy_runs_and_hidden_warnings(
         &XyRunCollectCtx { override_idx, x_axis, y_axis, offsets: (dx_data, dx_pt, dy_pt), track_replicates_for_hidden, legacy_v1 },
         spec,
         data,
@@ -1172,7 +1191,7 @@ fn render_xy_series(
         bars_emitted_points = render_xy_bars(
             scene,
             data,
-            &summary_markers,
+            (&summary_markers, &y_hidden),
             &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern },
         );
     }
@@ -1315,7 +1334,7 @@ struct XyBarRenderCtx<'a> {
 fn render_xy_bars(
     scene: &mut ChartScene,
     data: &ExtractedXySeries,
-    summary_markers: &[(PointPt, usize, f64, f64)],
+    (summary_markers, y_hidden): (&[(PointPt, usize, f64, f64)], &[(f64, f64)]),
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
     let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern } = ctx;
@@ -1325,7 +1344,7 @@ fn render_xy_bars(
     let bar_w_pt = if let Some(w) = spec.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0) {
         w
     } else {
-        let mut xs: Vec<f64> = summary_markers.iter().map(|m| m.0.x).collect();
+        let mut xs: Vec<f64> = summary_markers.iter().map(|m| m.0.x).chain(y_hidden.iter().map(|h| h.0)).collect();
         xs.sort_by(f64::total_cmp);
         let min_dx = xs
             .windows(2)
@@ -1341,14 +1360,14 @@ fn render_xy_bars(
     let base_data = crate::xy::resolve_quantity_baseline(y_axis, declared_ratio);
     let border = (border_width_pt.is_finite() && border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
 
-    for &(pt, row, vx, vy) in summary_markers {
+    for (bar_x, vy) in summary_markers.iter().map(|m| (m.0.x, m.3)).chain(y_hidden.iter().copied()) {
         for span in y_axis.bar_spans(base_data, vy) {
             let p0 = span.start_pt + dy_pt;
             let p1 = span.end_pt + dy_pt;
             let y0 = p0.min(p1);
             let y1 = p0.max(p1);
             let seg_clip = if dy_pt == 0.0 { y_axis.segment_clip_rect(clip, span.segment_index) } else { clip };
-            let bar_rect = RectPt::new(pt.x - 0.5 * bar_w_pt, y0, bar_w_pt, (y1 - y0).max(0.5));
+            let bar_rect = RectPt::new(bar_x - 0.5 * bar_w_pt, y0, bar_w_pt, (y1 - y0).max(0.5));
             crate::hatching::emit_patterned_rect(
                 &mut scene.primitives,
                 bar_rect,
@@ -1359,6 +1378,8 @@ fn render_xy_bars(
                 crate::hatching::HatchMetrics::PLOT,
             );
         }
+    }
+    for &(pt, row, vx, vy) in summary_markers {
         push_xy_point_meta(scene, data, pt, bar_w_pt.min(8.0), (row, 0, vx, vy));
     }
 
@@ -1825,6 +1846,8 @@ fn flush_data_run(current: &mut Vec<(f64, f64)>, runs: &mut Vec<Vec<(f64, f64)>>
 struct CollectedXyRuns {
     data_runs: Vec<Vec<(f64, f64)>>,
     summary_markers: Vec<(PointPt, usize, f64, f64)>,
+    /// X position and value of points that only the Y axis hides; a bar may still be partly visible.
+    y_hidden: Vec<(f64, f64)>,
     active_accounting: crate::scene::SeriesDisplayAccounting,
 }
 
@@ -1848,13 +1871,14 @@ fn collect_xy_runs_and_hidden_warnings(
     let mut data_runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut current_data_run: Vec<(f64, f64)> = Vec::new();
     let mut summary_markers: Vec<(PointPt, usize, f64, f64)> = Vec::new();
+    let mut y_hidden: Vec<(f64, f64)> = Vec::new();
     let mut hidden_tracker = XyHiddenTracker::new(data.series_index, &data.label);
 
-    let process_point = |pt: &XyDatum,
-                         current_data_run: &mut Vec<(f64, f64)>,
-                         data_runs: &mut Vec<Vec<(f64, f64)>>,
-                         summary_markers: &mut Vec<(PointPt, usize, f64, f64)>,
-                         hidden_tracker: &mut XyHiddenTracker| {
+    let mut process_point = |pt: &XyDatum,
+                             current_data_run: &mut Vec<(f64, f64)>,
+                             data_runs: &mut Vec<Vec<(f64, f64)>>,
+                             summary_markers: &mut Vec<(PointPt, usize, f64, f64)>,
+                             hidden_tracker: &mut XyHiddenTracker| {
         let shifted_x = pt.x_center + dx_data;
         let x_mapped = x_axis.map_value(shifted_x);
         let y_mapped = y_axis.map_value(pt.y_center);
@@ -1876,8 +1900,13 @@ fn collect_xy_runs_and_hidden_warnings(
         if let (Some((_, px)), Some((_, py))) = (x_mapped, y_mapped) {
             let mapped_pt = PointPt::new(px + dx_pt, py + dy_pt);
             summary_markers.push((mapped_pt, pt.row, pt.x_center, pt.y_center));
-        } else if !track_replicates_for_hidden {
-            hidden_tracker.record_miss(x_axis, y_axis, shifted_x, pt.y_center, x_mapped.is_some(), y_mapped.is_some());
+        } else {
+            if let Some((_, px)) = x_mapped {
+                y_hidden.push((px + dx_pt, pt.y_center));
+            }
+            if !track_replicates_for_hidden {
+                hidden_tracker.record_miss(x_axis, y_axis, shifted_x, pt.y_center, x_mapped.is_some(), y_mapped.is_some());
+            }
         }
     };
 
@@ -1938,5 +1967,5 @@ fn collect_xy_runs_and_hidden_warnings(
     let active_accounting = hidden_tracker
         .structured
         .unwrap_or_else(|| crate::scene::SeriesDisplayAccounting::new(data.series_index, &data.label, crate::scene::DisplayLayerKind::ActivePoints));
-    CollectedXyRuns { data_runs, summary_markers, active_accounting }
+    CollectedXyRuns { data_runs, summary_markers, y_hidden, active_accounting }
 }

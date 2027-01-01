@@ -15,7 +15,8 @@ use curvebook_stats::multivariate::pca_analysis;
 use curvebook_text::RichText;
 
 use super::scatter_common::{
-    apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_horizontal_ref_line, emit_vertical_ref_line, layout_diag_xy_frame,
+    apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_horizontal_ref_line, emit_mapped_polyline, emit_vertical_ref_line,
+    layout_diag_xy_frame, warn_hidden_marks,
 };
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
@@ -468,8 +469,10 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     let scatter_start = scene.primitives.len();
     let mut emitted_count = 0_usize;
     let mut pending_obs_labels: Vec<(f64, f64, &str)> = Vec::new();
+    let mut hidden_scores = 0_usize;
     for sc in &data.scores {
         let (Some((_, px)), Some((_, py))) = (x_axis.map_value(sc.pc1), y_axis.map_value(sc.pc2)) else {
+            hidden_scores += 1;
             continue;
         };
         let col = if data.group_names.is_empty() {
@@ -492,6 +495,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             value_summary: format!("{}: PC1={}, PC2={}", sc.label, format_point_value(sc.pc1), format_point_value(sc.pc2)),
         });
     }
+    warn_hidden_marks(scene, hidden_scores, "point");
     scene.record_scatter_layer_if_dense(&graph.spec, "pca-scores", scatter_start, emitted_count, r, Some(r));
     for (px, py, label) in pending_obs_labels {
         let lbl_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(label), style.pca_obs_label_pt, typography, None).width_pt;
@@ -517,14 +521,20 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
 
     // 3. Scaled variable loading vectors (shared F2.12 arrow routine + variable labels).
     let arrow_color = Rgba8::rgb(204, 51, 51);
-    if let (Some((_, ox)), Some((_, oy))) = (x_axis.map_value(0.0), y_axis.map_value(0.0)) {
-        let origin = PointPt::new(ox, oy);
+    let origin_pt = x_axis.map_value(0.0).zip(y_axis.map_value(0.0)).map(|((_, ox), (_, oy))| PointPt::new(ox, oy));
+    let mut cut_loadings = 0_usize;
+    {
         for load in &data.loadings {
             let lx = load.pc1 * arrow_scale;
             let ly = load.pc2 * arrow_scale;
-            let (Some((_, tx)), Some((_, ty))) = (x_axis.map_value(lx), y_axis.map_value(ly)) else {
+            let (Some(origin), Some((_, tx)), Some((_, ty))) = (origin_pt, x_axis.map_value(lx), y_axis.map_value(ly)) else {
+                // Keep the part on the axes, without an arrow head: its tip or its start is elsewhere.
+                let shaft = solid_stroke(arrow_color, style.arrow_pt, LineDashStyle::Solid);
+                emit_mapped_polyline(scene, &x_axis, &y_axis, [(0.0, 0.0), (lx, ly)].into_iter(), shaft);
+                cut_loadings += 1;
                 continue;
             };
+            let PointPt { x: ox, y: oy } = origin;
             let tip = PointPt::new(tx, ty);
             let dx = tx - ox;
             let dy = ty - oy;
@@ -581,6 +591,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             }
         }
     }
+
+    warn_hidden_marks(scene, cut_loadings, "loading arrow with its tip or origin");
 
     // 4. Compact group legend when categorical groups colored the score points.
     if !data.group_names.is_empty() && graph.spec.legend.visible {

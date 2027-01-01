@@ -26,9 +26,9 @@ pub use segmented_axis::{
 pub(crate) use segmented_axis::{
     YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, preview_y_ticks_for_axis, resolve_data_sheet, stroke_with_dash,
 };
-#[doc(hidden)]
-pub use series::compile_xy_graph_with_options_and_typography;
 pub use series::{compile_xy_graph, compile_xy_graph_with_options};
+#[doc(hidden)]
+pub use series::{compile_xy_graph_with_options_and_typography, emit_area_under_line};
 pub(crate) use summary_stats::summarize_subcells;
 #[doc(hidden)]
 pub use summary_stats::{AxisErrorTarget, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar};

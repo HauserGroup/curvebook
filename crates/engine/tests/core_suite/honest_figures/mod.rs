@@ -11,6 +11,7 @@
 pub mod axis_window;
 mod labels_and_legends;
 mod layouts;
+mod other_families;
 mod shapes_and_tables;
 
 use std::collections::BTreeMap;
