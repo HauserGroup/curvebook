@@ -1,6 +1,6 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 5 of 6, verifying all four fixes · updated 18:50:01 CET · deadline 22:08:12 CET\
+**Now:** step 6 of 6, recording coverage and preparing the draft · updated 19:23:43 CET · deadline 22:08:12 CET\
 **So far:** guard proven on 12 of 19 known bugs · 4 found, 4 fixed\
 **Decisions for you:** 1. Authorize sending the production-source snapshot to a named Codex model service for independent review?
 
@@ -58,6 +58,17 @@
 
 - 18:48:26 The existing live MCP contract expects an explicit 300 DPI in the forwarded request when no pixel dimensions or DPI are supplied. Preserved that case and kept DPI absent for width-only requests.
 - 18:50:01 `cargo test --offline --locked --no-fail-fast -p curvebook-mcp --lib --test mcp_suite export -- --nocapture` reported `9 passed; 0 failed; finished in 0.40s` for MCP unit tests and `42 passed; 0 failed; finished in 6.74s` for MCP integration tests. The quick gate confirmed the generated command reference (155 commands). Local review complete.
+
+- 18:52:39 First `cargo xtask ci quick` exited 1 in Clippy after the policy phase verified 155 commands, six schemas, 45 crate layers, assets, licenses and localization. Clippy rejected inconsistent digit grouping in `45_678.9375`. Changed it to the equivalent `45_678.937_5` and restarted the quick gate from the full current diff.
+
+- 18:56:33 The second `cargo xtask ci quick` passed policy and Clippy with `-D warnings`. Its nextest stage is building the test targets in the six changed packages, including MCP.
+
+- 18:59:14 Nextest started 3,671 tests across 20 binaries with 11 tests and two binaries filtered by the quick profile. More than 1,180 have passed so far, including CLI print-size and result-header regressions.
+
+- 19:00:47 Nextest reported unrelated-looking failures, including two MCP loopback bind errors and desktop clipboard or tab-layout assertions. Started a detached baseline checkout at 00356144e to verify the failures before classifying them.
+- 19:01:51 A targeted `cargo nextest run --profile ci --locked --no-fail-fast -p curvebook-mcp --test mcp_suite -E <CB-1663 or CB-1664>` rerun with loopback access reported `2 passed, 147 skipped` in 0.345s. The nextest run has reported nine failures so far. The sandboxed baseline rerun selects those exact nine tests.
+
+- 19:23:43 Step 5 complete. The second `cargo xtask ci quick` completed policy and Clippy and nextest reported `3671 tests run: 3662 passed, 9 failed, 11 skipped` in 235.850s. All new export regressions passed. In the untouched 00356144e checkout, `cargo nextest run --profile ci --locked --no-fail-fast -p curvebook-mcp -p curvebook-ui-egui --features curvebook-ui-egui/bundled-fonts,curvebook-ui-egui/test-support --test mcp_suite --test ui_shell_suite -E <the same nine exact test names>` reported `9 tests run: 0 passed, 9 failed, 1080 skipped` in 0.625s. The two sandboxed loopback failures passed with loopback access. The seven desktop clipboard/tab failures reproduced unchanged in the baseline. [Baseline hosted CI was already red](https://github.com/HauserGroup/curvebook/actions/runs/53167924060). Step 6 starts with marking the class partial and opening the draft.
 
 ## Findings
 

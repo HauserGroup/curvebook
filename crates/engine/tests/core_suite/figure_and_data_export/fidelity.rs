@@ -115,7 +115,7 @@ fn results_with_footnotes() -> Session {
     result.provenance =
         ResultProvenance::Imported { source_format: "external".into(), original_kind_label: "Summary".into(), reason: "Saved snapshot".into() };
     result.status = ResultStatus::ImportedStale;
-    for (idx, value) in [12_345.625, -23_456.125, 45_678.9375].into_iter().enumerate() {
+    for (idx, value) in [12_345.625, -23_456.125, 45_678.937_5].into_iter().enumerate() {
         result.tabs.push(ResultTab {
             id: format!("tab-{idx}"),
             title: format!("Estimate {idx}"),
