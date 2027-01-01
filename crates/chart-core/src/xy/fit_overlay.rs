@@ -259,7 +259,7 @@ pub(super) fn render_fitted_curve_overlay(
                     rich: RichText::plain("extrap."),
                     anchor_pt: PointPt::new(lx, ly),
                     anchor: align,
-                    font_size_pt: 7.0,
+                    font_size_pt: 7.0, // design-token-exempt: micro extrapolation boundary annotation label
                     rotation_deg: 0.0,
                     color: target.color,
                 }));
@@ -592,7 +592,7 @@ fn emit_extrapolated_midpoint_markers(
         size_pt: 6.0,
         fill_color: Rgba8::TRANSPARENT,
         stroke_color: target.color,
-        stroke_width_pt: 1.25,
+        stroke_width_pt: target.fit_curve_pt.max(1.0),
     };
     for mp in midpoints {
         if !mp.x.is_finite() {
@@ -626,7 +626,7 @@ fn emit_extrapolated_midpoint_markers(
             rich: RichText::plain(label),
             anchor_pt: PointPt::new(lx.clamp_or_lo(target.clip.x + 2.0, (target.clip.right() - 2.0).max(target.clip.x + 2.0)), py - 4.0),
             anchor,
-            font_size_pt: 7.0,
+            font_size_pt: 7.0, // design-token-exempt: micro extrapolated midpoint callout label
             rotation_deg: 0.0,
             color: target.color,
         }));
