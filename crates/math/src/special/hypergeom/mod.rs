@@ -5,6 +5,8 @@
 //! - NIST Digital Library of Mathematical Functions (DLMF), Ch. 13 (Confluent Hypergeometric
 //!   Functions) and Ch. 15 (Hypergeometric Function), `https://dlmf.nist.gov/13`,
 //!   `https://dlmf.nist.gov/15`.
+//! - Gil, A., Segura, J., & Temme, N. M. (2007). *Numerical Methods for Special Functions*.
+//!   SIAM, §6.6.2 & §6.7.2 (pp. 183–188, Alg. 6.2, eqs. 6.73–6.74).
 //! - Pearson, J. W., Olver, S., & Porter, M. A. (2017). Numerical methods for the computation of
 //!   the confluent and Gauss hypergeometric functions. *Numerical Algorithms*, 74(3), 821-866.
 //!   `doi:10.1007/s11075-016-0173-0`.
@@ -375,21 +377,100 @@ mod tests {
 
     #[test]
     fn hyp2f1_rejects_unconverged_extreme_parameter_integrals() {
+        // oracle: analytical (DLMF §15.12; Gil, Segura & Temme 2007, §6.7.2, eqs. 6.73-6.74)
         // Large-parameter limit: 2F1(1, b; k*b; x) -> 1 / (1 - x / k) as b -> inf (DLMF §15.12).
-        // Moderate large parameter b = 1e8 still converges accurately.
+        // Moderate and extreme a = 1 parameters converge accurately via Gauss's continued fraction.
         let ok_val = hyp2f1(1.0, 1e8, 2e8, 0.9).unwrap();
         let limit_2 = 1.0 / (1.0 - 0.9 / 2.0);
         assert!((ok_val - limit_2).abs() <= 1e-7 * limit_2, "hyp2f1(1, 1e8, 2e8, 0.9)={ok_val}, limit={limit_2}");
 
-        // Extreme parameters where the fixed-depth trapezoidal rule does not settle must return
-        // NotConverged rather than silently returning an inaccurate estimate.
+        for &(b, c, k) in &[(1e12_f64, 2e12_f64, 2.0_f64), (1e13_f64, 3e13_f64, 3.0_f64)] {
+            let limit = 1.0 / (1.0 - 0.9 / k);
+            let got = hyp2f1(1.0, b, c, 0.9).unwrap();
+            assert!((got - limit).abs() <= 1e-12 * limit, "hyp2f1(1, {b:e}, {c:e}, 0.9)={got:.16}, limit={limit:.16}");
+            // Symmetric argument order must match identically.
+            assert_eq!(hyp2f1(b, 1.0, c, 0.9).unwrap(), got);
+        }
+
+        // Non-`a = 1` extreme parameters where the fixed-depth Euler trapezoidal rule does not
+        // settle must still return NotConverged rather than silently returning an inaccurate estimate.
         for &(b, c) in &[(1e12_f64, 2e12_f64), (1e13_f64, 3e13_f64)] {
-            let res = hyp2f1(1.0, b, c, 0.9);
+            let res = hyp2f1(1.5, b, c, 0.9);
             assert!(
                 matches!(res, Err(crate::error::MathError::NotConverged { .. })),
-                "expected NotConverged for hyp2f1(1, {b:e}, {c:e}, 0.9), got {res:?}"
+                "expected NotConverged for hyp2f1(1.5, {b:e}, {c:e}, 0.9), got {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn hyp2f1_a1_gauss_cf_handles_extreme_negative_and_super_c_parameters() {
+        // oracle: analytical (DLMF §15.4.1, §15.4.5, §15.12; Gil, Segura & Temme 2007, §6.7.2)
+        // Closed-form identities across full real domain including near-1 and large negative x.
+        for &x in &[-50.0_f64, -5.0, -0.75, 0.5, 0.9, 0.99] {
+            let expected = -((-x).ln_1p()) / x;
+            let got = hyp2f1(1.0, 1.0, 2.0, x).unwrap();
+            assert!((got - expected).abs() <= 1e-12 * expected.abs(), "2F1(1,1;2;{x}): got={got:.16} vs {expected:.16}");
+        }
+        for &u in &[0.25_f64, 1.0, 3.0, 10.0] {
+            let expected = u.atan() / u;
+            let got = hyp2f1(1.0, 0.5, 1.5, -(u * u)).unwrap();
+            assert!((got - expected).abs() <= 1e-12 * expected.abs(), "2F1(1,0.5;1.5;-u^2) at u={u}: got={got:.16} vs {expected:.16}");
+        }
+
+        // Large b, c ~ 1e12..1e200 across positive b < c, b > c (with b*x < c), negative b,
+        // non-integer c - 1 - b, and negative x (via Pfaff transform into hyp2f1_near_one_scaled).
+        for &(b, c, x) in &[
+            (1e12_f64, 2e12_f64, 0.9_f64),
+            (1e12, 2e12 + 0.5, 0.9),
+            (1e200, 2e200, 0.9),
+            (1e200, 3e200, 0.95),
+            (1.05e12, 1e12, 0.9),
+            (-1e12 - 0.5, 2e12, 0.9),
+            (-2e12 - 0.5, 1e12, 0.9),
+            (1e12, 2e12, -5.0),
+        ] {
+            let limit = 1.0 / (1.0 - (b / c) * x);
+            let got = hyp2f1(1.0, b, c, x).unwrap();
+            let tol = if b.abs().max(c) >= 1e150 { 1e-13 } else { 1e-10 };
+            assert!((got - limit).abs() <= tol * limit.abs(), "hyp2f1(1, {b:e}, {c:e}, {x}): got={got:.16} vs {limit:.16}");
+        }
+
+        // Moderate b > c (both exact rational b = c + 1 and non-integer b > c with b*x >= c) must
+        // stay accurate without Gauss CF false convergence.
+        let got_super_int = hyp2f1(1.0, 11.0, 10.0, 0.9).unwrap();
+        let exp_super_int = (1.0 - 0.9 * (9.0 / 10.0)) / (0.1_f64 * 0.1_f64);
+        assert!((got_super_int - exp_super_int).abs() <= 1e-12 * exp_super_int);
+        // 2F1(1, 3.5; 2; 0.9) via exact DLMF §15.8.4 closed form:
+        // = Gamma(2)Gamma(-2.5)/(Gamma(1)Gamma(-1.5)) * 2F1(1,3.5;3.5;0.1) + Gamma(2)Gamma(2.5)/(Gamma(1)Gamma(3.5)) * 0.1^{-2.5} * 2F1(1,-1.5;-1.5;0.1)
+        // = (-1 / 2.5) * (1 - 0.1)^{-1} + (1 / 2.5) * 0.1^{-2.5} * 0.9^{-1}
+        let exp_super_nonint = (-0.4 + 0.4 * 0.1_f64.powf(-2.5)) / 0.9;
+        let got_super_nonint = hyp2f1(1.0, 3.5, 2.0, 0.9).unwrap();
+        assert!(
+            (got_super_nonint - exp_super_nonint).abs() <= 1e-12 * exp_super_nonint,
+            "hyp2f1(1, 3.5, 2, 0.9): got={got_super_nonint:.16} vs {exp_super_nonint:.16}"
+        );
+
+        // Negative b with moderate c: 2F1(1, -2.5; 1.5; 0.9) via exact DLMF §15.8.4 closed form:
+        // c - a - b = 3 is integer; cross-check against Euler integral identity 2F1(1, -2.5; 1.5; x)
+        // = 0.5 * int_0^1 (1 - t)^{-0.5} (1 - x t)^{2.5} dt, or exact DLMF §15.8.10 / recurrence:
+        // Check contiguous identity (DLMF §15.5.11): (c - b) F(1, b - 1; c; x) + (2b - c + (1 - b) x) F(1, b; c; x) - b (1 - x) F(1, b + 1; c; x) = 0.
+        let b_neg = -2.5_f64;
+        let c_neg = 1.5_f64;
+        let x_neg = 0.9_f64;
+        let f_m = hyp2f1(1.0, b_neg - 1.0, c_neg, x_neg).unwrap();
+        let f_0 = hyp2f1(1.0, b_neg, c_neg, x_neg).unwrap();
+        let f_p = hyp2f1(1.0, b_neg + 1.0, c_neg, x_neg).unwrap();
+        let residual = (c_neg - b_neg) * f_m + (2.0 * b_neg - c_neg + (1.0 - b_neg) * x_neg) * f_0 - b_neg * (1.0 - x_neg) * f_p;
+        assert!(residual.abs() <= 1e-12, "contiguous identity residual={residual:e}");
+
+        // Work-budget enforcement through public hyp2f1 hitting Gauss CF fast path.
+        let (res, used, exceeded) = crate::special::work_budget::with_math_work_budget(1, || hyp2f1(1.0, 1e12, 2e12, 0.9));
+        assert!(exceeded && used >= 1, "tight work budget must abort hyp2f1 Gauss CF");
+        assert!(matches!(
+            res,
+            Err(crate::error::MathError::NotConverged { algorithm, .. }) if algorithm == crate::special::work_budget::WORK_BUDGET_ALGORITHM
+        ));
     }
 
     #[test]

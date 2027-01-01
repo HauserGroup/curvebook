@@ -1,6 +1,10 @@
 //! Gauss hypergeometric function `hyp2f1` (`2F1(a, b; c; x)`).
 //!
-//! Reference: NIST DLMF Ch. 15 (`https://dlmf.nist.gov/15`), Pearson, Olver & Porter (2017).
+//! References:
+//! - NIST DLMF Ch. 15 (`https://dlmf.nist.gov/15`).
+//! - Pearson, Olver & Porter (2017).
+//! - Gil, A., Segura, J., & Temme, N. M. (2007). *Numerical Methods for Special Functions*.
+//!   SIAM, §6.6.2 & §6.7.2 (pp. 183–188, Alg. 6.2, eqs. 6.73–6.74).
 
 use crate::SafeClamp;
 use crate::error::MathError;
@@ -464,6 +468,47 @@ fn hyp2f1_near_one_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_p
         return Ok(signed_exp(ln_pre - a * one_minus_x.ln(), 1.0));
     }
 
+    let gauss_cf_p = if c > 0.0 {
+        if a == 1.0 {
+            Some(b)
+        } else if b == 1.0 {
+            Some(a)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Fast path: when one numerator parameter is 1 and parameters are large, Gauss's continued
+    // fraction (Gil, Segura & Temme 2007, §6.7.2, eqs. 6.73-6.74) converges in a handful of steps
+    // where DLMF §15.8.4 (with huge negative `1 - d`) and tanh-sinh Euler quadrature fail.
+    let mut tried_gauss_cf = false;
+    if let Some(p) = gauss_cf_p
+        && p.abs().max(c) >= 1e3
+    {
+        tried_gauss_cf = true;
+        if let Some(val) = hyp2f1_a1_gauss_cf(p, c, x, ln_pre)? {
+            return Ok(val);
+        }
+    }
+
+    let euler_or_cf = |tried_cf: bool| -> Result<f64, MathError> {
+        match hyp2f1_near_one_euler_or_shift(a, b, c, x, one_minus_x, ln_pre, 0) {
+            Ok(val) => Ok(val),
+            Err(err @ MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
+                if !tried_cf
+                    && let Some(p) = gauss_cf_p
+                    && let Some(val) = hyp2f1_a1_gauss_cf(p, c, x, ln_pre)?
+                {
+                    return Ok(val);
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
+    };
+
     let d = c - a - b;
     let m_round = d.round();
     let dist_to_int = (d - m_round).abs();
@@ -503,7 +548,7 @@ fn hyp2f1_near_one_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_p
         let total = term1 + term2;
         let peak = term1.abs().max(term2.abs());
         if peak > 0.0 && total.abs() < 1e-6 * peak {
-            return hyp2f1_near_one_euler_or_shift(a, b, c, x, one_minus_x, ln_pre, 0);
+            return euler_or_cf(tried_gauss_cf);
         }
         return Ok(total);
     }
@@ -524,7 +569,7 @@ fn hyp2f1_near_one_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_p
 
     // Near-integer `d` (or huge integer `|m| > 2000`): endpoint-safe tanh-sinh Euler integral
     // with exact Gauss contiguous lifting when `(a, b, c)` lies outside both Euler strips.
-    hyp2f1_near_one_euler_or_shift(a, b, c, x, one_minus_x, ln_pre, 0)
+    euler_or_cf(tried_gauss_cf)
 }
 
 /// Exact integer `d = c - a - b = m` logarithmic connection formula near `x = 1` (DLMF §15.8.10)
@@ -795,9 +840,204 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
     Ok(signed_exp(ln_int, 1.0))
 }
 
+/// Evaluate `exp(ln_pre) * 2F1(1, p; c; x)` via Gauss's continued fraction and the modified
+/// Lentz algorithm (Gil, Segura & Temme 2007, SIAM, §6.6.2 Alg. 6.2, §6.7.2 eqs. 6.73–6.74).
+///
+/// Setting `(a_cf, b_cf, c_cf) = (p, 0, c - 1)` in eqs. (6.73)–(6.74) yields
+/// `2F1(1, p; c; x) = 1 / (1 - a_1 x / (1 - a_2 x / (1 - a_3 x / ...)))` with:
+/// - `a_1 = p / c`
+/// - `a_{2n+2} = ((n + 1) / (c + 2n)) * ((c - p + n) / (c + 2n + 1))` for `n >= 0`
+/// - `a_{2n+3} = ((p + n + 1) / (c + 2n + 1)) * ((c + n) / (c + 2n + 2))` for `n >= 0`.
+///
+/// Returns `Ok(None)` when outside the stable domain (`c <= 0`, `x >= 1`, interior-peak regime
+/// `p > 0, x > 0, (p / c) * x >= 1`, non-finite intermediates, severe Lentz cancellation, or
+/// non-convergence within the iteration cap) so the caller can fall back cleanly. Always
+/// propagates work-budget exhaustion (`WORK_BUDGET_ALGORITHM`).
+fn hyp2f1_a1_gauss_cf(p: f64, c: f64, x: f64, ln_pre: f64) -> Result<Option<f64>, MathError> {
+    const MAX_GAUSS_CF_PAIRS: usize = 1_024;
+    const TINY: f64 = 1e-300;
+    const LENTZ_CANC_LIMIT: f64 = 1e4;
+
+    if !p.is_finite() || !c.is_finite() || !x.is_finite() || !ln_pre.is_finite() || c <= 0.0 || x >= 1.0 {
+        return Ok(None);
+    }
+    if x == 0.0 || p == 0.0 {
+        return Ok(Some(signed_exp(ln_pre, 1.0)));
+    }
+
+    let a1 = p / c;
+    if !a1.is_finite() {
+        return Ok(None);
+    }
+    let u1 = -a1 * x;
+    if !u1.is_finite() {
+        return Ok(None);
+    }
+    // When `p > 0`, `x > 0`, and `(p / c) * x >= 1`, the Euler integrand develops an interior
+    // exponential peak; Gauss's CF either crosses approximant poles with severe cancellation or
+    // falsely settles on the subdominant negative branch `1 / (1 - (p / c) * x)`.
+    if p > 0.0 && x > 0.0 && u1 <= -1.0 {
+        return Ok(None);
+    }
+
+    let denom1 = 1.0 + u1;
+    if !denom1.is_finite() || denom1.abs() < TINY {
+        return Ok(None);
+    }
+    let mut max_canc = u1.abs() / denom1.abs();
+    if max_canc > LENTZ_CANC_LIMIT {
+        return Ok(None);
+    }
+
+    let mut d = 1.0 / denom1;
+    let mut cf_c = 1.0_f64;
+    let mut h = d;
+    let mut ln_scale = 0.0_f64;
+    let mut prev_clamped = false;
+    let cp = c - p;
+    let tol = 0.5 * f64::EPSILON;
+
+    let finalize = |h: f64, ln_scale: f64| -> Option<f64> {
+        if !h.is_finite() || h == 0.0 {
+            return None;
+        }
+        if ln_pre == 0.0 && ln_scale == 0.0 { Some(h) } else { Some(signed_exp(ln_pre + ln_scale + h.abs().ln(), h.signum())) }
+    };
+
+    for n in 0..MAX_GAUSS_CF_PAIRS {
+        charge_math_work_step()?;
+        let nf = n as f64;
+        let d1 = c + 2.0 * nf;
+        let d2 = d1 + 1.0;
+        let d3 = d1 + 2.0;
+
+        // Even step k = 2n + 2: a_{2n+2} = ((n + 1) / (c + 2n)) * ((c - p + n) / (c + 2n + 1)).
+        // Avoid `c - p` overflow when `c` and `-p` are both near `f64::MAX` while preserving
+        // the exact Sterbenz difference `c - p` whenever it is finite.
+        let r_even2 = if cp.is_finite() { (cp + nf) / d2 } else { (c / d2) - (p / d2) + (nf / d2) };
+        if r_even2 == 0.0 {
+            if prev_clamped || max_canc > LENTZ_CANC_LIMIT {
+                return Ok(None);
+            }
+            return Ok(finalize(h, ln_scale));
+        }
+        let u_even = -(((nf + 1.0) / d1) * r_even2) * x;
+        if !u_even.is_finite() {
+            return Ok(None);
+        }
+        if u_even == 0.0 {
+            if prev_clamped || max_canc > LENTZ_CANC_LIMIT {
+                return Ok(None);
+            }
+            return Ok(finalize(h, ln_scale));
+        }
+
+        let td_e = u_even * d;
+        let mut de = 1.0 + td_e;
+        let mut clamped_e = false;
+        if !de.is_finite() {
+            return Ok(None);
+        }
+        if de.abs() < TINY {
+            de = TINY;
+            clamped_e = true;
+        } else {
+            max_canc = max_canc.max(td_e.abs() / de.abs());
+        }
+        d = 1.0 / de;
+
+        let tc_e = u_even / cf_c;
+        let mut ce = 1.0 + tc_e;
+        if !ce.is_finite() {
+            return Ok(None);
+        }
+        if ce.abs() < TINY {
+            ce = TINY;
+            clamped_e = true;
+        } else {
+            max_canc = max_canc.max(tc_e.abs() / ce.abs());
+        }
+        cf_c = ce;
+        let delta_even = cf_c * d;
+        h *= delta_even;
+        if !h.is_finite() {
+            return Ok(None);
+        }
+        if h.abs() > 1e150 {
+            h *= SCALE_DN;
+            ln_scale += super::LN_SCALE;
+        } else if h.abs() > 0.0 && h.abs() < 1e-150 {
+            h *= SCALE_UP;
+            ln_scale -= super::LN_SCALE;
+        }
+
+        // Odd step k = 2n + 3: a_{2n+3} = ((p + n + 1) / (c + 2n + 1)) * ((c + n) / (c + 2n + 2)).
+        let u_odd = -(((p + nf + 1.0) / d2) * ((c + nf) / d3)) * x;
+        if !u_odd.is_finite() {
+            return Ok(None);
+        }
+        if u_odd == 0.0 {
+            if clamped_e || max_canc > LENTZ_CANC_LIMIT {
+                return Ok(None);
+            }
+            return Ok(finalize(h, ln_scale));
+        }
+
+        let td_o = u_odd * d;
+        let mut do_val = 1.0 + td_o;
+        let mut clamped_o = false;
+        if !do_val.is_finite() {
+            return Ok(None);
+        }
+        if do_val.abs() < TINY {
+            do_val = TINY;
+            clamped_o = true;
+        } else {
+            max_canc = max_canc.max(td_o.abs() / do_val.abs());
+        }
+        d = 1.0 / do_val;
+
+        let tc_o = u_odd / cf_c;
+        let mut co = 1.0 + tc_o;
+        if !co.is_finite() {
+            return Ok(None);
+        }
+        if co.abs() < TINY {
+            co = TINY;
+            clamped_o = true;
+        } else {
+            max_canc = max_canc.max(tc_o.abs() / co.abs());
+        }
+        cf_c = co;
+        let delta_odd = cf_c * d;
+        h *= delta_odd;
+        if !h.is_finite() {
+            return Ok(None);
+        }
+        if h.abs() > 1e150 {
+            h *= SCALE_DN;
+            ln_scale += super::LN_SCALE;
+        } else if h.abs() > 0.0 && h.abs() < 1e-150 {
+            h *= SCALE_UP;
+            ln_scale -= super::LN_SCALE;
+        }
+
+        if max_canc > LENTZ_CANC_LIMIT {
+            return Ok(None);
+        }
+        if !clamped_e && !clamped_o && (delta_even - 1.0).abs() <= tol && (delta_odd - 1.0).abs() <= tol {
+            return Ok(finalize(h, ln_scale));
+        }
+        prev_clamped = clamped_o;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{hyp2f1, hyp2f1_polynomial_dd};
+    use super::{hyp2f1, hyp2f1_a1_gauss_cf, hyp2f1_polynomial_dd};
+    use crate::error::MathError;
+    use crate::special::work_budget::{WORK_BUDGET_ALGORITHM, with_math_work_budget};
 
     #[test]
     fn hyp2f1_polynomial_dd_resolves_severe_cancellation_against_closed_form() {
@@ -811,5 +1051,49 @@ mod tests {
         assert!((via_public - expected).abs() <= 1e-12 * expected.abs(), "hyp2f1(-12, 2; 1; 0.9): got {via_public:e} vs {expected:e}");
         let via_dd = hyp2f1_polynomial_dd(n, 2.0, 1.0, x, 0.0).unwrap().expect("dd polynomial must succeed");
         assert!((via_dd - expected).abs() <= 1e-13 * expected.abs(), "hyp2f1_polynomial_dd: got {via_dd:e} vs {expected:e}");
+    }
+
+    #[test]
+    fn hyp2f1_a1_gauss_cf_matches_closed_forms_and_guards_unstable_regimes() {
+        // oracle: analytical (Gil, Segura & Temme 2007, §6.7.2, eqs. 6.73-6.74; DLMF §15.4.1, §15.4.5, §15.12)
+        // 2F1(1, 1; 2; x) = -ln(1 - x) / x
+        for &x in &[-50.0_f64, -5.0, -0.75, 0.5, 0.9, 0.99] {
+            let expected = -((-x).ln_1p()) / x;
+            let got = hyp2f1_a1_gauss_cf(1.0, 2.0, x, 0.0).unwrap().expect("CF must converge for 2F1(1,1;2;x)");
+            assert!((got - expected).abs() <= 1e-13 * expected.abs(), "2F1(1,1;2;{x}): got={got:.16} vs {expected:.16}");
+        }
+        // 2F1(1, 0.5; 1.5; -u^2) = atan(u) / u
+        for &u in &[0.25_f64, 1.0, 3.0, 10.0] {
+            let expected = u.atan() / u;
+            let got = hyp2f1_a1_gauss_cf(0.5, 1.5, -(u * u), 0.0).unwrap().expect("CF must converge for atan(u)/u");
+            assert!((got - expected).abs() <= 1e-13 * expected.abs(), "atan({u})/{u}: got={got:.16} vs {expected:.16}");
+        }
+        // Exact rational termination p = c + 1: 2F1(1, c + 1; c; x) = (1 - x)^{-2} * (1 - ((c - 1) / c) * x)
+        // when p * x < c (e.g. c = 10, p = 11, x = 0.9 -> p*x = 9.9 < 10).
+        let expected_rat = (1.0 - 0.9 * (9.0 / 10.0)) / (0.1_f64 * 0.1_f64);
+        let got_rat = hyp2f1_a1_gauss_cf(11.0, 10.0, 0.9, 0.0).unwrap().expect("CF must terminate for p=c+1");
+        assert!((got_rat - expected_rat).abs() <= 1e-13 * expected_rat.abs(), "got={got_rat} vs {expected_rat}");
+
+        // Huge overflow-prone parameters (including c - p > f64::MAX when p = -1e308, c = 1e308).
+        let got_huge_pos = hyp2f1_a1_gauss_cf(0.5e308, 1.0e308, 0.9, 0.0).unwrap().expect("CF must handle 1e308");
+        let exp_huge_pos = 1.0 / (1.0 - 0.45);
+        assert!((got_huge_pos - exp_huge_pos).abs() <= 1e-14 * exp_huge_pos);
+        let got_huge_neg = hyp2f1_a1_gauss_cf(-1.0e308, 1.0e308, 0.9, 0.0).unwrap().expect("CF must avoid c-p overflow");
+        let exp_huge_neg = 1.0 / (1.0 + 0.9);
+        assert!((got_huge_neg - exp_huge_neg).abs() <= 1e-14 * exp_huge_neg);
+
+        // Unstable interior-peak regime (p > 0, x > 0, p * x >= c), invalid c <= 0, x >= 1, and tiny subnormal c
+        // must safely return Ok(None) rather than falsely converging or producing NaN.
+        assert_eq!(hyp2f1_a1_gauss_cf(2e12, 1e12, 0.9, 0.0).unwrap(), None);
+        assert_eq!(hyp2f1_a1_gauss_cf(50.5, 10.0, 0.9, 0.0).unwrap(), None);
+        assert_eq!(hyp2f1_a1_gauss_cf(1.0, 0.0, 0.5, 0.0).unwrap(), None);
+        assert_eq!(hyp2f1_a1_gauss_cf(1.0, -2.5, 0.5, 0.0).unwrap(), None);
+        assert_eq!(hyp2f1_a1_gauss_cf(1.0, 2.0, 1.0, 0.0).unwrap(), None);
+        assert_eq!(hyp2f1_a1_gauss_cf(1.0, f64::from_bits(1), 0.9, 0.0).unwrap(), None);
+
+        // Scoped work-budget enforcement must abort immediately and propagate WORK_BUDGET_ALGORITHM.
+        let (res, _used, exceeded) = with_math_work_budget(1, || hyp2f1_a1_gauss_cf(1e12, 2e12, 0.9, 0.0));
+        assert!(exceeded, "1-step work budget must trigger on multi-step Gauss CF");
+        assert!(matches!(res, Err(MathError::NotConverged { algorithm, .. }) if algorithm == WORK_BUDGET_ALGORITHM));
     }
 }
