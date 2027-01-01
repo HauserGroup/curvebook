@@ -230,10 +230,11 @@ fn weighted_residuals_and_omitted_rows_respect_legacy_v1_and_rerank_qq_subsets()
     doc.add_data_sheet(ds.clone())?;
     doc.add_result_sheet(fit_w.clone())?;
 
-    // UnifiedV1 (non-legacy): ResidualPlot uses Weighted Residual and warns about omitted row.
+    // UnifiedV1 (non-legacy) with explicit Weighted selection: ResidualPlot uses Weighted Residual and warns about omitted row.
     let mut g_unified = linked_diag_graph("g-w-unified", &ds, &fit_w.id, DiagnosticPlotKind::ResidualPlot);
     g_unified.spec.y_axis.title = String::from("Y");
     g_unified.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
+    g_unified.spec.residual_y_kind = Some(curvebook_doc::ResidualPlotKind::Weighted);
     let sc_u = compile_graph(&g_unified, &doc)?;
     assert_eq!(sc_u.plotted_points.len(), 6);
     assert!(sc_u.warnings.iter().any(|w| w.code == "diagnostic_rows_omitted"), "warnings: {:?}", sc_u.warnings);

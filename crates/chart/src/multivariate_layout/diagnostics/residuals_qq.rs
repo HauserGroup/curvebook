@@ -183,14 +183,21 @@ pub(in crate::multivariate_layout) fn compile_residual_plot(
     Ok(())
 }
 
-fn extract_residuals_tab_with_labels(res: &ResultSheet, tab: &ResultTab, graph: &GraphSheet, doc: &ProjectDocument) -> ExtractedResiduals {
+fn extract_residuals_tab_with_labels(
+    res: &ResultSheet,
+    tab: &ResultTab,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    legacy_v1: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> ExtractedResiduals {
     let headers = &tab.column_headers;
     let ds_col = find_dataset_col(headers);
     let pred_x_col = find_header_col(headers, |h| h == "x" || h == "predictor (x)" || h == "predictor");
     // Respect persisted residual_x_axis / residual_y_kind choices (`F2.11`, `VP4.4`):
     // None defaults to FittedValue / Raw so saved graphs remain unchanged.
     let want_predictor_x = graph.spec.residual_x_axis == Some(ResidualPlotXAxis::Predictor);
-    let want_weighted_y = graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
+    let want_weighted_y = !legacy_v1 && graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
     let use_predictor_x =
         want_predictor_x && pred_x_col.is_some_and(|xc| tab.rows.iter().any(|r| r.get(xc).and_then(result_cell_num).is_some_and(f64::is_finite)));
 
@@ -224,10 +231,16 @@ fn extract_residuals_tab_with_labels(res: &ResultSheet, tab: &ResultTab, graph: 
         };
         let y_col = if use_weighted_y { w_res_col } else { raw_res_col.or(w_res_col) };
         if let (Some(xc), Some(yc)) = (x_col, y_col) {
+            let mut omitted = 0_usize;
             let points = super::extract_filtered_tab_diag_points(res, tab, ds_col, graph, doc, |_, _, row| {
-                Some((result_cell_num(row.get(xc)?)?, result_cell_num(row.get(yc)?)?))
+                let (Some(xv), Some(yv)) = (row.get(xc).and_then(result_cell_num), row.get(yc).and_then(result_cell_num)) else {
+                    omitted += 1;
+                    return None;
+                };
+                Some((xv, yv))
             });
             if !points.is_empty() {
+                emit_omitted_diagnostic_rows_warning(omitted, warnings);
                 let x_label = if use_predictor_x { resolve_predictor_x_label(res, graph, doc) } else { String::from("Fitted Value") };
                 return ExtractedResiduals {
                     points,
@@ -256,7 +269,8 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, has_resid_tab) {
         let scale = ResidualScale::for_result(res, legacy_v1);
         if !want_custom_axes
-            && scale != ResidualScale::Raw
+            && graph.spec.residual_y_kind.is_none()
+            && matches!(scale, ResidualScale::Deviance | ResidualScale::Pearson)
             && let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals)
             && let Some((pts, omitted)) = extract_scaled_residuals_from_tab(res, tab, graph, doc, scale)
         {
@@ -276,7 +290,7 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             return ExtractedResiduals { points: pts, x_label: String::from("Fitted Value"), y_label: "Residual", x_summary_label: "Fitted" };
         }
         if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals) {
-            let extracted = extract_residuals_tab_with_labels(res, tab, graph, doc);
+            let extracted = extract_residuals_tab_with_labels(res, tab, graph, doc, legacy_v1, warnings);
             if !extracted.points.is_empty() {
                 return extracted;
             }
