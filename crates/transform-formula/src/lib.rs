@@ -8,6 +8,7 @@
 
 mod agg;
 mod builtins;
+mod builtins_special;
 mod context;
 pub mod dag;
 pub mod eval;
