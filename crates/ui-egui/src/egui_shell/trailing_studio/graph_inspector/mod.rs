@@ -3,6 +3,7 @@
 
 pub(super) mod advanced_mv_heatmap;
 mod axes_tab;
+mod caption_section;
 mod colormap_controls;
 mod data_tab;
 mod figure_style_section;

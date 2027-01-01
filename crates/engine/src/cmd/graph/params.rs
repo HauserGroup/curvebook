@@ -762,3 +762,33 @@ pub struct GraphSetDirectLabelOffsetParams {
     #[serde(default)]
     pub offset_pt: Option<[f64; 2]>,
 }
+
+/// Parameters for `graph.editCaption` (`R38.9`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphEditCaptionParams {
+    /// Target GraphSheet ID.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Action: `init_auto`, `sync`, `reset`, `set_prose`, `insert_prose`, `override_fact`, `remove_placeholder`, `restore_placeholder`, `mark_reviewed`, or `dismiss_review`.
+    #[schemars(length(min = 1, max = 64))]
+    pub action: String,
+    /// Target caption span ID (optional for `set_prose`/`insert_prose`, ignored for `init_auto`/`sync`/`reset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    /// Author prose or literal override wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Optional explicit insertion index for `insert_prose`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_index: Option<usize>,
+    /// Optional explicit last-reviewed typed value for `override_fact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_value: Option<String>,
+    /// Optional unit/noun associated with `reviewed_value` for `override_fact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Optional dismissal note for `dismiss_review`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}

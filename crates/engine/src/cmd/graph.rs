@@ -12,6 +12,7 @@ macro_rules! apply_opt {
 
 mod annotation_patch;
 mod axis_series_patch;
+mod caption;
 mod helpers;
 mod overlays;
 mod params;
@@ -22,6 +23,7 @@ mod tests;
 
 pub(super) use annotation_patch::{is_default_frequency_y_title, parse_line_dash_style};
 pub(crate) use axis_series_patch::default_series_like;
+pub(crate) use caption::{caption_preflight_issues, exec_graph_edit_caption, poison_deleted_sheet_caption_bindings};
 pub(super) use helpers::resolve_source_data_sheet_slices;
 pub(super) use helpers::{
     parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, resolve_graph_create_source_sheet, safe_scale_ratio,
@@ -32,11 +34,11 @@ pub(crate) use overlays::{
 };
 pub use params::{
     AdditionalTickParam, ApplyCanvasPresetParams, GraphAddAnnotationParams, GraphAddComparisonBracketsParams, GraphApplyStyleFromParams,
-    GraphApplyStyleParams, GraphCreateParams, GraphDismissAdvisoryParams, GraphFormatSelectedPointsParams, GraphInitializeParams,
-    GraphInsertImageParams, GraphLinkAxesParams, GraphRestoreAdvisoriesParams, GraphSetAdditionalTicksParams, GraphSetAxesParams,
-    GraphSetCompactLetterDisplayParams, GraphSetDirectLabelOffsetParams, GraphSetKindParams, GraphSetRegressionOverlayParams, GraphSetSeriesParams,
-    GraphSetSpecParams, GraphUnlinkAxesParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam, PointStyleOverrideParam,
-    PreflightCheckParams,
+    GraphApplyStyleParams, GraphCreateParams, GraphDismissAdvisoryParams, GraphEditCaptionParams, GraphFormatSelectedPointsParams,
+    GraphInitializeParams, GraphInsertImageParams, GraphLinkAxesParams, GraphRestoreAdvisoriesParams, GraphSetAdditionalTicksParams,
+    GraphSetAxesParams, GraphSetCompactLetterDisplayParams, GraphSetDirectLabelOffsetParams, GraphSetKindParams, GraphSetRegressionOverlayParams,
+    GraphSetSeriesParams, GraphSetSpecParams, GraphUnlinkAxesParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam,
+    PointStyleOverrideParam, PreflightCheckParams,
 };
 pub(super) use params::{GraphAddAnnotationSchema, GraphSetSpecSchema};
 pub(super) use runners::{GraphImageInsertArgs, configure_histogram_from_frequency_spec, insert_image_on_graph};

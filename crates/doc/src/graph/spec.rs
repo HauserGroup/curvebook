@@ -7,6 +7,7 @@ use super::annotations::{
     deserialize_bounded_annotations,
 };
 use super::axis::{AspectMode, AxisSpec, CartesianOrientation, CategoricalTickSource, FramePreset, TickLabelFormat};
+use super::caption::FigureCaptionSpec;
 use super::series::{
     ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PointStyleOverride,
     ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, SummaryMeasure, default_gdo_for_archetype, default_marker_shape,
@@ -545,6 +546,10 @@ pub struct GraphSpec {
     /// `UnifiedV1` and stays off under `LegacyV1`; `Some(0)` explicitly disables it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rasterize_dense_scatter_threshold: Option<usize>,
+    /// Optional typed, source-bound live figure caption with preserved author prose, overridden
+    /// facts, and review state (`R38.9`). `None` regenerates automatic factual clauses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<FigureCaptionSpec>,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -783,6 +788,7 @@ impl GraphSpec {
             comparison_selection_rule: None,
             aspect_mode: AspectMode::Auto,
             rasterize_dense_scatter_threshold: None,
+            caption: None,
         }
     }
 
@@ -876,6 +882,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             aspect_mode: AspectMode,
             #[serde(default)]
             rasterize_dense_scatter_threshold: Option<usize>,
+            #[serde(default)]
+            caption: Option<FigureCaptionSpec>,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -918,6 +926,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             comparison_selection_rule: raw.comparison_selection_rule,
             aspect_mode: raw.aspect_mode,
             rasterize_dense_scatter_threshold: raw.rasterize_dense_scatter_threshold,
+            caption: raw.caption,
         };
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)

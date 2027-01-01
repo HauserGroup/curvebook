@@ -153,6 +153,9 @@ impl GraphSpec {
             y2.validate_geometry_and_bounds()?;
         }
         self.figure_style.validate()?;
+        if let Some(caption) = &self.caption {
+            caption.validate()?;
+        }
         if let Some(field) = self.first_non_finite_float() {
             return Err(DocError::InvalidGraphSpec { field, reason: "graph specification float must be finite" });
         }

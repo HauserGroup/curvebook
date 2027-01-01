@@ -125,6 +125,9 @@ pub fn remap_graph_spec_references(spec: &mut GraphSpec, remap: &BTreeMap<SheetI
             | GraphAnnotation::EmbeddedImage { .. } => {}
         }
     }
+    if let Some(ref mut caption) = spec.caption {
+        caption.remap_sheet_ids(remap);
+    }
     spec.visit_text_fields_mut(|text| remap_inline_hook_tokens(text, remap));
 }
 

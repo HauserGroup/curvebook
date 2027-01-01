@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 154
+Registered commands: 155
 
 ## Project & Files (`project`)
 
@@ -933,6 +933,14 @@ Registered commands: 154
 - **Summary:** Dismiss a figure-design advisory warning code on a single graph sheet.
 - **Beginner note:** Hides a specific design suggestion on this graph without changing the graph itself.
 - **Parameters:** `code*` (string), `sheet_id*` (string)
+
+### `graph.editCaption` — Edit Live Figure Caption
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Figure Caption`
+- **Summary:** Edit author prose, override factual clauses while preserving source bindings and review state, remove/restore optional placeholders, sync, or reset a live figure caption.
+- **Beginner note:** Lets authors customize figure caption prose without losing live source updates or review alerts.
+- **Parameters:** `action*` (string), `insert_index` (integer|null), `reason` (string|null), `reviewed_value` (string|null), `sheet_id*` (string), `span_id` (string|null), `text` (string|null), `unit` (string|null)
 
 ### `graph.formatSelectedPoints` — Format Selected Points
 

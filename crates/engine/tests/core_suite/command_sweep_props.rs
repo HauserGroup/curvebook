@@ -289,6 +289,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("graph.setDirectLabelOffset", json!({ "sheet_id": "gr-1", "series_index": 0, "offset_pt": [4.0, -3.0] })),
             ("graph.applyCanvasPreset", json!({ "sheet_id": "gr-col", "preset": "SingleColumn88mm", "resize_mode": "KeepTypographyPt" })),
             ("graph.preflightCheck", json!({ "sheet_id": "gr-col" })),
+            ("graph.editCaption", json!({ "sheet_id": "gr-col", "action": "init_auto" })),
             (
                 "graph.formatSelectedPoints",
                 json!({ "sheet_id": "gr-1", "points": [{ "series_index": 0, "point_index": 0 }], "color": "#D55E00", "symbol": "diamond", "size_pt": 7.0 }),
@@ -642,6 +643,9 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
         ],
         "graph.linkAxes" => vec![json!({ "axis": "z", "sheet_ids": ["gr-seed"] }), json!({ "axis": "y", "sheet_ids": [] })],
         "graph.unlinkAxes" => vec![json!({}), json!({ "group_id": "missing-group" })],
+        "graph.editCaption" => {
+            vec![json!({}), json!({ "sheet_id": "gr-seed", "action": "invalid_action" }), json!({ "sheet_id": "missing-graph", "action": "sync" })]
+        }
         "graph.setCompactLetterDisplay" => vec![
             json!({ "sheet_id": "gr-seed", "enabled": true }),
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "pairwise_display_mode": "invalid_mode" }),

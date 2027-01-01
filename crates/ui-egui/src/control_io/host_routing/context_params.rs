@@ -393,6 +393,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "graph.restoreAdvisories" => sheet_id_obj_or_empty(strict_graph),
         "graph.updateFigureStyle" => json!({ "sheet_id": strict_render_str }),
         "graph.dismissAdvisory" => json!({ "sheet_id": strict_graph_str, "code": "advisory_overplotting" }),
+        "graph.editCaption" => json!({ "sheet_id": strict_graph_str, "action": "sync" }),
         "graph.setDirectLabelOffset" => json!({ "sheet_id": strict_graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
         "graph.linkAxes" => json!({ "axis": "y", "sheet_ids": strict_graph_str.into_iter().collect::<Vec<_>>() }),
         "graph.unlinkAxes" => json!({ "sheet_id": strict_graph_str, "axis": "y" }),

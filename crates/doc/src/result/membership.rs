@@ -12,7 +12,8 @@ use crate::links::DataSheet;
 use crate::project::ProjectDocument;
 
 /// Unit in which a fit or analysis counts its primary observations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CountingUnit {
     /// Complete-case matched pairs (paired *t*, ratio paired *t*, Wilcoxon, paired sign, Bland–Altman).
     CompletePairs,
