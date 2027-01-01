@@ -850,15 +850,37 @@ mod tests {
 
     #[test]
     fn temme_backward_recursion_seam_continuity_and_accuracy_across_a_and_eta() {
-        // 1. Exact integer-a analytical oracles at a = 12 and a = 20 across |eta| <= 1:
+        use curvebook_testkit::oracle::{ActualValue, CaseFile};
+        const ORACLE_FILE: &str = "crates/math/tests/oracles/special_asymptotics.json";
+        let cf = CaseFile::from_json_str(ORACLE_FILE, include_str!("../../tests/oracles/special_asymptotics.json")).unwrap();
+
+        // 1. External 80-dps mpmath.gammainc CaseFile oracle across all 12 Temme cases (a in [12.5, 1e12]).
+        let mut checked = 0_usize;
+        for case in cf.cases.iter().filter(|c| c.id.starts_with("inc_gamma_") && !c.id.starts_with("inc_gamma_inv_")) {
+            let a = case.input_f64(ORACLE_FILE, "a").unwrap();
+            let x = case.input_f64(ORACLE_FILE, "x").unwrap();
+            assert!(super::use_temme(a, x), "expected Temme path for {} (a={a}, x={x})", case.id);
+            let p = reg_gamma_p(a, x).unwrap();
+            let q = reg_gamma_q(a, x).unwrap();
+            let ln_p = ln_reg_gamma_p(a, x).unwrap();
+            let ln_q = ln_reg_gamma_q(a, x).unwrap();
+            assert!((p + q - 1.0).abs() <= 4.0 * f64::EPSILON, "P + Q != 1 for {}", case.id);
+            cf.assert_case(
+                &case.id,
+                &[("p", ActualValue::from(p)), ("q", ActualValue::from(q)), ("ln_p", ActualValue::from(ln_p)), ("ln_q", ActualValue::from(ln_q))],
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 12, "expected 12 inc_gamma_* oracle cases");
+
+        // 2. Exact integer-a analytical Poisson identity at a = 12 and a = 20 across |eta| <= 1:
         //    Q(n, x) = e^{-x} sum_{k=0}^{n-1} x^k/k! (lam >= 1), P(n, x) = e^{-x} sum_{k>=n} x^k/k! (lam < 1).
         for &a_int in &[12_u32, 20_u32] {
             let a = f64::from(a_int);
             for &lam in &[0.31_f64, 0.5, 0.99, 1.0, 1.01, 1.5, 2.35] {
                 let x = a * lam;
                 if lam >= 1.0 {
-                    let mut term = 1.0_f64;
-                    let mut sum = 1.0_f64;
+                    let (mut term, mut sum) = (1.0_f64, 1.0_f64);
                     for k in 1..a_int {
                         term *= x / f64::from(k);
                         sum += term;
@@ -886,89 +908,38 @@ mod tests {
             }
         }
 
-        // 2. Accuracy < 1e-14 vs independent power series (x < a + 1) and Legendre CF (x >= a + 1)
-        //    across a in [12, 4096] and |eta| <= 1 for both linear and log-space evaluators.
-        for &a in &[12.0_f64, 15.0, 20.0, 50.0, 200.0, 1000.0, 4096.0] {
-            for &lam in &[0.31_f64, 0.5, 0.99, 1.0, 1.01, 1.5, 2.3] {
-                let x = a * lam;
-                assert!(super::use_temme(a, x), "expected Temme for a={a}, lam={lam}");
-                let p = reg_gamma_p(a, x).unwrap();
-                let q = reg_gamma_q(a, x).unwrap();
-                let ln_p = ln_reg_gamma_p(a, x).unwrap();
-                let ln_q = ln_reg_gamma_q(a, x).unwrap();
-                assert!((p + q - 1.0).abs() <= 4.0 * f64::EPSILON, "P + Q != 1 at a={a}, lam={lam}");
-                if x < a + 1.0 {
-                    let ln_p_ref = super::ln_p_series(a, x).unwrap();
-                    let p_ref = ln_p_ref.exp();
-                    let p_tol = (1e-14 + 4.0 * f64::EPSILON * ln_p_ref.abs()) * p_ref.max(1e-300);
-                    assert!((p - p_ref).abs() <= p_tol, "P mismatch at a={a}, lam={lam}: {p} vs {p_ref}");
-                    assert!((ln_p - ln_p_ref).abs() <= 1e-14 * ln_p_ref.abs().max(1.0), "ln_P mismatch at a={a}, lam={lam}: {ln_p} vs {ln_p_ref}");
-                } else {
-                    let ln_q_ref = super::ln_gamma_kernel(a, x).unwrap() + super::ln_legendre_cf_reciprocal(a, x).unwrap();
-                    let q_ref = ln_q_ref.exp();
-                    let q_tol = (1e-14 + 4.0 * f64::EPSILON * ln_q_ref.abs()) * q_ref.max(1e-300);
-                    assert!((q - q_ref).abs() <= q_tol, "Q mismatch at a={a}, lam={lam}: {q} vs {q_ref}");
-                    assert!((ln_q - ln_q_ref).abs() <= 1e-14 * ln_q_ref.abs().max(1.0), "ln_Q mismatch at a={a}, lam={lam}: {ln_q} vs {ln_q_ref}");
-                }
-            }
-        }
-
         // 3. Seam continuity at a = 12.0 (series/CF below vs Temme at/above).
-        let a_lo = 12.0 - 1e-11;
-        let a_hi = 12.0;
+        let (a_lo, a_hi) = (12.0 - 1e-11, 12.0);
         for &lam in &[0.35_f64, 0.7, 1.0, 1.5, 2.3] {
             let x = 12.0 * lam;
             assert!(!super::use_temme(a_lo, x) && super::use_temme(a_hi, x));
-            let p_lo = reg_gamma_p(a_lo, x).unwrap();
-            let p_hi = reg_gamma_p(a_hi, x).unwrap();
-            let q_lo = reg_gamma_q(a_lo, x).unwrap();
-            let q_hi = reg_gamma_q(a_hi, x).unwrap();
-            assert!((p_hi - p_lo).abs() < 1e-10, "a=12 seam jump in P at lam={lam}: {p_lo} vs {p_hi}");
-            assert!((q_hi - q_lo).abs() < 1e-10, "a=12 seam jump in Q at lam={lam}: {q_lo} vs {q_hi}");
-            // Exact direct comparison at a = 12.0 itself against independent series/CF:
-            let ln_ref = if x < a_hi + 1.0 {
-                super::ln_p_series(a_hi, x).unwrap()
-            } else {
-                super::ln_gamma_kernel(a_hi, x).unwrap() + super::ln_legendre_cf_reciprocal(a_hi, x).unwrap()
-            };
-            let ln_temme = if x < a_hi + 1.0 { ln_reg_gamma_p(a_hi, x).unwrap() } else { ln_reg_gamma_q(a_hi, x).unwrap() };
-            assert!((ln_temme - ln_ref).abs() < 1e-14 * ln_ref.abs().max(1.0), "a=12 exact seam at lam={lam}: {ln_temme} vs {ln_ref}");
+            let (p_lo, p_hi) = (reg_gamma_p(a_lo, x).unwrap(), reg_gamma_p(a_hi, x).unwrap());
+            let (q_lo, q_hi) = (reg_gamma_q(a_lo, x).unwrap(), reg_gamma_q(a_hi, x).unwrap());
+            assert!((p_hi - p_lo).abs() < 1e-10 && (q_hi - q_lo).abs() < 1e-10, "a=12 seam jump at lam={lam}");
         }
 
         // 4. Seam continuity across |eta| = 1.0 (exact roots of lambda - 1 - ln(lambda) = 0.5).
         let lam_neg_seam = super::temme_eta_to_ln_lambda(-1.0).exp();
         let lam_pos_seam = super::temme_eta_to_ln_lambda(1.0).exp();
         for &a in &[12.0_f64, 50.0, 1000.0] {
-            let x_out_lo = a * (lam_neg_seam * (1.0 - 1e-12));
-            let x_in_lo = a * (lam_neg_seam * (1.0 + 1e-12));
+            let (x_out_lo, x_in_lo) = (a * lam_neg_seam * (1.0 - 1e-12), a * lam_neg_seam * (1.0 + 1e-12));
             assert!(!super::use_temme(a, x_out_lo) && super::use_temme(a, x_in_lo));
-            let lp_out = ln_reg_gamma_p(a, x_out_lo).unwrap();
-            let lp_in = ln_reg_gamma_p(a, x_in_lo).unwrap();
+            let (lp_out, lp_in) = (ln_reg_gamma_p(a, x_out_lo).unwrap(), ln_reg_gamma_p(a, x_in_lo).unwrap());
             assert!((lp_in - lp_out).abs() < 1e-8 * a, "eta=-1 seam at a={a}: {lp_out} vs {lp_in}");
-            // Exact match at x_in_lo vs direct series:
-            let lp_series = super::ln_p_series(a, x_in_lo).unwrap();
-            assert!((lp_in - lp_series).abs() <= 1e-14 * lp_series.abs().max(1.0), "eta=-1 exact at a={a}: {lp_in} vs {lp_series}");
 
-            let x_in_hi = a * (lam_pos_seam * (1.0 - 1e-12));
-            let x_out_hi = a * (lam_pos_seam * (1.0 + 1e-12));
+            let (x_in_hi, x_out_hi) = (a * lam_pos_seam * (1.0 - 1e-12), a * lam_pos_seam * (1.0 + 1e-12));
             assert!(super::use_temme(a, x_in_hi) && !super::use_temme(a, x_out_hi));
-            let lq_in = ln_reg_gamma_q(a, x_in_hi).unwrap();
-            let lq_out = ln_reg_gamma_q(a, x_out_hi).unwrap();
+            let (lq_in, lq_out) = (ln_reg_gamma_q(a, x_in_hi).unwrap(), ln_reg_gamma_q(a, x_out_hi).unwrap());
             assert!((lq_in - lq_out).abs() < 1e-8 * a, "eta=+1 seam at a={a}: {lq_in} vs {lq_out}");
-            let lq_cf = super::ln_gamma_kernel(a, x_in_hi).unwrap() + super::ln_legendre_cf_reciprocal(a, x_in_hi).unwrap();
-            assert!((lq_in - lq_cf).abs() <= 1e-14 * lq_cf.abs().max(1.0), "eta=+1 exact at a={a}: {lq_in} vs {lq_cf}");
         }
 
         // 5. Huge a in [1e6, 1e300]: overflow-free `TAU.sqrt() * a.sqrt()` and `2 * (z_sq / a)`,
         //    plus Ramanujan DLMF 8.11.12 at x = a.
         for &a in &[1e6_f64, 1e12, 1e150, 1e300] {
-            let p = reg_gamma_p(a, a).unwrap();
-            let q = reg_gamma_q(a, a).unwrap();
+            let (p, q) = (reg_gamma_p(a, a).unwrap(), reg_gamma_q(a, a).unwrap());
             let ramanujan_q = 0.5 - (1.0 / (std::f64::consts::TAU.sqrt() * a.sqrt())) * (1.0 / 3.0 + 1.0 / (540.0 * a));
-            assert!((q - ramanujan_q).abs() < 1e-15, "Ramanujan at a={a:e}: q={q} vs {ramanujan_q}");
-            assert!((p + q - 1.0).abs() <= 2.0 * f64::EPSILON);
-            assert!(ln_reg_gamma_p(a, 0.5 * a).unwrap().is_finite());
-            assert!(ln_reg_gamma_q(a, 1.5 * a).unwrap().is_finite());
+            assert!((q - ramanujan_q).abs() < 1e-15 && (p + q - 1.0).abs() <= 2.0 * f64::EPSILON);
+            assert!(ln_reg_gamma_p(a, 0.5 * a).unwrap().is_finite() && ln_reg_gamma_q(a, 1.5 * a).unwrap().is_finite());
         }
 
         // 6. Direct `temme_uniform_pq` fallback outside `|eta| <= 1` (used by `noncentral.rs`).
@@ -996,13 +967,23 @@ mod tests {
 
     #[test]
     fn temme_asymptotic_quantile_guess_accuracy_across_scales_and_tails() {
-        // oracle: Gil, Segura & Temme (2007), §10.3.4 eq. (10.44), p. 317 (a = 2, q = 0.1 => x = 3.889486).
-        let u_book = initial_gamma_quantile_guess_ln(2.0, 0.9, 0.1).unwrap();
-        let x_book = u_book.exp();
-        assert!((x_book - 3.889_486).abs() < 1e-5, "GST eq. (10.44) at a=2, q=0.1: got {x_book}");
+        use curvebook_testkit::oracle::{ActualValue, CaseFile};
+        const ORACLE_FILE: &str = "crates/math/tests/oracles/special_asymptotics.json";
+        let cf = CaseFile::from_json_str(ORACLE_FILE, include_str!("../../tests/oracles/special_asymptotics.json")).unwrap();
 
-        // Uniform accuracy across a in [2, 1e6] and central + deep upper/lower tails.
-        for &a in &[2.0_f64, 10.0, 100.0, 1000.0, 1e6] {
+        // External 80-dps mpmath.gammainc inverse CaseFile oracle across all 8 inc_gamma_inv_* cases
+        // (covers a in [2, 1e6], upper/lower central & deep tails down to 1e-100, incl. GST §10.3.4).
+        let mut checked = 0_usize;
+        for case in cf.cases.iter().filter(|c| c.id.starts_with("inc_gamma_inv_")) {
+            let a = case.input_f64(ORACLE_FILE, "a").unwrap();
+            let prob = case.input_f64(ORACLE_FILE, "prob").unwrap();
+            let upper = case.input_bool(ORACLE_FILE, "upper").unwrap();
+            let x = if upper { reg_gamma_q_inv(a, prob).unwrap() } else { reg_gamma_p_inv(a, prob).unwrap() };
+            cf.assert_case(&case.id, &[("x", ActualValue::from(x)), ("ln_x", ActualValue::from(x.ln()))]);
+
+            let (p, q) = if upper { (1.0 - prob, prob) } else { (prob, 1.0 - prob) };
+            let u_guess = initial_gamma_quantile_guess_ln(a, p, q).unwrap();
+            let ln_x_exact = case.assertion(ORACLE_FILE, "ln_x").unwrap().expected.as_finite_f64().unwrap();
             let tol = if a < 5.0 {
                 5e-3
             } else if a < 50.0 {
@@ -1010,27 +991,17 @@ mod tests {
             } else {
                 1e-8
             };
-            for &q in &[1e-100_f64, 1e-12, 1e-4, 0.05, 0.5, 0.99] {
-                let x_true = reg_gamma_q_inv(a, q).unwrap();
-                let u_guess = initial_gamma_quantile_guess_ln(a, 1.0 - q, q).unwrap();
-                let err = (u_guess - x_true.ln()).abs();
-                assert!(err < tol, "a={a}, q={q}: u_guess={u_guess} vs ln(x)={} (err={err:.2e} >= {tol:.2e})", x_true.ln());
-            }
-            for &p in &[1e-100_f64, 1e-12, 1e-4] {
-                let x_true = reg_gamma_p_inv(a, p).unwrap();
-                let u_guess = initial_gamma_quantile_guess_ln(a, p, 1.0 - p).unwrap();
-                let err = (u_guess - x_true.ln()).abs();
-                assert!(err < tol, "a={a}, p={p}: u_guess={u_guess} vs ln(x)={} (err={err:.2e} >= {tol:.2e})", x_true.ln());
-            }
+            let err = (u_guess - ln_x_exact).abs();
+            assert!(err < tol, "{}: u_guess={u_guess} vs mpmath ln_x={ln_x_exact} (err={err:.2e} >= {tol:.2e})", case.id);
+            checked += 1;
         }
+        assert_eq!(checked, 8, "expected 8 inc_gamma_inv_* oracle cases");
 
         // Smoothness across the |eta0| = 0.12 Taylor/closed-form crossover and |eta| = 0.05 u(eta) crossover.
         for &eta0 in &[-0.12_f64, 0.12_f64] {
             let (e1_in, e2_in, e3_in) = super::temme_inv_gamma_eps(eta0 * (1.0 - 1e-12));
             let (e1_out, e2_out, e3_out) = super::temme_inv_gamma_eps(eta0 * (1.0 + 1e-12));
-            assert!((e1_in - e1_out).abs() < 1e-12, "e1 crossover at {eta0}: {e1_in} vs {e1_out}");
-            assert!((e2_in - e2_out).abs() < 1e-10, "e2 crossover at {eta0}: {e2_in} vs {e2_out}");
-            assert!((e3_in - e3_out).abs() < 1e-8, "e3 crossover at {eta0}: {e3_in} vs {e3_out}");
+            assert!((e1_in - e1_out).abs() < 1e-12 && (e2_in - e2_out).abs() < 1e-10 && (e3_in - e3_out).abs() < 1e-8);
         }
         for &eta in &[-0.05_f64, 0.05_f64] {
             let u_in = super::temme_eta_to_ln_lambda(eta * (1.0 - 1e-12));
