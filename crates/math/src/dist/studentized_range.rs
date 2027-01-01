@@ -857,16 +857,7 @@ impl RangePanel {
         match &self.kind {
             PanelKind::Chebyshev { center, inv_half, coeffs } => {
                 let x = ((w - *center) * *inv_half).clamp_or_lo(-1.0, 1.0);
-                let two_x = 2.0 * x;
-                let [c0, rest @ ..] = coeffs;
-                let mut b1 = 0.0_f64;
-                let mut b2 = 0.0_f64;
-                for &ck in rest.iter().rev() {
-                    let b0 = two_x * b1 - b2 + ck;
-                    b2 = b1;
-                    b1 = b0;
-                }
-                let psi = x * b1 - b2 + *c0;
+                let psi = crate::special::clenshaw_chebyshev(coeffs, x);
                 let ln_g = (psi - 0.25 * w * w).min(0.0);
                 max_sf_from_ln_g(ln_g, r)
             }
