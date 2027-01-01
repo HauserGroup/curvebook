@@ -478,7 +478,7 @@ pub fn clenshaw_chebyshev(coeffs: &[f64], x: f64) -> f64 {
             b += d;
         }
         (x - 1.0).mul_add(b, d) + c0
-    } else if x < -0.5 && x >= -1.0 {
+    } else if (-1.0..-0.5).contains(&x) {
         let t = 2.0 * (x + 1.0);
         let mut d = 0.0_f64;
         let mut b = 0.0_f64;
