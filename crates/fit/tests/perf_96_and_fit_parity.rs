@@ -310,14 +310,15 @@ fn residuals_and_covariance_matrix_tabs_emitted_with_qq_and_studentized_columns(
     let res_tab = find_tab_kind(&res_on.tabs, ResultTabKind::Residuals).unwrap();
     assert_eq!(
         res_tab.column_headers,
-        vec!["Predicted Y", "Residual", "Weighted Residual", "Studentized Residual", "Q-Q Normal Quantile", "Data Set"]
+        vec!["Predicted Y", "Residual", "Weighted Residual", "Studentized Residual", "Q-Q Normal Quantile", "Data Set", "X", "Observed Y", "Weight"]
     );
     assert_eq!(res_tab.rows.len(), log_concs.len());
     let mut qq_vals = Vec::with_capacity(res_tab.rows.len());
     for row in &res_tab.rows {
-        assert_eq!(row.len(), 6);
+        assert_eq!(row.len(), 9);
         assert!(row[..5].iter().all(|cell| matches!(cell, ResultCell::Number { value, .. } if value.is_finite())));
         assert!(matches!(&row[5], ResultCell::Text(s) if s == "A"));
+        assert!(row[6..9].iter().all(|cell| matches!(cell, ResultCell::Number { value, .. } if value.is_finite())));
         if let ResultCell::Number { value, .. } = row[4] {
             qq_vals.push(value);
         }
