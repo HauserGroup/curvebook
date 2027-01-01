@@ -408,7 +408,7 @@ mod export_interop_suite {
         Ok(u16::from_le_bytes(b.get(off..off + 2).ok_or_else(|| format!("OOB {label}"))?.try_into().map_err(|_| label.to_owned())?))
     }
 
-    fn parse_png_phys(bytes: &[u8]) -> Result<(u32, u32, u32, u32, u8), String> {
+    pub(super) fn parse_png_phys(bytes: &[u8]) -> Result<(u32, u32, u32, u32, u8), String> {
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err(String::from("invalid PNG signature"));
         }
@@ -437,7 +437,7 @@ mod export_interop_suite {
         Ok((width, height, px, py, unit))
     }
 
-    fn verify_tiff_ifd_metadata(bytes: &[u8], expected_dpi: u32, expected_comp: u16) -> Result<(), String> {
+    pub(super) fn verify_tiff_ifd_metadata(bytes: &[u8], expected_dpi: u32, expected_comp: u16) -> Result<(), String> {
         if bytes.len() < 8 || &bytes[0..4] != b"II*\0" {
             return Err(String::from("invalid little-endian TIFF header"));
         }
@@ -1899,3 +1899,7 @@ fn table_export_csv_enforces_mcp_inline_budget_and_return_bytes() {
     assert!(out_csv.exists());
     let _ = std::fs::remove_file(&out_csv);
 }
+
+mod fidelity;
+
+mod fidelity_strokes;

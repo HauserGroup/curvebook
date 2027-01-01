@@ -156,3 +156,43 @@ fn svg_and_pdf_export_commands_emit_crop_text_mode_embed_fonts_and_target_width(
     let commit = app.canvas_dialogs.export_figure.commit_intent(&ids[0]);
     assert!(commit.params.get("height_px").is_none(), "commit_intent must omit height_px when cropped");
 }
+
+#[test]
+fn export_fidelity_cropped_raster_preflight_matches_the_saved_figure() {
+    use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec, PhysicalUnit, ProjectDocument, RectPt};
+
+    let mut doc = ProjectDocument::default();
+    let spec = LayoutSpec {
+        width: 576.0,
+        height: 432.0,
+        unit: PhysicalUnit::Points,
+        items: [("top", 48.0), ("bottom", 350.0)]
+            .into_iter()
+            .map(|(id, y)| LayoutItem::TextCallout {
+                id: id.into(),
+                markdown: "Dose".into(),
+                bounds_pt: RectPt::new(220.0, y, 80.0, 30.0),
+                font_size_pt: 14.0,
+            })
+            .collect(),
+        ..LayoutSpec::default()
+    };
+    let id = SheetId::new("publication");
+    doc.add_layout_sheet(LayoutSheet::new(id.clone(), "Publication", spec).expect("layout")).expect("add layout");
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let state = &mut app.canvas_dialogs.export_figure;
+    state.format = ExportFigureFormat::Png;
+    state.crop_to_content = true;
+    state.dpi = 144;
+    state.set_width_preserving_aspect(140, 576.0 / 432.0);
+    let dimensions = (state.width_px, state.height_px);
+
+    let issues = collect_export_preflight_issues(&Context::default(), &app, &[(id.clone(), dimensions)], false, 144);
+    let (command, params) = export_figure_command_and_params_at_size(&app, true, &id, dimensions);
+    let exported = app.execute_command(command, params).expect("export layout");
+    let png_height = exported.payload["height_px"].as_u64().expect("raster height");
+    assert!(png_height > 3 * u64::from(dimensions.1), "fixture needs a substantially taller crop: {png_height}");
+    let reports_small_text = |text: &str| text.contains("min_font_size");
+    assert!(!exported.warnings.iter().any(|message| reports_small_text(message)), "the actual PNG is legible: {:?}", exported.warnings);
+    assert!(!issues.iter().any(|(code, _)| reports_small_text(code)), "preflight warned about small text that the export preserves: {issues:?}");
+}

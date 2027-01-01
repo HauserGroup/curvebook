@@ -1,6 +1,6 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 2 of 6, recording F2 during guard validation · updated 18:27:48 CET · deadline 22:08:12 CET  
+**Now:** step 3 of 6, proving the guard on old code · updated 18:28:18 CET · deadline 22:08:12 CET  
 **So far:** baseline 00356144e · 2 found, 0 fixed  
 **Decisions for you:** none
 
@@ -21,6 +21,9 @@
 - 18:26:23 `cargo test --offline --locked -p curvebook-engine --test core_suite export_fidelity_ -- --nocapture` ran 15 tests: 12 passed, 3 failed in 0.64s. F1 actual PNG pHYs: (360, 11811, 11811, 1); expected (360, 3543, 3543, 1).
 
 - 18:26:23 F2 confirmed in the same 15-test run. The first field remains result_id with include_column_titles false. The third failure was a fixture error (DPI is inapplicable to Office EMF); corrected the test input.
+
+- 18:28:04 All three proof builds reached the guard and failed with E0603 before tests could run. Exposed the existing TIFF test helper in the historical checkouts and restarted each proof.
+- 18:28:18 Step 2 complete. The engine guard covers generated dimensions, exclusions, headers, IDs, footnotes, values, warning codes and stroke behavior. The desktop crop preflight check is building.
 
 ## Findings
 
