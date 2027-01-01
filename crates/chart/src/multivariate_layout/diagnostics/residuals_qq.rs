@@ -188,7 +188,7 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     }
     if blocks_raw_fallback_for_linked_result(graph, doc) {
         warn_linked_result_without_diagnostic(graph, doc, "residual", warnings);
-        return Vec::new();
+        return ExtractedResiduals { points: Vec::new(), x_label: String::from("Fitted Value"), y_label: "Residual", x_summary_label: "Fitted" };
     }
 
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else {
