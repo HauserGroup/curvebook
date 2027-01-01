@@ -744,7 +744,16 @@ fn resolve_two_group_link_context<'a>(
                 }
             }
             AnalysisKind::OneWayAnova(anova) => {
+                ctx.linked_res_opt = Some(res);
                 ctx.is_one_way_anova = true;
+                if matches!(
+                    anova.method,
+                    curvebook_doc::OneWayMethod::RepeatedMeasures { .. }
+                        | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
+                        | curvebook_doc::OneWayMethod::Friedman
+                ) {
+                    ctx.stat_paired = Some(true);
+                }
                 ctx.linked_control_col = anova.multiplicity.effective_control_column();
                 if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
                     ctx.preferred_cols = Some((*a, *b));

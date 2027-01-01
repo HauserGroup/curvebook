@@ -14,6 +14,7 @@ mod annotation_patch;
 mod axis_series_patch;
 mod caption;
 mod helpers;
+pub use helpers::result_is_estimation_graph_eligible;
 mod overlays;
 mod params;
 pub(crate) mod point_overrides;

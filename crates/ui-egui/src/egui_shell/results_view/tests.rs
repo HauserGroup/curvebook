@@ -1299,3 +1299,91 @@ fn full_precision_tooltip_reveals_sub_1e15_value_rounded_to_zero() {
     let tip = full_precision_detail_for_cell(&cell, "0.0000", "en", &preset).expect("sub-1e-15 value rounded to 0.0000 must expose exact value");
     assert!(tip.contains("1.0000000000e-16"), "got {tip}");
 }
+
+#[test]
+fn r38_16_graph_result_button_accesskit_and_dispatch() {
+    let mut s = curvebook_engine::Session::new();
+    s.execute(
+        "sheet.createData",
+        serde_json::json!({ "sheet_id": "ds-wf4", "kind": "column", "cols": 3, "rows": 6, "auto_graph": false, "design_hint": "PairedRepeatedMeasures" }),
+    )
+    .expect("create data");
+    for (c, vals) in
+        [[5.0, 8.0, 11.0, 14.0, 17.0, 20.0], [7.0, 11.0, 13.0, 17.0, 19.0, 23.0], [9.0, 13.0, 15.0, 19.0, 21.0, 25.0]].into_iter().enumerate()
+    {
+        for (r, v) in vals.into_iter().enumerate() {
+            s.execute("table.setCell", serde_json::json!({ "sheet_id": "ds-wf4", "col": c, "row": r, "value": v })).expect("setCell");
+        }
+    }
+    s.execute(
+        "stats.run",
+        serde_json::json!({
+            "sheet_id": "res-wf4",
+            "source_sheet_id": "ds-wf4",
+            "kind": "rm_one_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 0
+        }),
+    )
+    .expect("stats.run");
+
+    let app = UiApp::from_session(s);
+    let rs_id = SheetId::new("res-wf4");
+    let h = EguiUnitHarness::new(800.0, 480.0);
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
+    let mut rv = ResultsViewEguiState::default();
+    let res = h.run(|ui, tokens, meta, intents| {
+        let _ = render_results_view_for_sheet(
+            ui,
+            ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+            &mut rv,
+            meta,
+            intents,
+        );
+    });
+    let btn = res.meta.find_by_widget_id("result.graph_result").expect("Graph Result button");
+    assert!(btn.enabled);
+    assert_eq!(btn.label, "Graph Result");
+    assert_eq!(btn.role, "button");
+    assert_eq!(btn.command_id.as_deref(), Some("graph.create"));
+
+    let pos = btn.clipped_rect.center();
+    let mut clicked_intents = Vec::new();
+    for pressed in [true, false] {
+        let mut raw = h.raw_input();
+        raw.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ];
+        let out = h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                &mut rv,
+                meta,
+                intents,
+            );
+        });
+        clicked_intents.extend(out.intents.intents().iter().cloned());
+    }
+    let fired = clicked_intents.iter().find_map(|i| match i {
+        UiIntent::EngineCommand { command_id, params } if command_id == "graph.create" => Some(params),
+        _ => None,
+    });
+    assert_eq!(fired.and_then(|p| p.get("data_sheet_id")).and_then(|v| v.as_str()), Some("res-wf4"));
+
+    // Ineligible nonlinear result does not show `result.graph_result`.
+    let (nl_doc, nl_id) = make_nl_test_sheet();
+    let nl_app = UiApp::from_session(curvebook_engine::Session::from_document(nl_doc));
+    let mut nl_rv = ResultsViewEguiState::default();
+    let nl_res = h.run(|ui, tokens, meta, intents| {
+        let _ = render_results_view_for_sheet(
+            ui,
+            ResultsViewRenderInput { app: &nl_app, sheet_id: Some(&nl_id), tokens, enabled: true },
+            &mut nl_rv,
+            meta,
+            intents,
+        );
+    });
+    assert!(nl_res.meta.find_by_widget_id("result.graph_result").is_none());
+}

@@ -364,10 +364,19 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         graph.spec.title = title.clone();
         graph.spec.custom_title = true;
     }
-    if !kind_named || preset_and_kind.is_some() {
-        apply_graph_create_preset_or_frequency(&mut graph, preset_and_kind, freq_source_spec.as_ref(), option_id.is_some());
+    let estimation_source_mode = if kind_named { None } else { super::helpers::estimation_graph_mode_for_result(doc, &data_id) };
+    let effective_preset_and_kind = if estimation_source_mode.is_some() {
+        Some((&graph_preset_catalog::DIAG_ESTIMATION_PLOT, GraphKind::Diagnostic(curvebook_doc::DiagnosticPlotKind::EstimationPlot)))
+    } else {
+        preset_and_kind
+    };
+    if !kind_named || effective_preset_and_kind.is_some() {
+        apply_graph_create_preset_or_frequency(&mut graph, effective_preset_and_kind, freq_source_spec.as_ref(), option_id.is_some());
     }
-    if kind_named {
+    if let Some(mode) = estimation_source_mode {
+        graph.spec.estimation.comparison_mode = mode;
+        graph.initialized = params.initialized.unwrap_or(true);
+    } else if kind_named {
         graph.initialized = params.initialized.unwrap_or(true);
     } else if let Some(init) = params.initialized {
         graph.initialized = init;

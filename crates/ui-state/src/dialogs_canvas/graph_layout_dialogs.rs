@@ -39,8 +39,16 @@ impl CreateGraphDialogState {
     pub fn open_for_document(&mut self, doc: &ProjectDocument, preferred_source: Option<&SheetId>) {
         *self = Self::default();
         self.source_candidates.extend(doc.data_sheets.iter().map(|ds| (ds.id.clone(), ds.title.clone())));
-        self.source_candidates
-            .extend(doc.result_sheets.iter().filter(|rs| rs.analyzable_data.is_some()).map(|rs| (rs.id.clone(), rs.title().to_owned())));
+        self.source_candidates.extend(
+            doc.result_sheets
+                .iter()
+                .filter(|rs| {
+                    rs.analyzable_data.is_some()
+                        || matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::TwoGroupComparison(_))
+                        || (matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::OneWayAnova(_)) && !rs.pairwise_comparisons.is_empty())
+                })
+                .map(|rs| (rs.id.clone(), rs.title().to_owned())),
+        );
         let has_cand = |id: &&SheetId| self.source_candidates.iter().any(|(cid, _)| cid == *id);
         self.source_sheet_id = preferred_source
             .filter(has_cand)

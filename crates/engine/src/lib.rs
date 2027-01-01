@@ -15,6 +15,7 @@ pub use preflight_audit::{
     current_producer_revision, render_audit_report_markdown, render_audit_report_text,
 };
 pub mod cmd;
+pub use cmd::graph::result_is_estimation_graph_eligible;
 pub use cmd::graph_presets::{
     GRAPH_PRESETS, GraphPreset, GraphPresetErrorBars, GraphPresetGdo, GraphPresetOptions, HistogramPresetDefaults, apply_graph_preset,
     default_preset_for_kind, default_preset_for_source, find_graph_preset, validate_graph_preset_options,

@@ -696,3 +696,111 @@ fn fig_a2_box_preset_enables_all_points_and_full_violin_toggle_undoes_cleanly() 
     session.execute("edit.undo", json!({})).expect("undo violin points");
     assert!(session.document().graph_sheet(&SheetId::new("g-vio")).expect("g-vio").spec.series.iter().all(|s| !s.violin_show_all_points));
 }
+
+#[test]
+fn r38_16_blocked_result_to_estimation_graph_exclude_undo_reopen_roundtrip() {
+    use curvebook_chart::{FigureDescription, compile_graph};
+    use curvebook_doc::{DiagnosticPlotKind, EstimationComparisonMode, GraphKind, SheetId};
+
+    let mut s = Session::new();
+    // Workflow 4 balanced 6-day blocked dish fixture (Control, Drug 1, Drug 2; diffs +2.5 and +4.5).
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "ds-wf4", "kind": "column", "cols": 3, "rows": 6, "auto_graph": false, "design_hint": "PairedRepeatedMeasures" }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.setTitles",
+        json!({ "sheet_id": "ds-wf4", "titles": ["Control", "Drug 1", "Drug 2"], "row_titles": ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6"] }),
+    );
+    let ctrl = [5.0, 8.0, 11.0, 14.0, 17.0, 20.0];
+    let drug1 = [7.0, 11.0, 13.0, 17.0, 19.0, 23.0];
+    let drug2 = [9.0, 13.0, 15.0, 19.0, 21.0, 25.0];
+    for (c, vals) in [ctrl, drug1, drug2].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-wf4", "col": c, "row": r, "value": v }));
+        }
+    }
+
+    // 1. Running the analysis creates NO graph.
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-wf4",
+            "source_sheet_id": "ds-wf4",
+            "kind": "rm_one_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 0
+        }),
+    );
+    assert!(s.document().graph_sheets.is_empty(), "running an analysis must never auto-create a graph");
+    let res = s.document().result_sheet(&SheetId::new("res-wf4")).expect("res-wf4");
+    assert!(curvebook_engine::result_is_estimation_graph_eligible(s.document(), res));
+
+    // 2. Explicit Graph Result (`graph.create` without `kind`/`option_id`) opens EstimationPlot by default.
+    let g_out = s.execute("graph.create", json!({ "sheet_id": "g-wf4", "data_sheet_id": "res-wf4" })).expect("graph.create from result");
+    assert_eq!(g_out.payload["sheet_id"].as_str(), Some("g-wf4"));
+    let gs = s.document().graph_sheet(&SheetId::new("g-wf4")).expect("g-wf4");
+    let res = s.document().result_sheet(&SheetId::new("res-wf4")).expect("res-wf4");
+    assert_eq!(gs.spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot));
+    assert_eq!(gs.spec.estimation.comparison_mode, EstimationComparisonMode::SharedControl);
+    assert_eq!(gs.spec.primary_source_sheet_id.as_str(), "res-wf4");
+    assert_eq!(res.analysis.source_sheet_id.as_ref().map(SheetId::as_str), Some("ds-wf4"));
+
+    // Conventional chart choice remains directly accessible via explicit `kind`.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-wf4-col", "data_sheet_id": "res-wf4", "kind": "column" }));
+    assert_eq!(s.document().graph_sheet(&SheetId::new("g-wf4-col")).expect("g-wf4-col").spec.kind, GraphKind::Column);
+
+    let describe = |sess: &Session| {
+        let gs = sess.document().graph_sheet(&SheetId::new("g-wf4")).expect("g-wf4");
+        let sc = compile_graph(gs, sess.document()).expect("compile estimation graph");
+        FigureDescription::from_graph(gs, &sc, sess.document())
+    };
+    let d_before = describe(&s);
+    assert_eq!(d_before.exact_values.len(), 18);
+    let r_before = s.document().result_sheet(&SheetId::new("res-wf4")).expect("res");
+    assert!((r_before.pairwise_comparisons[0].estimate_diff.expect("d1") - 2.5).abs() < 1e-12);
+    assert!((r_before.pairwise_comparisons[1].estimate_diff.expect("d2") - 4.5).abs() < 1e-12);
+
+    // 3. Exclude Day-6 Drug 2 dish -> reactive recalculation updates result (17 dishes REML),
+    //    refreshed caption, and exact accessible values.
+    ok_cmd(&mut s, "table.excludeCells", json!({ "sheet_id": "ds-wf4", "cells": [{ "row": 5, "col": 2, "subcol": 0 }], "excluded": true }));
+    let r_excl = s.document().result_sheet(&SheetId::new("res-wf4")).expect("res excl");
+    assert_eq!(r_excl.observation_accounting.as_ref().map(|a| a.analyzed), Some(17));
+    let d_excl = describe(&s);
+    assert_eq!(d_excl.exact_values.len(), 18, "all recorded source observations remain accessible");
+    assert_eq!(d_excl.exact_values.iter().filter(|v| !v.excluded).count(), 17, "17 active observations remain after exclusion");
+    assert_eq!(
+        d_excl.exact_values.iter().filter(|v| v.excluded && v.row_index == 5 && v.series_index == 2 && v.y == Some(25.0)).count(),
+        1,
+        "Day-6 Drug 2 (25.0) must be marked excluded in accessible values"
+    );
+    assert_ne!(d_excl.caption, d_before.caption, "caption must refresh after excluding an observation");
+
+    // 4. Undo restores 18 dishes, +2.5/+4.5, caption, exact values, and source/result identities.
+    ok_cmd(&mut s, "edit.undo", json!({}));
+    let r_undo = s.document().result_sheet(&SheetId::new("res-wf4")).expect("res undo");
+    assert_eq!(r_undo.observation_accounting.as_ref().map(|a| a.analyzed), Some(6));
+    assert!((r_undo.pairwise_comparisons[0].estimate_diff.expect("d1 undo") - 2.5).abs() < 1e-12);
+    assert!((r_undo.pairwise_comparisons[1].estimate_diff.expect("d2 undo") - 4.5).abs() < 1e-12);
+    let d_undo = describe(&s);
+    assert_eq!(d_undo.exact_values.len(), 18);
+    assert_eq!(d_undo.exact_values.iter().filter(|v| v.excluded).count(), 0);
+    assert_eq!(d_undo.caption, d_before.caption);
+
+    // 5. Reopen round-trip preserves source/result identities, EstimationPlot, SharedControl, and exact values.
+    let encoded = serde_json::to_string(s.document()).expect("serialize doc");
+    let reopened: curvebook_doc::ProjectDocument = serde_json::from_str(&encoded).expect("deserialize doc");
+    let s2 = Session::from_document(reopened);
+    let gs2 = s2.document().graph_sheet(&SheetId::new("g-wf4")).expect("reopened g-wf4");
+    let res2 = s2.document().result_sheet(&SheetId::new("res-wf4")).expect("reopened res-wf4");
+    assert_eq!(gs2.spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot));
+    assert_eq!(gs2.spec.estimation.comparison_mode, EstimationComparisonMode::SharedControl);
+    assert_eq!(gs2.spec.primary_source_sheet_id.as_str(), "res-wf4");
+    assert_eq!(res2.analysis.source_sheet_id.as_ref().map(SheetId::as_str), Some("ds-wf4"));
+    let d_reopen = describe(&s2);
+    assert_eq!(d_reopen.exact_values.len(), 18);
+    assert_eq!(d_reopen.caption, d_before.caption);
+}

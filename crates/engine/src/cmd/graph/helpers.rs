@@ -142,6 +142,63 @@ pub(crate) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id:
     doc.resolve_source_data_sheet(source_id)
 }
 
+/// Return `true` when `res` is an up-to-date, non-failed comparison result eligible to open
+/// directly as a linked estimation plot (observations + contrasts) via `graph.create` (`R38.16`).
+#[must_use]
+pub fn result_is_estimation_graph_eligible(doc: &ProjectDocument, res: &curvebook_doc::ResultSheet) -> bool {
+    if !res.is_computed_readable() || res.analyzable_data.is_some() {
+        return false;
+    }
+    let Some(src_id) = res.analysis.source_sheet_id.as_ref() else {
+        return false;
+    };
+    let Some(ds) = doc.resolve_source_data_sheet(src_id) else {
+        return false;
+    };
+    if !matches!(ds.kind(), curvebook_doc::TableKind::Column | curvebook_doc::TableKind::MultipleVariables | curvebook_doc::TableKind::Grouped) {
+        return false;
+    }
+    match &res.analysis.kind {
+        curvebook_doc::AnalysisKind::TwoGroupComparison(_) => true,
+        curvebook_doc::AnalysisKind::OneWayAnova(_) => !res.pairwise_comparisons.is_empty(),
+        _ => false,
+    }
+}
+
+/// Choose the default [`curvebook_doc::EstimationComparisonMode`] when `graph.create` targets an
+/// eligible comparison result without an explicit graph kind (`R38.16`).
+pub(crate) fn estimation_graph_mode_for_result(
+    doc: &ProjectDocument,
+    data_id: &curvebook_doc::SheetId,
+) -> Option<curvebook_doc::EstimationComparisonMode> {
+    let res = doc.result_sheet(data_id)?;
+    if !result_is_estimation_graph_eligible(doc, res) {
+        return None;
+    }
+    match &res.analysis.kind {
+        curvebook_doc::AnalysisKind::TwoGroupComparison(tg) => Some(if tg.method.is_paired() {
+            curvebook_doc::EstimationComparisonMode::PairedRepeated
+        } else {
+            curvebook_doc::EstimationComparisonMode::Auto
+        }),
+        curvebook_doc::AnalysisKind::OneWayAnova(anova) => {
+            let is_rm = matches!(
+                anova.method,
+                curvebook_doc::OneWayMethod::RepeatedMeasures { .. }
+                    | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
+                    | curvebook_doc::OneWayMethod::Friedman
+            );
+            if is_rm && res.pairwise_comparisons.len() == 1 {
+                return Some(curvebook_doc::EstimationComparisonMode::PairedRepeated);
+            }
+            let shared = anova.multiplicity.effective_control_column().is_some()
+                || res.pairwise_comparisons.first().is_some_and(|f| res.pairwise_comparisons.iter().all(|r| r.group_b == f.group_b));
+            Some(if shared { curvebook_doc::EstimationComparisonMode::SharedControl } else { curvebook_doc::EstimationComparisonMode::Auto })
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn resolve_graph_create_source_sheet<'a>(
     doc: &'a ProjectDocument,
     source_id: &curvebook_doc::SheetId,

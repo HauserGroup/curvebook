@@ -648,7 +648,9 @@ fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) 
     if command_id == "ui.table.openFormulaBar" && entry.widget_id == "inspector.mv.manage_vars" {
         return String::from("manage_vars");
     }
-    if command_id == "graph.create" && matches!(entry.widget_id.as_str(), "result.create_pca_biplot" | "result.create_dendrogram") {
+    if command_id == "graph.create"
+        && matches!(entry.widget_id.as_str(), "result.create_pca_biplot" | "result.create_dendrogram" | "result.graph_result")
+    {
         return entry.widget_id.clone();
     }
     if command_id == "ui.canvas.applyPreset" {

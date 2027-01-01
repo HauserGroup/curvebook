@@ -844,6 +844,17 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
     if contrasts.is_empty() {
         return None;
     }
+    if ctx.is_one_way_anova
+        && let Some(res) = ctx.linked_res_opt
+        && contrasts.len() < res.pairwise_comparisons.len()
+        && let Some(ctrl) = groups.get(control_group_idx)
+    {
+        warnings.push(ChartWarning::advisory(
+            "estimation_subset_shown",
+            format!("{} of {} comparisons shown; versus {}", contrasts.len(), res.pairwise_comparisons.len(), ctrl.label),
+            "Choose SharedControl explicitly or switch to a contrast forest plot to inspect every planned pair.",
+        ));
+    }
 
     Some(CummingData {
         groups,
