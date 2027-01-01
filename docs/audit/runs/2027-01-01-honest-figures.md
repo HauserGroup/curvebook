@@ -1,7 +1,7 @@
 # 2027-01-01 · honest-figures
 
-**Now:** stopped at the user's request, in step 3 of 6 (prove the guard) · updated 18:45 · deadline was 22:06
-**So far:** guard written; it catches 14 of the 18 known bugs on the old commits; nothing fixed yet
+**Now:** step 4 of 6, fixing F1 to F8 · updated 18:55 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 8 found, 0 fixed
 **Decisions for you:** none yet
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
@@ -16,8 +16,14 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 18:42 Added cases for the missed bugs: 10 of 16 tests pass on today's code. The proof has not been repeated with them.
 - 18:43 The user asked to commit and push everything as it is, with a handoff.
 - 18:45 The user stopped the run. Removed the two proof worktrees and this run's build folders.
+- 18:46 Taken over by a new session with a new limit of 4 hours from the maintainer. Deadline 22:46.
+- 18:47 Merged `origin/main` (`72f1a6f2e`) into the branch: 5 newer commits, no conflicts. New proof worktrees at both old commits.
+- 18:49 The repaired guard builds on all three commits. Overlap check (CB-1539) fixed: it accepts both issue codes.
+- 18:50 Four tests on each old commit had died on the option `grouped.aligned_dot`, which those commits lack. That proves nothing, so the proof copies use `grouped.interleaved` instead.
+- 18:52 Proof complete: 18 of 18 known bugs caught. The figure "mv groups with line" had never drawn a line; it now does and catches CB-1541.
+- 18:54 Sorted the open items. Guard mistakes: the centre of a triangle symbol, and a marker that shares its key with its own line (intended by `merge`). Real: F7 and F8.
 
-## Handoff
+## Handoff (18:43 to 18:45, kept as written)
 
 **State.** Work in progress: no production code is changed, and no pull request is open. The guard is in `crates/engine/tests/core_suite/honest_figures/`. It is not registered in `core_suite/main.rs`, because it still fails. `crates/engine/tests/hf_scratch/main.rs` is a temporary runner:
 
@@ -60,9 +66,44 @@ On today's code this gives 10 passed and 6 failed in about 12 s.
 
 **Left on this machine:** only the run worktree `.cb-worktrees/run-2027-01-01-honest-figures`. To repeat the proof, make new worktrees at the two commits and copy the guard and `hf_scratch/` into them.
 
+## Proof
+
+| Commit | Caught | Not caught |
+|---|---|---|
+| `2b4a344b1` | CB-1539, 1540, 1541, 1710, 1711, 1712, 1716, 1717, 1733, 1734, 1743, 1744, 1746, 1851 | none |
+| `ce0a6c415` | CB-2009, 2019, 2020, 2022 | none |
+
+The four that were missed before:
+- CB-1539: `[PAGE_HIDES_OVERLAP]` 6 cases, "the graph reports that its legend covers data, the page does not".
+- CB-1541: `[INVENTED_LINE]` mv groups with line on -100 to -20, "54 samples of line drawn where the wide axis has none".
+- CB-1743: `[LOST_LINE]` mv groups, "wide spread", on 0-20, 35-60, 75-100: the error bar of a visible mean (12.8) lacks its part near 38.3.
+- CB-2022: `[LEGEND_UNDRAWN_STYLE]` 10 cases, "the legend shows a dashed line that the plot does not draw".
+
 ## Findings
 
-None numbered yet; see the candidates in the handoff.
+### F1: a bar whose value is off the axis still leaves a thin line at the axis edge
+P3, open. Column, grouped and multiple-variables bars, both orientations. Smallest case: a column mean of 30 on an axis from -100 to -20 draws a 0.5 pt bar at -20.
+
+### F2: a violin whose values are all off the axis draws its median line at the axis edge
+P2, open. Smallest case: values 25 to 35 on an axis from -100 to -20 draw a median line at -20.
+
+### F3: before-after points outside the axis disappear without a warning
+P2, open. Smallest case: pairs around -60 and 30 on an axis from -100 to -20.
+
+### F4: a histogram curve leaves out bins outside the X axis without a warning
+P3, open. Smallest case: `hist.curve` with data from 4 to 88 on an X axis from 10 to 60.
+
+### F5: a survival curve loses the visible part of a drop that starts above the percent axis
+P3, open. Smallest case: a drop from 40 % to 20 % on a percent axis from 0 to 30 is not drawn between 30 and 20.
+
+### F6: scientific tick labels name the wrong value
+P2, open. Smallest case: `ScientificE` on an axis from 1000000 to 1000002 labels 1000000.5 as `1.000000e6`.
+
+### F7: a group's mean line and error bar disappear without a warning
+P2, open. Smallest case: values 1, 1, 1, 1, 60 (mean 12.8) on an axis broken from 10 to 40. All points are visible, so nothing tells the reader that the mean is missing.
+
+### F8: on a page, two series with the same name lose their different looks
+P3, open. Smallest case: a graph with circles and squares, both labelled "Control". Alone it shows both symbols; on a page both series are circles.
 
 ## Final report
 

@@ -297,6 +297,16 @@ impl Shape {
         RectPt { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
     }
 
+    /// The data point of a symbol: a triangle is drawn around its centroid, everything else around the
+    /// middle of its box.
+    pub fn centre(&self) -> PointPt {
+        let b = self.bbox();
+        match self.subpaths.as_slice() {
+            [t] if t.len() == 3 => PointPt { x: t.iter().map(|p| p.x).sum::<f64>() / 3.0, y: t.iter().map(|p| p.y).sum::<f64>() / 3.0 },
+            _ => PointPt { x: b.x + b.width / 2.0, y: b.y + b.height / 2.0 },
+        }
+    }
+
     /// Bounding box after clipping; `None` when nothing is left.
     pub fn visible_bbox(&self) -> Option<RectPt> {
         let b = self.bbox();

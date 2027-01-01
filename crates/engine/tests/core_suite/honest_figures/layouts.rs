@@ -26,7 +26,7 @@ fn a_page_reports_the_same_covered_data_as_the_graph_itself() {
             spec(&mut s, "g", json!({ "legend": { "visible": true, "position_pt": [x, y], "bordered": true, "mode": "LegendOnly" } }));
             ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column" }));
             ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": "g", "bounds_pt": bounds }));
-            let covers = |sc: &ChartScene| curvebook_chart::preflight_check_scene(sc).iter().any(|i| i.code == "inlay_overlap");
+            let covers = |sc: &ChartScene| curvebook_chart::preflight_check_scene(sc).iter().any(|i| i.code.starts_with("inlay_overlap"));
             let (own, page) = (covers(&scene(&s, "g")), covers(&layout_scene(&s, "l")));
             r.cases += 1;
             reported += usize::from(own);

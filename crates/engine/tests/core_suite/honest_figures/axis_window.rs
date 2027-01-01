@@ -168,7 +168,11 @@ fn mv_groups_fig(s: &mut Session, d: &Data, gdo: Option<Value>) {
     mv_table(s, "d", &[("Group", "Categorical", g), ("Weight", "Continuous", y)]);
     graph(s, "g", "d", None, Some("mv.bubble"));
     if let Some(gdo) = gdo {
-        ok_cmd(s, "graph.setSeries", json!({ "sheet_id": "g", "series_index": 0, "gdo": gdo }));
+        // The look of a groups figure lives in its encoding, not in a series.
+        let mut enc = serde_json::to_value(&gs(s, "g").spec.multivariate).unwrap();
+        let mode = enc.pointer_mut("/plot_mode/CategoricalSummary/gdo").expect("a groups figure has a categorical summary");
+        *mode = gdo;
+        spec(s, "g", json!({ "multivariate": enc }));
     }
 }
 
@@ -322,7 +326,7 @@ fn ink(scene: &ChartScene, step: f64, page: Dir) -> Ink {
             out.covers.push(s.clone());
         }
         if is_glyph(&s) {
-            let c = PointPt { x: b.x + b.width / 2.0, y: b.y + b.height / 2.0 };
+            let c = s.centre();
             if in_rect(c, pr, 0.3) {
                 out.glyphs.push(c);
             }
