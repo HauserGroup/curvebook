@@ -1,6 +1,6 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 6 of 6, recording coverage and preparing the draft · updated 19:24:39 CET · deadline 22:08:12 CET\
+**Now:** complete · updated 19:31:55 CET · deadline 22:08:12 CET\
 **So far:** guard proven on 12 of 19 known bugs · 4 found, 4 fixed\
 **Decisions for you:** 1. Authorize sending the production-source snapshot to a named Codex model service for independent review?
 
@@ -72,6 +72,14 @@
 
 - 19:24:39 Marked export-fidelity partial in classes.md. The row lists coverage for the v0.5.0-to-HEAD priorities and gaps in legacy interchange, font layout, graph-family breadth, and native OS delivery.
 
+- 19:25:06 Opened [draft PR #873](https://github.com/HauserGroup/curvebook/pull/873). Confirmed all nine audit-branch and baseline failures matched their assertion output.
+- 19:25:53 Removed the three historical proof checkouts, the detached baseline checkout, the associated build folders, and the review scratch files. The audit worktree remains.
+- 19:26:10 The maintainer requested a local rebase. Main had advanced independently from 00356144e to 6c4b61ec2.
+- 19:26:55 `git rebase origin/main` completed without conflict. `git range-diff 00356144e..45dcea43e 6c4b61ec2..HEAD` reported all 14 commits equal and `git diff --check 6c4b61ec2` exited 0. Started focused rebase verification. PR #873 keeps its published history under the run's force-push restriction.
+
+- 19:31:43 The focused `cargo nextest run --profile ci --locked --no-fail-fast -p curvebook-engine -p curvebook-format -p curvebook-cli -p curvebook-mcp -p curvebook-ui-egui --lib --test core_suite --test format_suite --test cli_suite --test mcp_suite -E 'test(/export_fidelity_|width_only_raster_export_|interop_and_export::|export_result_delimited_cli_omits_titles|app_modals::export_figure::tests::|publication_89mm|mcp_export_file_defaults_match/)'` reported `37 tests run: 37 passed, 2377 skipped` in 1.894s. Formatting and whitespace checks passed.
+- 19:31:55 Removed the rebase verification build folder. Closed the scoped run and prepared the final report for the rebased branch and a fast-forward update of draft PR #873. The maintainer requested a separate full-scope export-fidelity run next.
+
 ## Findings
 
 ### F1: Width-only raster export opens at the wrong print size
@@ -92,3 +100,18 @@ P2. Place two 14 pt callouts vertically apart on a wide layout and choose PNG wi
 P2. Export a four-inch canvas at 360 px wide without specifying DPI. CLI, batch, MCP and live control substitute 300 DPI before the renderer can infer 90 DPI, while the Engine returns the correct print density after F1. Fixed. Each adapter now carries an omitted DPI through to the shared sizing service, and live MCP leaves DPI absent when pixel dimensions are given without a DPI. Requests with no size override keep the existing 300 DPI default.
 
 ## Final report
+
+```text
+IMPROVEMENT RUN 2027-01-01 · class export-fidelity
+Started / deadline / ended: 18:08:12 / 22:08:12 / 19:31:55 CET
+Result: Fixed print dimensions across export entry points, the result CSV/TSV header toggle, and desktop crop preflight.
+Guard: export_fidelity_ · 129 generated engine cases across 16 tests · 0.16s, plus format, CLI, MCP, and desktop checks
+Proof on old code: 12 of 19 known bugs caught · missed: CB-1471 and CB-1780 (font-layout proof). CB-1473, CB-1757, CB-1758, CB-1761, CB-1762 (legacy interchange outside the scoped sweep)
+Found today: 4 P2 · fixed 4 · left 0
+Blind search: Blocked before results by model access and automatic approval review of source transfer. Local review found F4.
+Checks: cargo xtask ci quick passed policy and Clippy. nextest 3,662 passed, 9 failed, 11 skipped. All nine failures reproduced on untouched 00356144e. both MCP tests passed with loopback access. The focused post-rebase nextest run passed 37 of 37.
+Pull request: https://github.com/HauserGroup/curvebook/pull/873 (draft). Local audit branch rebased onto main at 6c4b61ec2. The draft keeps its published history.
+Decisions for you: 1. Authorize sending the production-source snapshot to a named Codex model service for independent review? (Yes/No)
+Not done: Full legacy interchange, font-layout, graph-family and native OS coverage. Independent reviewer and blind search.
+Next class: fresh-recalc (next open class). The maintainer requested a separate full-scope export-fidelity run first.
+```
