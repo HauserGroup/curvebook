@@ -195,6 +195,7 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
         | "graph.updateFigureStyle"
         | "graph.restoreAdvisories"
         | "graph.dismissAdvisory"
+        | "graph.editCaption"
         | "graph.setDirectLabelOffset"
         | "graph.linkAxes"
         | "graph.unlinkAxes" => "graph-xy",

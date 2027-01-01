@@ -572,6 +572,12 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
                 .ok_or_else(|| String::from("no active editable graph sheet available for `graph.dismissAdvisory`"))?;
             HostCommandRoute::engine("graph.dismissAdvisory", json!({ "sheet_id": id.as_str(), "code": "advisory_overplotting" }))
         }
+        "graph.editCaption" => {
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable graph sheet available for `graph.editCaption`"))?;
+            HostCommandRoute::engine("graph.editCaption", json!({ "sheet_id": id.as_str(), "action": "sync" }))
+        }
         "graph.setDirectLabelOffset" => {
             let id = active_graph_sheet_id(doc)
                 .filter(|id| !doc.is_sheet_frozen(id))
