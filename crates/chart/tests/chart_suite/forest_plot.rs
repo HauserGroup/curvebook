@@ -140,6 +140,10 @@ fn contrast_family_doc(
                 raw_p_or_q: p,
                 is_fdr_q: is_fdr,
                 significant: sig,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             });
         }
     }
