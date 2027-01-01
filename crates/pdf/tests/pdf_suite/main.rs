@@ -8,6 +8,7 @@ use flate2::read::ZlibDecoder;
 
 mod external_viewer_qa;
 mod format_determinism;
+mod forms_and_gstate;
 mod ocg_and_shaping;
 mod pdf17_truetype_embed;
 mod spike_s2_pdf_fidelity;

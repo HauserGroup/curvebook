@@ -16,6 +16,7 @@ use super::fonts::{
     EmbeddedFaceUsage, EmbeddedPdfFonts, PdfFontId, PdfTextEncoding, PreparedPdfSegment, PreparedSpan, SelectableSpanSpec, effective_span_font_size,
     prepare_selectable_span, write_pdf_bytes_literal,
 };
+use super::forms::PdfFormRegistry;
 use super::images::PdfImageRegistry;
 use super::ocg::PdfOcgRegistry;
 use super::stream_fmt::{check_finite_pt, f2, f3, f6, validate_clip_rect, validate_path_commands, write_fill_color, write_stroke_color};
@@ -34,6 +35,7 @@ pub(super) struct PageStreamEncodeCtx<'a, 'b> {
     pub(super) text_ctx: &'b mut TextLayoutContext,
     pub(super) images: &'b mut PdfImageRegistry<'a>,
     pub(super) ocgs: &'b mut PdfOcgRegistry,
+    pub(super) forms: &'b mut PdfFormRegistry,
     pub(super) budgets: &'b mut PageEncodeBudgets<'b>,
 }
 
@@ -42,7 +44,8 @@ pub(super) fn encode_page_stream<'a, 'b>(
     resolved_layers: &[curvebook_render::ResolvedRasterLayer],
     encode: PageStreamEncodeCtx<'a, 'b>,
 ) -> Result<(String, PageResourcesUsed), PdfError> {
-    let PageStreamEncodeCtx { options, embedded_fonts, doc_face_usage, typography, fallbacks, text_ctx, images, ocgs, budgets } = encode;
+    let PageStreamEncodeCtx { options, embedded_fonts, doc_face_usage, typography, fallbacks, text_ctx, images, ocgs, forms, budgets } = encode;
+    forms.scan_page(scene, resolved_layers);
     let estimated_buf = scene.primitives.len().saturating_mul(96).max(1024).min(budgets.raw_stream_limit).min(1024 * 1024);
     let mut ctx = StreamCtx {
         buf: String::with_capacity(estimated_buf),
@@ -58,6 +61,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
         text_ctx,
         images,
         ocgs,
+        forms,
         cumulative_raw_stream_bytes: *budgets.cumulative_raw_stream_bytes,
         raw_stream_limit: budgets.raw_stream_limit,
         cumulative_stream_bytes: budgets.cumulative_stream_bytes,
@@ -87,11 +91,15 @@ pub(super) fn encode_page_stream<'a, 'b>(
                 ctx.emit_path(path, *fill, *stroke, *clip)?;
             }
             ScenePrimitive::Text(text) => {
-                ctx.close_path_group();
+                if !ctx.path_group_is_clean_for_nested_item() {
+                    ctx.close_path_group();
+                }
                 ctx.emit_text(text)?;
             }
             ScenePrimitive::RasterImage(raster) => {
-                ctx.close_path_group();
+                if !ctx.path_group_is_clean_for_nested_item() {
+                    ctx.close_path_group();
+                }
                 ctx.emit_raster_image(raster)?;
             }
             ScenePrimitive::PushClip { rect } => {
@@ -192,6 +200,7 @@ struct StreamCtx<'a, 'b> {
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
     ocgs: &'b mut PdfOcgRegistry,
+    forms: &'b mut PdfFormRegistry,
     cumulative_raw_stream_bytes: usize,
     raw_stream_limit: usize,
     cumulative_stream_bytes: &'b mut usize,
@@ -203,6 +212,15 @@ struct StreamCtx<'a, 'b> {
 }
 
 impl<'a> StreamCtx<'a, '_> {
+    fn path_group_is_clean_for_nested_item(&self) -> bool {
+        self.path_group_clip.is_none()
+            && self.path_state.fill_alpha == 255
+            && self.path_state.stroke_alpha == 255
+            && self.path_state.dash.is_none()
+            && self.path_state.line_cap.is_none_or(|c| c == LineCap::Butt)
+            && self.path_state.line_join.is_none_or(|j| j == LineJoin::Miter)
+    }
+
     fn close_path_group(&mut self) {
         if self.path_group_open {
             self.buf.push_str("Q\n");
@@ -333,6 +351,11 @@ impl<'a> StreamCtx<'a, '_> {
         }
         if let Some(st) = active_stroke {
             self.emit_stroke_style(st)?;
+        }
+        if let Some(stamp) = self.forms.match_path(path, active_fill, active_stroke, self.page_h) {
+            self.used.forms.insert(stamp.form_idx);
+            let _ = writeln!(self.buf, "q 1 0 0 1 {} {} cm /M{} Do Q", f3(stamp.ox), f3(stamp.oy), stamp.form_idx);
+            return Ok(());
         }
         self.emit_path_commands(path)?;
 
@@ -1092,6 +1115,7 @@ mod tests {
         let mut usage = Vec::new();
         let mut images = PdfImageRegistry::default();
         let mut ocgs = PdfOcgRegistry::default();
+        let mut forms = PdfFormRegistry::default();
         let mut cumulative_stream_bytes = 0_usize;
         let mut text_ctx = TextLayoutContext::default();
         let mut ctx = StreamCtx {
@@ -1107,6 +1131,7 @@ mod tests {
             fallbacks: None,
             images: &mut images,
             ocgs: &mut ocgs,
+            forms: &mut forms,
             cumulative_raw_stream_bytes: 0,
             raw_stream_limit: 1024 * 1024,
             cumulative_stream_bytes: &mut cumulative_stream_bytes,
