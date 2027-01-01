@@ -223,7 +223,14 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
                     "Separation or collinearity (",
                     "healthy non-separated SimpleLogistic must NOT falsely claim separation (F31)",
                 );
-                push_if_missing(&mut violations, id, scope, txt, "DeLong ROC AUC", "healthy SimpleLogistic must report DeLong ROC AUC");
+                push_if_missing(
+                    &mut violations,
+                    id,
+                    scope,
+                    txt,
+                    "apparent in-sample ROC AUC (inferential DeLong CI and P omitted)",
+                    "healthy SimpleLogistic must honestly report apparent in-sample ROC AUC without inferential DeLong CI/P",
+                );
             }
         }
     }

@@ -472,6 +472,13 @@ fn seed_option_effectivity_session() -> Result<Session, String> {
         &[("Control", &[10.1, 11.4, 9.8, 12.2, 10.5, 11.0, 9.4, 11.9]), ("Treated", &[14.5, 16.2, 13.8, 17.9, 15.1, 16.8, 14.0, 18.4])],
     ))
     .map_err(|e| e.to_string())?;
+    // Overlapping 2-group scores (`0 < AUC < 1`) so ROC CI methods produce distinct SE/CI/P values.
+    doc.add_data_sheet(col_sheet(
+        "col-roc",
+        "ROC Overlapping Scores",
+        &[("Control", &[10.1, 11.4, 9.8, 15.2, 10.5, 11.0, 9.4, 11.9]), ("Treated", &[14.5, 16.2, 10.8, 17.9, 15.1, 16.8, 14.0, 18.4])],
+    ))
+    .map_err(|e| e.to_string())?;
 
     // P-value column table for PValueStack
     doc.add_data_sheet(col_sheet("col-pval", "P Values", &[("P", &[0.001, 0.012, 0.035, 0.08, 0.25, 0.60])])).map_err(|e| e.to_string())?;
@@ -1112,9 +1119,19 @@ fn analysis_spec_option_effectivity_sweep() -> Result<(), String> {
         // RocSpec
         (
             "RocSpec::ci_method",
-            "col-2g",
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None, ..RocSpec::default() }),
+            "col-roc",
+            AnalysisKind::RocCurve(RocSpec {
+                ci_method: RocCiMethod::DeLong,
+                evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+                prespecified_cutpoint: None,
+                ..RocSpec::default()
+            }),
+            AnalysisKind::RocCurve(RocSpec {
+                ci_method: RocCiMethod::HanleyMcNeil,
+                evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+                prespecified_cutpoint: None,
+                ..RocSpec::default()
+            }),
         ),
         // GlmSpec
         (
