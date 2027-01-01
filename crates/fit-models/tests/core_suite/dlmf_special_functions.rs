@@ -14,7 +14,7 @@ fn assert_bits_eq(label: &str, got: Option<f64>, expected: f64) {
 
 #[test]
 fn dlmf_ch5_gamma_and_combinatorial_functions_match_math_exact() {
-    // oracle: curvebook_math::special Ch. 5 DLMF kernels (bit-identical delegation)
+    // oracle: NIST DLMF Ch. 5 exact bit-identical delegation to curvebook_math::special
     assert_bits_eq("trigamma", eval_dsl("Y = trigamma(X)", 2.5, &[]), m::trigamma(2.5).unwrap());
     assert_bits_eq("TRIGAMMA", eval_dsl("Y = TRIGAMMA(X)", -1.25, &[]), m::trigamma(-1.25).unwrap());
 
@@ -44,7 +44,7 @@ fn dlmf_ch5_gamma_and_combinatorial_functions_match_math_exact() {
 
 #[test]
 fn dlmf_ch7_error_faddeeva_voigt_functions_match_math_exact() {
-    // oracle: curvebook_math::special Ch. 7 DLMF kernels (bit-identical delegation)
+    // oracle: NIST DLMF Ch. 7 exact bit-identical delegation to curvebook_math::special
     assert_bits_eq("erfcx(5)", eval_dsl("Y = erfcx(X)", 5.0, &[]), m::erfcx(5.0));
     assert_bits_eq("erfcx(-2)", eval_dsl("Y = erfcx(X)", -2.0, &[]), m::erfcx(-2.0));
 
@@ -69,7 +69,7 @@ fn dlmf_ch7_error_faddeeva_voigt_functions_match_math_exact() {
 
 #[test]
 fn dlmf_lambert_w_and_expint_trig_integrals_match_math_exact() {
-    // oracle: curvebook_math::special §4.13, Ch. 6, §8.19 DLMF kernels (bit-identical delegation)
+    // oracle: NIST DLMF §4.13, Ch. 6, §8.19 exact bit-identical delegation to curvebook_math::special
     for name in ["lambertw", "lambertw0", "lambert_w0", "LambertW"] {
         assert_bits_eq(name, eval_dsl(&format!("Y = {name}(X)"), 2.5, &[]), m::lambert_w0(2.5).unwrap());
     }
@@ -107,7 +107,7 @@ fn dlmf_lambert_w_and_expint_trig_integrals_match_math_exact() {
 
 #[test]
 fn dlmf_ch10_real_scaled_and_spherical_bessel_match_math_exact() {
-    // oracle: curvebook_math::special Ch. 10 Bessel kernels (integer bit-identity + real orders)
+    // oracle: NIST DLMF Ch. 10 exact bit-identical delegation (integer and real-order Bessel)
     for name in ["besselj", "besseljn", "jn", "besselj_nu"] {
         assert_bits_eq(&format!("{name}(2, 3.5)"), eval_dsl(&format!("Y = {name}(2, X)"), 3.5, &[]), m::bessel_j(2, 3.5).unwrap());
         assert_bits_eq(&format!("{name}(-2, -3.5)"), eval_dsl(&format!("Y = {name}(-2, X)"), -3.5, &[]), m::bessel_j(-2, -3.5).unwrap());
@@ -150,7 +150,7 @@ fn dlmf_ch10_real_scaled_and_spherical_bessel_match_math_exact() {
 
 #[test]
 fn dlmf_ch18_orthogonal_polynomials_match_math_exact() {
-    // oracle: curvebook_math::special Ch. 18 orthogonal polynomial kernels (bit-identical delegation)
+    // oracle: NIST DLMF Ch. 18 exact bit-identical delegation to curvebook_math::special
     assert_bits_eq("legendre_p", eval_dsl("Y = legendre_p(5, X)", 0.35, &[]), m::legendre_p(5, 0.35).unwrap());
     assert_bits_eq("legendre_p_deriv", eval_dsl("Y = legendre_p_deriv(5, X)", 0.35, &[]), m::legendre_p_and_deriv(5, 0.35).unwrap().1);
     assert_bits_eq("chebyshev_t", eval_dsl("Y = chebyshev_t(7, X)", -0.6, &[]), m::chebyshev_t(7, -0.6).unwrap());
