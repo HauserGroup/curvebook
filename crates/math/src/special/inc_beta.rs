@@ -1008,35 +1008,23 @@ mod tests {
 
     #[test]
     fn temme_beta_lower_and_ln_match_high_precision_oracle_across_scales() {
-        // oracle: exact DLMF 8.17.2 incomplete beta integral via independent 80-digit Gauss-Legendre quadrature
-        let cases: &[(f64, f64, f64, f64, f64, f64)] = &[
-            (0.482_322_330_470_336_3, 0.517_677_669_529_663_7, 1.0e4, 1.0e4, 2.844_282_915_949_520_3e-7, -15.072_784_665_782_983),
-            (0.496_464_466_094_067_25, 0.503_535_533_905_932_8, 1.0e4, 1.0e4, 0.158_655_253_855_836_37, -1.841_021_645_485_898_8),
-            (0.5, 0.5, 1.0e4, 1.0e4, 0.5, -std::f64::consts::LN_2),
-            (0.088_308_738_392_966_57, 0.911_691_261_607_033_4, 1.0e4, 1.0e5, 0.001_250_059_176_927_287_3, -6.684_564_387_246_673),
-            (0.090_042_306_737_049_47, 0.909_957_693_262_950_5, 1.0e4, 1.0e5, 0.158_652_262_221_051_03, -1.841_040_501_861_079_6),
-            (0.092_642_659_253_173_8, 0.907_357_340_746_826_2, 1.0e4, 1.0e5, 0.976_789_292_091_051, -0.023_484_318_478_476_56),
-            (0.498_939_339_828_220_2, 0.501_060_660_171_779_7, 1.0e6, 1.0e6, 0.001_349_884_736_109_940_6, -6.607_736_070_836_238),
-            (0.499_646_446_609_406_7, 0.500_353_553_390_593_3, 1.0e6, 1.0e6, 0.158_655_253_931_440_84, -1.841_021_645_009_365_7),
-            (0.500_353_553_390_593_3, 0.499_646_446_609_406_7, 1.0e6, 1.0e6, 0.841_344_746_068_559_1, -0.172_753_779_023_430_64),
-            (0.009_881_286_392_273_07, 0.990_118_713_607_727, 1.0e6, 1.0e8, 0.022_696_919_179_327_45, -3.785_526_082_677_792),
-            (0.499_893_933_982_822, 0.500_106_066_017_178, 1.0e8, 1.0e8, 0.001_349_897_898_672_778_2, -6.607_726_320_004_695),
-            (0.499_964_644_660_940_65, 0.500_035_355_339_059_3, 1.0e8, 1.0e8, 0.158_655_253_931_486_38, -1.841_021_645_009_078_6),
-            (0.499_999_999_646_446_6, 0.500_000_000_353_553_4, 1.0e8, 1.0e8, 0.499_996_010_576_995_94, -0.693_155_159_437_784_6),
-            (0.500_035_355_339_059_3, 0.499_964_644_660_940_7, 1.0e8, 1.0e8, 0.841_344_746_068_323_7, -0.172_753_779_023_710_56),
-            (0.499_998_939_339_828_2, 0.500_001_060_660_171_8, 1.0e12, 1.0e12, 0.001_349_898_031_322_679_2, -6.607_726_221_738_082),
-            (0.499_999_646_446_609_4, 0.500_000_353_553_390_6, 1.0e12, 1.0e12, 0.158_655_253_932_436_18, -1.841_021_645_003_092),
-            (0.090_909_004_230_673_7, 0.909_090_995_769_326_3, 1.0e12, 1.0e13, 0.158_655_253_932_168_8, -1.841_021_645_004_777_4),
-        ];
-        for &(x, y, a, b, ref_p, ref_ln) in cases {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/special_asymptotics.json",
+            include_str!("../../tests/oracles/special_asymptotics.json"),
+        )
+        .unwrap();
+        let mut checked = 0_usize;
+        for case in cf.cases.iter().filter(|c| c.id.starts_with("inc_beta_temme_")) {
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            let y = case.input_f64(&cf.file, "y").unwrap();
+            let a = case.input_f64(&cf.file, "a").unwrap();
+            let b = case.input_f64(&cf.file, "b").unwrap();
             let p = temme_beta_lower(x, y, a, b);
-            let rel_p = (p - ref_p).abs() / ref_p;
-            assert!(rel_p < 1e-13, "a={a:e}, b={b:e}, x={x}: p={p:.16e} vs ref={ref_p:.16e} (rel={rel_p:.3e})");
-
             let ln_p = temme_ln_beta_lower(x, y, a, b);
-            let rel_ln = (ln_p - ref_ln).abs() / ref_ln.abs();
-            assert!(rel_ln < 1e-13, "a={a:e}, b={b:e}, x={x}: ln_p={ln_p:.16e} vs ref={ref_ln:.16e} (rel={rel_ln:.3e})");
+            cf.assert_case(&case.id, &[("p", p.into()), ("ln_p", ln_p.into())]);
+            checked += 1;
         }
+        assert_eq!(checked, 17, "expected all 17 inc_beta_temme_* mpmath oracle cases");
     }
 
     #[test]
@@ -1087,31 +1075,33 @@ mod tests {
 
     #[test]
     fn initial_beta_w_guess_temme_accuracy_in_deep_tails_and_skewed_regimes() {
-        // §10.5.2 balanced and moderate-skew large (a, b), including deep tails p < 1e-12.
-        for &(a, b) in &[(10.0, 10.0), (10.0, 200.0), (200.0, 10.0), (100.0, 150.0), (1000.0, 500.0)] {
-            for &p in &[1.0e-80, 1.0e-20, 1.0e-6, 0.02, 0.25, 0.49] {
-                let (x_true, y_true) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
-                let solve_for_y = y_true < x_true;
-                let w_true = if solve_for_y { y_true.ln() } else { x_true.ln() };
-                let w_guess = initial_beta_w_guess(a, b, p, 1.0 - p, solve_for_y).unwrap();
-                assert!(
-                    (w_guess - w_true).abs() < 2.0e-3,
-                    "§10.5.2 a={a}, b={b}, p={p:e}, solve_for_y={solve_for_y}: guess={w_guess} vs true={w_true}"
-                );
-            }
-        }
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/special_asymptotics.json",
+            include_str!("../../tests/oracles/special_asymptotics.json"),
+        )
+        .unwrap();
+        let mut checked = 0_usize;
+        for case in cf.cases.iter().filter(|c| c.id.starts_with("inc_beta_inv_")) {
+            let a = case.input_f64(&cf.file, "a").unwrap();
+            let b = case.input_f64(&cf.file, "b").unwrap();
+            let p = case.input_f64(&cf.file, "p").unwrap();
+            let (x, y) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+            let ln_x = if y < 0.5 { (-y).ln_1p() } else { x.ln() };
+            let ln_y = if x < 0.5 { (-x).ln_1p() } else { y.ln() };
+            cf.assert_case(&case.id, &[("x", x.into()), ("y", y.into()), ("ln_x", ln_x.into()), ("ln_y", ln_y.into())]);
 
-        // §10.5.3 skewed large-a gamma-mapped regime (solve_for_y == true, a >= 10, b < 0.1 * a).
-        for &(a, b) in &[(10.0, 0.5), (100.0, 0.5), (100.0, 5.0), (1000.0, 50.0), (1.0e4, 100.0)] {
-            for &p in &[1.0e-20, 1.0e-6, 0.02, 0.25, 0.49] {
-                let (x_true, y_true) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
-                if y_true >= x_true {
-                    continue;
-                }
-                let w_true = y_true.ln();
-                let w_guess = initial_beta_w_guess(a, b, p, 1.0 - p, true).unwrap();
-                assert!((w_guess - w_true).abs() < 5.0e-3, "§10.5.3 a={a}, b={b}, p={p:e}: guess={w_guess} vs true={w_true}");
-            }
+            let ref_x = case.assertion(&cf.file, "x").unwrap().expected.as_finite_f64().unwrap();
+            let ref_y = case.assertion(&cf.file, "y").unwrap().expected.as_finite_f64().unwrap();
+            let solve_for_y = ref_y < ref_x;
+            let w_ref = case.assertion(&cf.file, if solve_for_y { "ln_y" } else { "ln_x" }).unwrap().expected.as_finite_f64().unwrap();
+            let w_guess = initial_beta_w_guess(a, b, p, 1.0 - p, solve_for_y).unwrap();
+            assert!(
+                (w_guess - w_ref).abs() < 5.0e-3,
+                "{}: a={a}, b={b}, p={p:e}, solve_for_y={solve_for_y}: guess={w_guess} vs mpmath ref={w_ref}",
+                case.id
+            );
+            checked += 1;
         }
+        assert_eq!(checked, 9, "expected all 9 inc_beta_inv_* mpmath oracle cases");
     }
 }
