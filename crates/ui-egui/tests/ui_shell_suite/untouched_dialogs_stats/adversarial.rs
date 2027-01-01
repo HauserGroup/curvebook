@@ -243,6 +243,7 @@ fn build_bounds_and_precision_cases() -> Vec<StatsDialogCase> {
                 compute_rmst: true,
                 rmst_horizon: Some(12.375),
                 reference_group: None,
+                display_metric: None,
             }),
             SpecMeta::default_meta(),
         ),

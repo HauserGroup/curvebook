@@ -442,6 +442,7 @@ mod tests {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         };
         let an_spec = AnalysisSpec::new(SheetId::new("res-1738"), ds12.id.clone(), AnalysisKind::Survival(km_spec.clone())).expect("an_spec");
         let res12 = run_survival_analysis(&ds12, &an_spec, &km_spec).expect("km 1/2 coding");
@@ -511,6 +512,7 @@ mod tests {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         };
         let res_rev = run_survival_analysis(
             &ds_rev,

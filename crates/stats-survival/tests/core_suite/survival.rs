@@ -24,7 +24,6 @@ fn load_survival_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../../../stats/tests/oracles/survival_and_cox.json"))
         .expect("valid survival_and_cox oracle case file")
 }
-
 fn load_legacy_survival_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../../../stats/tests/oracles/survival.json"))
         .expect("valid survival_legacy_r452 oracle case file")
@@ -103,6 +102,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         })
     };
     let r01 = run_kind_sel(&sh0, km(MultiplicitySpec::default(), false, None), vec![0, 1]).unwrap();
@@ -486,6 +486,7 @@ fn km_kind() -> AnalysisKind {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     })
 }
 fn assert_two_arm_equivalent(reduced: &ResultSheet, two_arm: &ResultSheet, label: &str) {
@@ -752,6 +753,7 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         )
         .unwrap()
@@ -925,7 +927,6 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
         }
     }
 }
-
 #[test]
 fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     use curvebook_stats_survival::survival::{kaplan_meier_curve, kaplan_meier_rmst};
@@ -996,7 +997,6 @@ fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     assert_eq!(three.groups.len(), 3);
     assert_eq!(three.comparisons.len(), 3);
 }
-
 #[test]
 fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
     use curvebook_stats_survival::survival::{kaplan_meier_curve, kaplan_meier_rmst};
@@ -1041,7 +1041,6 @@ fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
         assert_approx(res.comparisons[0].ratio_p_value.unwrap(), ref_1.comparisons[0].ratio_p_value.unwrap(), 1e-12, "ratio P invariant");
     }
 }
-
 #[test]
 fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     use curvebook_stats_survival::survival::{SchoenfeldTimeTransform, cox_ph_regression_with_schoenfeld_transform};
@@ -1291,6 +1290,7 @@ fn mv_km_high_cardinality_multi_status_cohorts_preserve_counts() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .unwrap();
@@ -1458,6 +1458,7 @@ fn pairwise_log_rank_names_the_executed_adjustment_not_the_requested_one() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         });
         let res = run_kind(&sheet, kind).unwrap();
         let tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("pairwise tab").clone();

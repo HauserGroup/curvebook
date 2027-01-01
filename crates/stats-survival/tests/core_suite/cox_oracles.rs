@@ -188,6 +188,7 @@ fn run_km_oracle(
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .unwrap()

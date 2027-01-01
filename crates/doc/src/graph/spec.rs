@@ -282,7 +282,8 @@ pub struct HeatmapLabelSpec {
     pub cell_gap_pt: f64,
 }
 
-/// Display metric plotted by [`GraphicalDataObject::KaplanMeierStep`] curves.
+/// Display metric plotted by [`GraphicalDataObject::KaplanMeierStep`] curves and optional
+/// survival schedule tables (`R39.24`, `SC-A6.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum SurvivalDisplayMetric {
     /// Descending survival percentage (`100%` down toward `0%`; default).
@@ -295,6 +296,73 @@ pub enum SurvivalDisplayMetric {
     /// Descending survival proportion (`1.0` down toward `0.0`).
     #[serde(alias = "fraction_survival", alias = "fraction")]
     FractionSurvival,
+    /// Ascending cumulative failure/event proportion (`0.0` up toward `1.0`, equal to `1 - S(t)`).
+    #[serde(alias = "fraction_cumulative_event", alias = "cumulative_event_fraction")]
+    FractionCumulativeEvent,
+}
+
+impl SurvivalDisplayMetric {
+    /// `true` when displaying cumulative event / death probability `F(t) = 1 - S(t)`.
+    #[must_use]
+    pub const fn is_cumulative_event(self) -> bool {
+        matches!(self, Self::PercentCumulativeEvent | Self::FractionCumulativeEvent)
+    }
+
+    /// `true` when formatted on the `[0, 100]` percent scale rather than `[0, 1]` fraction scale.
+    #[must_use]
+    pub const fn is_percent(self) -> bool {
+        matches!(self, Self::PercentSurvival | Self::PercentCumulativeEvent)
+    }
+
+    /// Multiplicative display scale (`100.0` for percent, `1.0` for fraction).
+    #[must_use]
+    pub const fn scale_factor(self) -> f64 {
+        if self.is_percent() { 100.0 } else { 1.0 }
+    }
+
+    /// Transform a survival probability `S(t)` in `[0, 1]` into this metric's orientation and scale.
+    #[must_use]
+    pub fn transform_probability(self, surv: f64) -> f64 {
+        let base = if self.is_cumulative_event() { 1.0 - surv } else { surv };
+        base * self.scale_factor()
+    }
+
+    /// Transform Greenwood SE (`SE(1 - S) == SE(S)`) into this metric's scale.
+    #[must_use]
+    pub fn transform_se(self, se: f64) -> f64 {
+        se * self.scale_factor()
+    }
+
+    /// Transform pointwise survival confidence bounds `[lo, hi]` with monotonic inversion under
+    /// cumulative event orientation (`[1 - hi, 1 - lo] * scale`).
+    #[must_use]
+    pub fn transform_ci(self, lo: f64, hi: f64) -> (f64, f64) {
+        let s = self.scale_factor();
+        if self.is_cumulative_event() { ((1.0 - hi) * s, (1.0 - lo) * s) } else { (lo * s, hi * s) }
+    }
+
+    /// Column header for the survival / cumulative-event value in a KM schedule table.
+    #[must_use]
+    pub const fn schedule_value_header(self) -> &'static str {
+        match self {
+            Self::FractionSurvival => "Survival",
+            Self::PercentSurvival => "Survival (%)",
+            Self::FractionCumulativeEvent => "Cumulative event",
+            Self::PercentCumulativeEvent => "Cumulative event (%)",
+        }
+    }
+
+    /// Column header for Greenwood SE in a KM schedule table.
+    #[must_use]
+    pub const fn schedule_se_header(self) -> &'static str {
+        if self.is_percent() { "Greenwood SE (%)" } else { "Greenwood SE" }
+    }
+
+    /// Column header for the pointwise confidence interval in a KM schedule table.
+    #[must_use]
+    pub fn schedule_ci_header(self, confidence_percent: f64) -> String {
+        if self.is_percent() { format!("{confidence_percent}% CI (%)") } else { format!("{confidence_percent}% CI") }
+    }
 }
 
 /// Effect size metric displayed on the contrast axis of [`DiagnosticPlotKind::EstimationPlot`].

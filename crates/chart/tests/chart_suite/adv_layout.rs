@@ -52,6 +52,7 @@ fn build_survival_doc(with_result_sheet: bool) -> TestResult<(ProjectDocument, G
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         };
         let mut spec = AnalysisSpec::new(SheetId::new("km-res"), ds.id.clone(), AnalysisKind::Survival(surv_spec.clone()))?;
         spec.selected_data_sets = vec![0, 1];

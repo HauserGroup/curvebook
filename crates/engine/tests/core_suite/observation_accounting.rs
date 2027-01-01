@@ -538,6 +538,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     );
     let km_acc = rs(&km_session, "res-km-table").observation_accounting().unwrap();
@@ -628,6 +629,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     );
     run_spec(
@@ -1289,5 +1291,62 @@ fn survival_engine_commands_accept_typed_codes_and_reject_collisions_and_blanks(
             )
             .expect_err("invalid or colliding status codes must fail");
         assert_eq!(err.code, ErrorCode::BadInput, "{err:?}");
+    }
+}
+
+#[test]
+fn survival_methods_report_and_csv_export_preserve_boundary_unavailable_cis() {
+    let mut st = SurvivalTable::new(1, 11).unwrap();
+    st.cohorts[0].title = String::from("Cohort");
+    // Exact sequence from crates/stats-survival/tests/oracles/km_boundary_and_interior.json (R 4.6.1 survfit oracle).
+    let rows: [(f64, f64); 11] =
+        [(1.0, 0.0), (2.0, 1.0), (4.0, 1.0), (6.0, 1.0), (6.0, 0.0), (8.0, 1.0), (10.0, 0.0), (12.0, 1.0), (15.0, 1.0), (18.0, 0.0), (20.0, 1.0)];
+    for (r, (t, ev)) in rows.into_iter().enumerate() {
+        st.times[r] = Cell::number(t);
+        st.cohorts[0].cells[r][0] = Cell::number(ev);
+    }
+    let ds = DataSheet::new("km-boundary-e2e", "KmBoundary", TableArchetype::Survival(st)).unwrap();
+    let mut session = session_with("KmBoundary", vec![ds]);
+
+    for (sheet_id, metric, expected_hdr, expected_boundary_val) in [
+        ("res-km-frac-ev", "FractionCumulativeEvent", "Cumulative event", "0"),
+        ("res-km-pct-ev", "PercentCumulativeEvent", "Cumulative event (%)", "100"),
+    ] {
+        session
+            .execute(
+                "analysis.run",
+                json!({
+                    "sheet_id": sheet_id,
+                    "source_sheet_id": "km-boundary-e2e",
+                    "kind": "kaplan_meier",
+                    "display_metric": metric
+                }),
+            )
+            .expect("KM run with display_metric");
+        let res = rs(&session, sheet_id);
+        let nar = res.tabs.iter().find(|t| t.kind == ResultTabKind::NumberAtRisk).expect("number-at-risk tab");
+        assert!(nar.column_headers.iter().any(|h| h == expected_hdr), "missing `{expected_hdr}` in {:?}", nar.column_headers);
+        assert!(nar.column_headers.iter().any(|h| h == "Censored"), "missing Censored column");
+        assert!(nar.column_headers.iter().any(|h| h.starts_with("Greenwood SE")), "missing Greenwood SE column");
+
+        // CSV export MUST keep boundary CIs as "Unavailable", never `[0, 0]`, `[1, 1]`, or `[100, 100]`.
+        let csv = curvebook_format::export_result_tab_csv(nar, &curvebook_format::CsvOptions::default());
+        let csv_lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(csv_lines.len(), 11, "header + 10 KM schedule rows: {csv}");
+        assert!(csv_lines[1].contains("Unavailable"), "leading S=1 boundary CSV row must mark CI Unavailable: {}", csv_lines[1]);
+        assert!(csv_lines[10].contains("Unavailable"), "final S=0 boundary CSV row must mark CI Unavailable: {}", csv_lines[10]);
+        assert!(csv_lines[10].contains(expected_boundary_val), "final boundary value expected {expected_boundary_val}: {}", csv_lines[10]);
+        assert!(!csv_lines[1].contains("[0, 0]") && !csv_lines[1].contains("[1, 1]") && !csv_lines[10].contains("[100, 100]"));
+
+        // Methods report MUST explain omitted boundary CIs, mention display metric, and preserve Unavailable.
+        let report = curvebook_methods_report::generate_methods_report(
+            session.document(),
+            &SheetId::new(sheet_id),
+            curvebook_methods_report::ReportFormat::Markdown,
+        )
+        .expect("methods report");
+        assert!(report.contains("S(t) = 0 and S(t) = 1"), "report must explain S in {{0,1}} omission: {report}");
+        assert!(report.contains(expected_hdr), "report must name display metric `{expected_hdr}`: {report}");
+        assert!(report.contains("Unavailable"), "report must render boundary CI as Unavailable: {report}");
     }
 }

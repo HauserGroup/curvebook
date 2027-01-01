@@ -290,6 +290,7 @@ fn wf_human_survival_km_custom_status_coding_and_ratio_median_ci() -> TestRes {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     });
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {

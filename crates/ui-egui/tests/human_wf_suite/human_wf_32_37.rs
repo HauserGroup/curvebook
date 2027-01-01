@@ -524,6 +524,7 @@ H06\tHighDose\t90\t0";
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }))
             .map_err(|e| e.to_string())?;
             sess.execute("analysis.run", json!({ "source_sheet_id": ref_mv_id.as_str(), "kind": k })).map_err(|e| e.to_string())?;

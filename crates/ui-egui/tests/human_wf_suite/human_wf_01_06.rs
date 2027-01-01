@@ -22,12 +22,9 @@ use curvebook_doc::{
 };
 use curvebook_palette::{MarkerShape, Rgba8};
 use curvebook_testkit::wf_datasets::{MvCellValue, MvFixture, clustering_three_clusters, dose_response_4pl};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
-use curvebook_ui_egui::egui_shell::stat_anova_modal::resolve_one_way_anova_banner;
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton};
+use curvebook_ui_egui::egui_shell::{inspect_bridge::inspect_live_egui_snapshot, stat_anova_modal::resolve_one_way_anova_banner};
 use curvebook_ui_egui::os_integration::{PlatformClipboardAdapter, StubPlatformClipboardAdapter};
+use curvebook_ui_egui::{dialogs_canvas::ActiveDialog, inspect::ScreenshotRegionTarget, interaction::KeyModifiers, interaction::PointerButton};
 use serde_json::json;
 
 use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
@@ -863,6 +860,7 @@ fn wf06_human_prune_descriptive_survival_imputation_reactive() -> TestRes {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     }))
     .map_err(|e| e.to_string())?;
 

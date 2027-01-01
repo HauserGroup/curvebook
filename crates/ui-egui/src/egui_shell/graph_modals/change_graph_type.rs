@@ -340,6 +340,7 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
             ("pct_survival", "% Survival", SurvivalDisplayMetric::PercentSurvival),
             ("pct_event", "% Event", SurvivalDisplayMetric::PercentCumulativeEvent),
             ("fraction", "Fraction", SurvivalDisplayMetric::FractionSurvival),
+            ("fraction_event", "Event (frac)", SurvivalDisplayMetric::FractionCumulativeEvent),
         ] {
             if record_button(
                 ui,

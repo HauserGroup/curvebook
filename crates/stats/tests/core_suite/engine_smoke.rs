@@ -299,6 +299,7 @@ fn categorical_survival_roc_glm_and_multivariate() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .unwrap();

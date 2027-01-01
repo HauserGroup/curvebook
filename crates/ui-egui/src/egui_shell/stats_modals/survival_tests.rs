@@ -36,6 +36,7 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .unwrap();
@@ -129,6 +130,7 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         )
         .unwrap()

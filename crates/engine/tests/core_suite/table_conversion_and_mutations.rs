@@ -2546,6 +2546,7 @@ fn insert_column_remaps_glm_cox_km_and_factorial_formulas_and_expansion_clears_s
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     );
     add_result(

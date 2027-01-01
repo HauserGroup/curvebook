@@ -60,7 +60,6 @@ fn build_sparse_dose_response_4pl() -> Result<(ProjectDocument, GraphSheet), Box
     doc.add_graph_sheet(graph.clone())?;
     Ok((doc, graph))
 }
-
 fn build_dense_four_quadrant_scatter() -> Result<(ProjectDocument, GraphSheet), Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::new("R205DenseScatter")?;
     let n_rows = 16;
@@ -123,7 +122,6 @@ fn build_dense_four_quadrant_scatter() -> Result<(ProjectDocument, GraphSheet), 
     doc.add_graph_sheet(graph.clone())?;
     Ok((doc, graph))
 }
-
 fn find_fit_summary_card_rect(scene: &ChartScene) -> Option<RectPt> {
     scene.primitives.iter().find_map(|p| match p {
         ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(_), clip: None }
@@ -742,6 +740,7 @@ fn fa_sec09_06_failed_results_and_strict_template_hooks() -> TestResult {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )?)?;
     failed_km.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("failed km") };

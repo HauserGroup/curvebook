@@ -749,6 +749,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             compute_rmst,
             rmst_horizon,
             reference_group,
+            display_metric,
         } => {
             let ci_mode = if *asymmetrical_greenwood_ci {
                 "asymmetrical log-log transformed Greenwood confidence intervals"
@@ -765,7 +766,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 build_km_comparison_sentence(*log_rank_mantel_cox, *gehan_breslow_wilcoxon, *trend_test, paired_multi_endpoints, res, est_cohorts);
 
             let mut runs = vec![plain(format!(
-                "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode}.{comparison_sentence}"
+                "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode} (pointwise CIs omitted as unavailable at S(t) = 0 and S(t) = 1 where boundary Greenwood variance is indeterminate or zero).{comparison_sentence}"
             ))];
             if let Some(ref_grp) = reference_group {
                 let ref_label = match ref_grp {
@@ -775,6 +776,14 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 if !ref_label.is_empty() {
                     runs.push(plain(format!(" Hazard ratios use {ref_label} as the reference denominator.")));
                 }
+            }
+            if let Some(metric) = display_metric
+                && *metric != curvebook_doc::SurvivalDisplayMetric::FractionSurvival
+            {
+                runs.push(plain(format!(
+                    " Schedule table values, Greenwood SE, and inverted/scaled CIs were displayed as {}; inference tests and medians remained invariant.",
+                    metric.schedule_value_header()
+                )));
             }
             if let (Some(tc), Some(sc)) = (mv_time_column, mv_status_column) {
                 let g_lbl = mv_group_column.map_or_else(|| String::from("none"), |gc| column_title_at(source_ds, gc));

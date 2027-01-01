@@ -131,6 +131,7 @@ fn survival_uncheckable_assumptions_include_followup_extent_and_censoring() {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     });
     let rs = run_kind(&sheet, km).expect("km result");
 

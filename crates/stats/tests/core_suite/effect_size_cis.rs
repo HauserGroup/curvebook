@@ -406,6 +406,7 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .expect("surv spec");

@@ -423,6 +423,7 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
         compute_rmst: true,
         rmst_horizon: Some(10.0),
         reference_group: None,
+        display_metric: None,
     }))
     .map_err(|e| e.to_string())?;
     run.verify_reference(

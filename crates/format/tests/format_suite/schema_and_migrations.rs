@@ -53,11 +53,9 @@ fn base_image_project() -> ProjectDocument {
     doc.add_layout_sheet(LayoutSheet::new("layout-1", "Figure 1", LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm)).unwrap()).unwrap();
     doc
 }
-
 fn noop_version_step(_val: &mut Value) -> Result<(), FormatError> {
     Ok(())
 }
-
 fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
     let mut doc = ProjectDocument::new("Microplate Kinetic Study")?;
 
@@ -1075,6 +1073,7 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         ),
         (

@@ -3,8 +3,8 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, CorrelationMethod, CoxTieMethod,
     ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, PcaRetentionRule,
-    RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalStatusCode, SurvivalStatusCodes,
-    VariableColumn, VariableRole, XyTable,
+    RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalDisplayMetric, SurvivalOtherValuePolicy, SurvivalStatusCode,
+    SurvivalStatusCodes, VariableColumn, VariableRole, XyTable,
 };
 use serde_json::Value;
 
@@ -593,6 +593,7 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
                     | "compute_rmst"
                     | "rmst_horizon"
                     | "reference_group"
+                    | "display_metric"
             ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
@@ -747,8 +748,25 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
 pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::Survival(spec) => match spec {
-            SurvivalAnalysisSpec::KaplanMeier { multiplicity, event_code, censored_code, status_codes, treat_other_as, reference_group, .. } => {
+            SurvivalAnalysisSpec::KaplanMeier {
+                multiplicity,
+                event_code,
+                censored_code,
+                status_codes,
+                treat_other_as,
+                reference_group,
+                display_metric,
+                ..
+            } => {
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
+                if let Some(raw_dm) = norm.get("display_metric") {
+                    if raw_dm.is_null() {
+                        *display_metric = None;
+                    } else {
+                        let parsed: SurvivalDisplayMetric = parse_serde_enum(raw_dm, "KM `display_metric`")?;
+                        *display_metric = Some(parsed);
+                    }
+                }
                 apply_survival_status_overrides(norm, event_code, censored_code, status_codes)?;
                 apply_multiplicity_override(multiplicity, norm, true, true)?;
                 if let Some(val) = norm.get("reference_group") {
@@ -869,6 +887,7 @@ pub(super) fn default_km_survival() -> SurvivalAnalysisSpec {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     }
 }
 

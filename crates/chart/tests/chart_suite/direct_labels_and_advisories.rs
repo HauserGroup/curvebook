@@ -730,3 +730,55 @@ fn display_omission_warnings_are_non_dismissible_idempotent_and_area_fill_anchor
         .expect("explicit area polygon present");
     assert!((min_poly_y - sc_r_explicit.plot_rect_pt.y).abs() < 1.0, "explicit baseline_y=5.0 must stay at 5.0 (plot top)");
 }
+
+#[test]
+fn km_graph_supports_fraction_cumulative_event_orientation() -> crate::common::TestResult {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, GraphKind, GraphicalDataObject, MultiplicitySpec, SurvivalAnalysisSpec, SurvivalDisplayMetric, SurvivalTable,
+    };
+
+    let mut surv = SurvivalTable::new(1, 5)?;
+    surv.cohorts[0].title = String::from("ArmA");
+    for (r, (t, ev)) in [(1.0, 1.0), (2.0, 0.0), (3.0, 1.0), (4.0, 1.0), (5.0, 1.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(ev);
+    }
+    let ds = DataSheet::new(SheetId::new("surv-fe"), "SurvFE", TableArchetype::Survival(surv))?;
+    let km_spec = SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: false,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec::default(),
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        status_codes: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+        reference_group: None,
+        display_metric: None,
+    };
+    let an = AnalysisSpec::new(SheetId::new("res-surv-fe"), ds.id.clone(), AnalysisKind::Survival(km_spec.clone()))?;
+    let res = curvebook_stats::survival::run_survival_analysis(&ds, &an, &km_spec)?;
+    let doc = crate::common::doc_with_sheets(vec![ds.clone()], vec![res.clone()])?;
+    let mut gs = crate::common::graph_for("g-surv-fe", &ds, res.id, GraphKind::Survival)?;
+    if let Some(series) = gs.spec.series.first_mut()
+        && let GraphicalDataObject::KaplanMeierStep { display_metric, .. } = &mut series.gdo
+    {
+        *display_metric = SurvivalDisplayMetric::FractionCumulativeEvent;
+    }
+    let scene = compile_graph(&gs, &doc)?;
+    crate::common::assert_all_primitives_finite(&scene);
+    // Y axis ticks for FractionCumulativeEvent must stay on the [0, 1] fraction scale (max tick <= 1.0, never 100).
+    let y_ticks = crate::scales_axes::extract_y_tick_numbers(&scene);
+    assert!(y_ticks.iter().all(|&t| (0.0..=1.0 + 1e-9).contains(&t)), "FractionCumulativeEvent Y ticks must stay in [0, 1], got {y_ticks:?}");
+    assert!(y_ticks.iter().any(|&t| t > 0.4), "expected fraction Y ticks spanning [0, 1], got {y_ticks:?}");
+    Ok(())
+}

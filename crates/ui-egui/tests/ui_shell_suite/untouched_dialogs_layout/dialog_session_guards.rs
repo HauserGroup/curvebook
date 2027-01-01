@@ -418,6 +418,7 @@ fn saved_kaplan_meier_rmst_without_horizon_untouched_ok_succeeds_noop() {
         compute_rmst: true,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     };
     let km_spec = AnalysisSpec::new("res-km-rmst", "ds-surv", AnalysisKind::Survival(km)).unwrap();
     let mut rs = ResultSheet::new(km_spec).unwrap();

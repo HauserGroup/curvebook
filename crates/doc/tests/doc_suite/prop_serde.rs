@@ -519,6 +519,7 @@ fn fixture_extra_analysis_kinds() -> Vec<AnalysisKind> {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
         AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
         AnalysisKind::GeneralizedLinearModel(GlmSpec {

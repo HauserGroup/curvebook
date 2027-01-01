@@ -390,6 +390,7 @@ fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
             compute_rmst: true,
             rmst_horizon,
             reference_group: None,
+            display_metric: Default::default(),
         })
     };
     let new_rmst_missing_ep = EditAnalysisParametersState {

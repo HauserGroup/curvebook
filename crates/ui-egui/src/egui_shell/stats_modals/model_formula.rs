@@ -585,6 +585,7 @@ pub(super) fn render_survival_design(
             compute_rmst,
             rmst_horizon,
             reference_group,
+            display_metric,
             ..
         } => {
             let locale = form.tokens.locale;
@@ -675,6 +676,41 @@ pub(super) fn render_survival_design(
                 }
             } else {
                 state.numeric_field_errors.remove("edit.km.rmst_horizon");
+            }
+            form.ui.add_space(6.0);
+            let cur_metric = display_metric.unwrap_or(curvebook_doc::SurvivalDisplayMetric::FractionSurvival);
+            form.ui.label(egui::RichText::new(tr(locale, "stat_params.km.display_metric_title")).color(form.tokens.text_primary));
+            if let Some(next_metric) = form.segmented_row([
+                SegmentItem::new(
+                    "edit.km.metric.fraction_survival",
+                    tr(locale, "stat_params.km.display_fraction_survival"),
+                    curvebook_doc::SurvivalDisplayMetric::FractionSurvival,
+                    cur_metric == curvebook_doc::SurvivalDisplayMetric::FractionSurvival,
+                ),
+                SegmentItem::new(
+                    "edit.km.metric.percent_survival",
+                    tr(locale, "stat_params.km.display_percent_survival"),
+                    curvebook_doc::SurvivalDisplayMetric::PercentSurvival,
+                    cur_metric == curvebook_doc::SurvivalDisplayMetric::PercentSurvival,
+                ),
+                SegmentItem::new(
+                    "edit.km.metric.fraction_event",
+                    tr(locale, "stat_params.km.display_fraction_event"),
+                    curvebook_doc::SurvivalDisplayMetric::FractionCumulativeEvent,
+                    cur_metric == curvebook_doc::SurvivalDisplayMetric::FractionCumulativeEvent,
+                ),
+                SegmentItem::new(
+                    "edit.km.metric.percent_event",
+                    tr(locale, "stat_params.km.display_percent_event"),
+                    curvebook_doc::SurvivalDisplayMetric::PercentCumulativeEvent,
+                    cur_metric == curvebook_doc::SurvivalDisplayMetric::PercentCumulativeEvent,
+                ),
+            ]) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { display_metric: dst, .. }) = kind {
+                        *dst = (next_metric != curvebook_doc::SurvivalDisplayMetric::FractionSurvival).then_some(next_metric);
+                    }
+                });
             }
             form.ui.add_space(6.0);
             render_survival_status_coding(

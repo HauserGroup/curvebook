@@ -1,8 +1,7 @@
 //! Regression tests for verified scientific-chart gap audit findings (`GAP-02-01`..`GAP-02-13` and `GAP-06-03`).
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use curvebook_chart::compile_graph;
-use curvebook_chart::scene::{ChartScene, PathCmd, ScenePrimitive};
+use curvebook_chart::{compile_graph, scene::ChartScene, scene::PathCmd, scene::ScenePrimitive};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisScale, BlandAltmanSpec, BracketLabelMode, BracketStyle, Cell, ClusterDistance, ClusterLinkage,
     ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, GlmFamily, GlmSpec, GraphKind, GraphSheet,
@@ -74,6 +73,7 @@ fn km_spec_default() -> SurvivalAnalysisSpec {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     }
 }
 

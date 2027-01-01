@@ -1048,6 +1048,9 @@ pub enum SurvivalAnalysisSpec {
         /// the second cohort). Missing targets fail with a typed error rather than clamping to `0`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference_group: Option<StableGroupRef>,
+        /// Optional display orientation and scale for the Kaplan–Meier schedule table (`None` defaults to `FractionSurvival`; `R39.24`, `SC-A6.3`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_metric: Option<crate::SurvivalDisplayMetric>,
     },
     /// Semi-parametric multivariable Cox proportional hazards model `h(t | X) = h_0(t) exp(X beta)` on a [`TableKind::MultipleVariables`] sheet (Cox 1972).
     CoxProportionalHazards {

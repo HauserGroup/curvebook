@@ -623,6 +623,7 @@ fn complete_kaplan_meier_survival(session: &mut Session) -> Result<(), EngineErr
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     });
     session.execute(
         "analysis.run",

@@ -240,6 +240,7 @@ fn survival_km_and_cox_reports() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .unwrap();
@@ -681,6 +682,7 @@ fn survival_multiplicity_plans() {
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         );
     }

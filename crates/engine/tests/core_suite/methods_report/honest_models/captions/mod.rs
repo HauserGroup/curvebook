@@ -883,6 +883,7 @@ fn honest_models_cld_and_bracket_captions_across_fallbacks_and_alphas() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .expect("surv spec");
