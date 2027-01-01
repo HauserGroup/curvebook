@@ -36,6 +36,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Spec-vs-code gap closure** | [`R34.6`](#r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui) and [`R34.7`](#r347-wire-missing-core-statistics-and-curve-fitting-modal-controls-and-engine-completions), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | See individual dependencies (`R34.1`–`R34.5`, `R34.9`–`R34.14`, `R34.16` done) | R34.6–7 residuals in 1.x, R34.8 done |
 | **Desktop polish & analysis UX** | [`R36.16`](#r3616-show-what-undo-and-redo-changed), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
+| **NIST DLMF Core Math Foundation (`R43`)** | [R43](#nist-dlmf-core-math-foundation-r43) (`R43.1`–`R43.7`) | `R43.1`, `R43.3`, `R43.5` depend on `R42.1` (`#846`, done); `R43.6` independent; `R43.2`, `R43.4` depend on `R43.1`; `R43.7` depends on `R43.1`–`R43.6` | Post-`1.0` (non-blocking additive foundation) |
 | **Nonlinear regression diagnostics & kinetics (R44)** | [R44](#nonlinear-regression-diagnostics--kinetics-r44) (`R44.1`–`R44.4`) | Independent (`R44.2` pairs with `R40.18` / `R38.23`) | `R44.1` additive / `R44.2`–`R44.4` in `1.x` |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-`1.0` (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-`1.0` (non-blocking) |
@@ -1173,6 +1174,57 @@ Single command-line runs of the installed `v0.5.0` on one Mac, including start-u
 - [ ] Add a release-mode performance check. Proposed target: 32 curves in under 1 s, and 64 curves in no more than five times the 32-curve time.
 
 **Out of scope:** changing the default interval method, switching to symmetric intervals above some curve count, and fits without shared parameters, which are already solved curve by curve.
+
+---
+
+## NIST DLMF Core Math Foundation (R43)
+
+Builds a pure-Rust, OS-free `L0` special-function foundation in `crates/math` grounded in the NIST Digital Library of Mathematical Functions (`https://dlmf.nist.gov/`). Builds on `R42.1` (`#846`, done — DLMF subnormal and asymptotic early-outs across existing `crates/math/src/special/*` routines): `R43` adds new DLMF function families and cross-crate deduplication without duplicating `R42.1` early-outs on existing functions. Every item follows `D1` rigor (peer-reviewed / DLMF citations, degenerate edge-case coverage across `NaN`/`±Inf`/`-0.0`/subnormals/poles/near-overflow, `charge_math_work_step()` loop metering, `#![forbid(unsafe_code)]`, zero shipped panics, `1,200` LOC `src/` ceiling, and independent 120-dps `mpmath` oracles inside `crates/math/tests/math_suite/`). Non-blocking additive track post-`1.0`.
+
+### R43.1 Shared double-double (`special::dd`), DLMF Ch. 5 gamma/polygamma, and cross-crate deduplication
+Owner: open · Status: in progress — claimed: agent, 2027-01-01, branch feature/r43-1-dlmf-gamma-polygamma-dedup · Depends on: R42.1 (#846, done) · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Shared double-double arithmetic (`crates/math/src/special/dd.rs`):** Hoist compensated double-double arithmetic from `crates/math/src/special/hypergeom/dd.rs` into a shared `special::dd` module without regressing hypergeometric accuracy.
+- [ ] **DLMF Ch. 5 gamma & polygamma (`crates/math/src/special/gamma.rs`):** Add `trigamma`, general `polygamma(n, x)`, `ln_gamma_sign`, `factorial`, and `pochhammer` citing `https://dlmf.nist.gov/5`, metered with `charge_math_work_step()` and verified against 120-dps `mpmath` oracles.
+- [ ] **Cross-crate deduplication:** Replace local gamma/polygamma helpers in `crates/stats-regression/src/regression/negbin.rs`, `crates/fit-models/src/dsl/special.rs`, and `crates/transform-formula/src/builtins.rs` with calls to `curvebook_math::special`, keeping existing tests and numerical behavior green.
+
+### R43.2 Lambert W function (`lambert_w0`, `lambert_wm1`, branch-offset helpers; DLMF §4.13)
+Owner: open · Status: todo · Depends on: R43.1 · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Principal and lower branches (`crates/math/src/special/`):** Implement `lambert_w0` (`x >= -1/e`) and `lambert_wm1` (`-1/e <= x < 0`) plus branch-offset helpers around the `-1/e` branch point using `special::dd` compensation where cancellation occurs, citing `https://dlmf.nist.gov/4.13`.
+- [ ] **Oracles & edge cases (`D1`):** Validate against 120-dps `mpmath` oracles across branch-point neighborhoods, subnormals, `-0.0`, large `x`, and out-of-domain inputs, with `charge_math_work_step()` budget tests.
+
+### R43.3 Faddeeva `w(z)`, Voigt profile, Dawson's integral, `erfi`, and `erf_inv` (DLMF Ch. 7)
+Owner: open · Status: in progress — claimed: agent, 2027-01-01, branch feature/r43-3-dlmf-faddeeva-voigt-dawson · Depends on: R42.1 (#846, done) · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Complex Faddeeva & real error-function family (`crates/math/src/special/`):** Implement Faddeeva `w(z)`, normalized Voigt profile, Dawson's integral `F(x)`, imaginary error function `erfi(x)`, and inverse error function `erf_inv(x)` citing `https://dlmf.nist.gov/7`, metered with `charge_math_work_step()`.
+- [ ] **Oracles & edge cases (`D1`):** Validate against 120-dps `mpmath` oracles covering small/asymptotic regimes, narrow/broad Voigt limits (Gaussian and Lorentzian limits), `±1` poles of `erf_inv`, subnormals, `NaN`, and `±Inf`.
+
+### R43.4 Exponential, logarithmic, and trigonometric integrals (DLMF Ch. 6 & §8.19)
+Owner: open · Status: todo · Depends on: R43.1 · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Exponential & trigonometric integrals (`crates/math/src/special/`):** Implement `expint_e1`, `expint_e1_scaled`, `expint_ei`, `expint_en`, `expint_en_scaled`, `sine_integral` (`Si`), and `cosine_integral` (`Ci`) citing `https://dlmf.nist.gov/6` and `https://dlmf.nist.gov/8.19`, using `special::dd` where needed and metering iterative loops with `charge_math_work_step()`.
+- [ ] **Oracles & edge cases (`D1`):** Validate against 120-dps `mpmath` oracles across small-`x` series, continued-fraction/asymptotic crossover regimes, high-order `E_n`, `x = 0` poles/limits, and near-overflow scaled regimes.
+
+### R43.5 Real-order, exponentially scaled, and spherical Bessel functions + `bessel/` split (DLMF Ch. 10)
+Owner: open · Status: in progress — claimed: agent, 2027-01-01, branch feature/r43-5-dlmf-real-scaled-spherical-bessel · Depends on: R42.1 (#846, done) · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Modular `bessel/` split & scaled integer Bessel (`crates/math/src/special/bessel/`):** Split `bessel.rs` into `mod.rs`, `integer.rs`, `real_order.rs`, `spherical.rs`, and `tests.rs` (keeping each `src/` file well below `1,200` LOC), preserving existing integer-order `bessel_{j,y,i,k}` bit-for-bit and adding `bessel_i_scaled` and `bessel_k_scaled`.
+- [ ] **Real-order & spherical Bessel (`D1`):** Implement `bessel_{j,y,i,k}_nu`, `bessel_{i,k}_nu_scaled`, and `spherical_bessel_{j,y,i,k}` citing `https://dlmf.nist.gov/10`, metered with `charge_math_work_step()`, and validated against 120-dps `mpmath` oracles plus Wronskian and half-integer closed-form identities.
+
+### R43.6 Classical orthogonal polynomials (DLMF Ch. 18) and `quad.rs` deduplication
+Owner: open · Status: todo · Depends on: none · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Orthogonal polynomials (`crates/math/src/special/`):** Implement `legendre_p`, `legendre_p_and_deriv`, `chebyshev_t`, `chebyshev_u`, `clenshaw_chebyshev`, `laguerre_l`, `hermite_h`, and `hermite_he` citing `https://dlmf.nist.gov/18`, metered with `charge_math_work_step()` and verified against 120-dps `mpmath` oracles.
+- [ ] **Quadrature deduplication (`crates/math/src/quad.rs`):** Route Legendre evaluation in `quad.rs` through `special::legendre_p_and_deriv` without regressing Gauss–Legendre node/weight accuracy or quadrature suites.
+
+### R43.7 Cross-function DLMF identity suite, oracle consolidation, citation sweep, and docs
+Owner: open · Status: todo · Depends on: R43.1, R43.2, R43.3, R43.4, R43.5, R43.6 · Gate: post-1.0 (non-blocking additive foundation)
+
+- [ ] **Cross-function identity suite (`crates/math/tests/math_suite/d1_dlmf_identities.rs`):** Verify cross-family DLMF identities (reflection/duplication formulas, Wronskians, spherical-to-half-integer Bessel links, Faddeeva/Dawson/`erfc`/`erfi` relations, `E_n`/`Γ(1-n, x)` links, and orthogonal-polynomial recurrences) inside the canonical `math_suite` binary.
+- [ ] **Oracle, citation & documentation consolidation:** Consolidate 120-dps `mpmath` oracle scripts, complete a canonical `https://dlmf.nist.gov/...` citation sweep (`cargo xtask citations`), and update [`docs/implementation/statistics-implementation.md`](implementation/statistics-implementation.md) to document the new `curvebook-math` special-function catalogue and tolerances.
+
+**Tier 2 deferred candidates (outside `R43`):** Airy functions (DLMF Ch. 9), Fresnel integrals (DLMF §7.2(iii)), Carlson and Legendre elliptic integrals (DLMF Ch. 19), Riemann zeta and polylogarithm functions (DLMF Ch. 25), and separate downstream tracks exposing selected `curvebook-math` primitives in the equation DSL (`crates/fit-models`), Transform Formula (`crates/transform-formula`), and built-in curve-fitting models (`crates/fit`).
 
 ---
 
