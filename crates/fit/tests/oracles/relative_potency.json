@@ -1,0 +1,664 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/relative_potency_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Independent base R 4.6.1 D1 oracles for 4PL relative potency ratios, scale invariance (LogEC50 vs EC50), Fieller (1954) exact ratio CIs, reparameterized profile-likelihood ratio CIs, pEC50 sign convention, and joint extra-SS parallelism F-tests.",
+  "cases": [
+    {
+      "id": "fourpl_shared_nuisance_potency_ratio_scale_invariant",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::confint + stats::vcov + Fieller (1954)",
+      "inputs": {
+        "x_conc": [0.01, 0.029999999999999999, 0.10000000000000001, 0.29999999999999999, 1, 3, 10, 30, 100, 300],
+        "y_a": [4.7000000000000002, 5.5, 6.2000000000000002, 7.5999999999999996, 13.4, 26.800000000000001, 52.100000000000001, 77.900000000000006, 91.799999999999997, 97.599999999999994],
+        "y_b": [5.2999999999999998, 6, 8.9000000000000004, 15.1, 31.800000000000001, 56.899999999999999, 80.700000000000003, 93.400000000000006, 97.5, 99.599999999999994]
+      },
+      "settings": {
+        "shared": ["Bottom", "Top", "HillSlope"],
+        "confidence": 0.94999999999999996
+      },
+      "assertions": [
+        {
+          "name": "ec50_a",
+          "expected": 9.9425068023608247,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "ec50_b",
+          "expected": 2.5344356688869558,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "rp_est",
+          "expected": 3.9229667289499544,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "fc_est",
+          "expected": 0.25490912122306791,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "rp_profile_lo",
+          "expected": 3.7805274515710434,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "rp_profile_hi",
+          "expected": 4.0707476617626677,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fc_profile_lo",
+          "expected": 0.24565544570241105,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fc_profile_hi",
+          "expected": 0.26451370871140101,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "rp_fieller_lo",
+          "expected": 3.780499654865328,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.00020000000000000001
+          }
+        },
+        {
+          "name": "rp_fieller_hi",
+          "expected": 4.0708575821219988,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.00020000000000000001
+          }
+        },
+        {
+          "name": "fc_fieller_lo",
+          "expected": 0.24564848556522928,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00020000000000000001,
+            "rel_tol": 0.00020000000000000001
+          }
+        },
+        {
+          "name": "fc_fieller_hi",
+          "expected": 0.26451529990567518,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00020000000000000001,
+            "rel_tol": 0.00020000000000000001
+          }
+        },
+        {
+          "name": "fieller_g_rp",
+          "expected": 0.0011024384055411402,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fieller_g_fc",
+          "expected": 0.0010889547415260455,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "joint_df",
+          "expected": 15,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fourpl_linear_high_uncertainty_fieller_asymmetry",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::confint + stats::vcov + Fieller (1954)",
+      "inputs": {
+        "x_conc": [0.10000000000000001, 0.29999999999999999, 1, 3, 10, 30, 100, 300],
+        "y_a": [9.4000000000000004, 2.3999999999999999, 17.699999999999999, 16.800000000000001, 54.5, 67.5, 93.900000000000006, 93.200000000000003],
+        "y_b": [4.2000000000000002, 17.5, 17.199999999999999, 50.700000000000003, 67, 93.299999999999997, 92.700000000000003, 101.40000000000001]
+      },
+      "settings": {
+        "shared": ["Bottom", "Top", "HillSlope"],
+        "confidence": 0.94999999999999996
+      },
+      "assertions": [
+        {
+          "name": "ec50_a",
+          "expected": 12.108417318104813,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "ec50_b",
+          "expected": 4.1205397556853294,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "rp_est",
+          "expected": 2.9385512881102205,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "fc_est",
+          "expected": 0.34030374328096902,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "rp_profile_lo",
+          "expected": 1.745200504057407,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0050000000000000001,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "rp_profile_hi",
+          "expected": 4.9526823641755575,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "fc_profile_lo",
+          "expected": 0.20200762704332359,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "fc_profile_hi",
+          "expected": 0.57326892156332598,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "rp_fieller_lo",
+          "expected": 1.6316756234840357,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "rp_fieller_hi",
+          "expected": 5.3196827353769542,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0050000000000000001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fc_fieller_lo",
+          "expected": 0.18798113529399035,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fc_fieller_hi",
+          "expected": 0.61286691154014417,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fieller_g_rp",
+          "expected": 0.24906515455152747,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "fieller_g_fc",
+          "expected": 0.24515936605200508,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "joint_df",
+          "expected": 11,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fourpl_linear_unbounded_fieller_g_ge_1",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::vcov + Fieller (1954) g >= 1 regime",
+      "inputs": {
+        "x_conc": [0.10000000000000001, 0.29999999999999999, 1, 3, 10, 30, 100, 300],
+        "y_a": [13.800000000000001, -3.7000000000000002, 24.300000000000001, 8, 62.200000000000003, 60.899999999999999, 98.799999999999997, 89.299999999999997],
+        "y_b": [0.29999999999999999, 24.600000000000001, 9, 56.700000000000003, 59.899999999999999, 98.799999999999997, 88.299999999999997, 104.8]
+      },
+      "settings": {
+        "shared": ["Bottom", "Top", "HillSlope"],
+        "confidence": 0.94999999999999996
+      },
+      "assertions": [
+        {
+          "name": "ec50_a",
+          "expected": 12.253897029299679,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "ec50_b",
+          "expected": 4.2706332894569874,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "rp_est",
+          "expected": 2.8693395566299644,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "fc_est",
+          "expected": 0.34851225526423879,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "fieller_g_rp",
+          "expected": 1.2168429884659988,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0050000000000000001,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "fieller_g_fc",
+          "expected": 1.1962894985289645,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0050000000000000001,
+            "rel_tol": 0.002
+          }
+        },
+        {
+          "name": "fieller_rp_bounded",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "fieller_fc_bounded",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fourpl_pec50_sign_and_asymmetric_ci",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::confint + stats::vcov (pEC50 = -LogEC50)",
+      "inputs": {
+        "x_log": [-10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5],
+        "y_a": [4.7999999999999998, 5.5999999999999996, 5.7999999999999998, 8.1999999999999993, 13.1, 28.399999999999999, 53.200000000000003, 76.5, 91.900000000000006, 96.599999999999994, 99.400000000000006],
+        "y_b": [6.0999999999999996, 7.4000000000000004, 14.199999999999999, 27.600000000000001, 51.799999999999997, 77.900000000000006, 90.799999999999997, 97.400000000000006, 98.700000000000003, 100.2, 99.799999999999997]
+      },
+      "settings": {
+        "shared": ["Bottom", "Top", "HillSlope"],
+        "confidence": 0.94999999999999996
+      },
+      "assertions": [
+        {
+          "name": "pec50_a",
+          "expected": 7.0048192666155602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "pec50_b",
+          "expected": 7.9971232694462584,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "delta_pec50",
+          "expected": 0.99230400283069853,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "rp_est",
+          "expected": 9.824353996844053,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "rp_profile_lo",
+          "expected": 9.4065940155621064,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0050000000000000001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "rp_profile_hi",
+          "expected": 10.260706106691755,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0050000000000000001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "rp_wald_lo",
+          "expected": 9.4065854636661808,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "rp_wald_hi",
+          "expected": 10.260676610882379,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.002,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fc_est",
+          "expected": 0.10178786313290798,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "fc_profile_lo",
+          "expected": 0.097459179670668777,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "fc_profile_hi",
+          "expected": 0.10630840433270718,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "fc_wald_lo",
+          "expected": 0.097459459831275574,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 5.0000000000000002e-05,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fc_wald_hi",
+          "expected": 0.10630850098184871,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 5.0000000000000002e-05,
+            "rel_tol": 0.00050000000000000001
+          }
+        }
+      ]
+    },
+    {
+      "id": "fourpl_unshared_parallelism_f_test_non_parallel",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::anova(fit_shared_slope, fit_free_slope)",
+      "inputs": {
+        "x_log": [-9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5],
+        "y_a": [6.7999999999999998, 7.2000000000000002, 12.6, 19.100000000000001, 32.5, 51.399999999999999, 71.799999999999997, 84.299999999999997, 93.700000000000003, 96.400000000000006, 98.900000000000006],
+        "y_b": [4.5999999999999996, 5.5, 5.0999999999999996, 6.9000000000000004, 13.800000000000001, 49.200000000000003, 87.900000000000006, 97.599999999999994, 98.900000000000006, 100.3, 99.599999999999994]
+      },
+      "settings": {
+        "shared": [],
+        "confidence": 0.94999999999999996
+      },
+      "assertions": [
+        {
+          "name": "f_stat",
+          "expected": 690.98603223590999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "df_num",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "df_den",
+          "expected": 14,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "p_parallel",
+          "expected": 2.5737548379675908e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.01
+          }
+        },
+        {
+          "name": "hill_a",
+          "expected": 0.74781902434584202,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "hill_b",
+          "expected": 1.8270589542871403,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "fourpl_unshared_parallelism_f_test_parallel_and_partial_agonist",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::anova(fit_shared_slope, fit_free_slope)",
+      "inputs": {
+        "x_log": [-9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5],
+        "y_a": [4.9000000000000004, 5.7000000000000002, 6.9000000000000004, 10.199999999999999, 24.399999999999999, 52.100000000000001, 80.5, 94.099999999999994, 98.200000000000003, 99.599999999999994, 100.40000000000001],
+        "y_b": [5.2999999999999998, 5.0999999999999996, 5.7999999999999998, 7.2999999999999998, 12.1, 24.199999999999999, 41.299999999999997, 50.799999999999997, 53.899999999999999, 55.200000000000003, 54.700000000000003]
+      },
+      "settings": {
+        "shared": [],
+        "confidence": 0.94999999999999996
+      },
+      "assertions": [
+        {
+          "name": "f_stat",
+          "expected": 2.0960086584091573,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "df_num",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "df_den",
+          "expected": 14,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "p_parallel",
+          "expected": 0.16970634955917793,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "top_a",
+          "expected": 100.11048050640639,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "top_b",
+          "expected": 55.116435011766136,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "p_top_wald",
+          "expected": 3.1497159542230009e-24,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.01
+          }
+        }
+      ]
+    }
+  ]
+}

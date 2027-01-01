@@ -824,6 +824,7 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
         family: CurveContrastFamily::VsControl { control_dataset_index: 1 },
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: true,
+        ..CurveParameterContrastSpec::default()
     });
     let mut nl_analysis = AnalysisSpec::new("res-nl-ctrl", "mv-excl", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap();
     nl_analysis.level_numbering = vec![curvebook_doc::LevelNumbering::single(0, vec![String::from("Drug"), String::from("Vehicle")])];

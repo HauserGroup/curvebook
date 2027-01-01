@@ -20,7 +20,7 @@ use curvebook_doc::{
     AsymmetricCiTransformPolicy, BaselineKind, BaselineOperation, ColumnSimulationSpec, ContingencySimDesign, ContingencySimulationSpec,
     CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, ErrorPropagationMode, FitFlagRules, FitMethod, MathTransformPreset,
     ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, PharmacologyTransformPreset,
-    SimulationMode, SimulationNoise, TableKind, TransformAnalysisSpec,
+    PotencyRatioDirection, SimulationMode, SimulationNoise, TableKind, TransformAnalysisSpec,
 };
 
 use super::{
@@ -147,6 +147,7 @@ fn blind_6b_mv_nonlinear_fit_parameter_contrasts_enabled_and_checked() {
         family: CurveContrastFamily::VsControl { control_dataset_index: 1 },
         adjustment: CurveContrastAdjustment::BenjaminiHochbergFdr,
         prefer_profile_ci: false,
+        ..CurveParameterContrastSpec::default()
     });
     let case_grp =
         SavedDialogCase::new("mv_fit_contrasts_grouped", SHEET_MV_LONG, AnalysisKind::NonlinearRegression(Box::new(nl_grp))).with_min_tabs(8);
@@ -159,6 +160,7 @@ fn blind_6b_mv_nonlinear_fit_parameter_contrasts_enabled_and_checked() {
         family: CurveContrastFamily::AllPairs,
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: true,
+        ..CurveParameterContrastSpec::default()
     });
     let case_multi_y =
         SavedDialogCase::new("mv_fit_contrasts_multi_y", SHEET_MV_LONG, AnalysisKind::NonlinearRegression(Box::new(nl_multi_y))).with_min_tabs(8);
@@ -694,6 +696,8 @@ fn blind3_fit_modal_toggle_off_and_back_retains_earlier_values() {
         family: CurveContrastFamily::VsControl { control_dataset_index: 1 },
         adjustment: CurveContrastAdjustment::BenjaminiHochbergFdr,
         prefer_profile_ci: false,
+        potency_ratio_direction: PotencyRatioDirection::FoldChangeBOverA,
+        include_parallelism_test: false,
     };
 
     let mut nl_all = NonlinearFitSpec::new("log_agonist_vs_response_4pl");

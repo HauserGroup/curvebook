@@ -93,6 +93,7 @@ fn f39_and_f44_error_context_covers_nnt_xy_mv_factorial_and_poisoned_sentinels()
         family: CurveContrastFamily::VsControl { control_dataset_index: poison },
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: false,
+        ..CurveParameterContrastSpec::default()
     });
     let nl_spec = AnalysisSpec::new("res-nl-p", "xy-mv", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     let fit_msg = enrich_fit_error(

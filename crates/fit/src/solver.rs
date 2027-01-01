@@ -80,8 +80,8 @@ pub use comparison::{
 };
 pub(crate) use comparison::{comparison_refit_config, constraints_dropped_for_alternative};
 pub use contrasts::{
-    ContrastCiMethod, CurveParameterContrastReport, ParameterContrastEntry, adjust_contrast_p_values, compute_curve_parameter_contrasts,
-    compute_curve_parameter_contrasts_cancellable, is_log10_potency_parameter,
+    ContrastCiMethod, CurveParameterContrastReport, ParallelismTestSummary, ParameterContrastEntry, PotencyScaleKind, adjust_contrast_p_values,
+    classify_potency_parameter, compute_curve_parameter_contrasts, compute_curve_parameter_contrasts_cancellable, is_log10_potency_parameter,
 };
 pub use fit::{fit_nonlinear, fit_nonlinear_cancellable};
 pub use identifiability::{
