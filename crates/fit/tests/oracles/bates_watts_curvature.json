@@ -1,0 +1,712 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/bates_watts_curvature.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1"
+  },
+  "notes": "Independent D1 high-precision oracles for Bates & Watts (1980, JRSS-B 42(1):1-25; 1988, Ch. 7 §§7.2-7.3) RMS intrinsic curvature (c^iota), parameter-effects curvature (c^theta), 95% confidence-region scaled curvatures c * sqrt(F_{p, df; 0.95}), and critical guide 1 / (2 * sqrt(F_{p, df; 0.95})). Computed from analytical 1st and 2nd model derivatives with full n x n Householder QR decomposition in 80-digit and 100-digit mpmath arithmetic (agreement < 1e-12) and cross-checked against R MASS::rms.curv.",
+  "cases": [
+    {
+      "id": "bw_puromycin_treated",
+      "kind": "exact",
+      "source": "Bates & Watts (1988), Appendix A1.3 Puromycin (treated subset, n=12, p=2, df=10); analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv",
+      "inputs": {
+        "x": [
+          0.02,
+          0.02,
+          0.06,
+          0.06,
+          0.11,
+          0.11,
+          0.22,
+          0.22,
+          0.56,
+          0.56,
+          1.1,
+          1.1
+        ],
+        "y": [
+          76.0,
+          47.0,
+          97.0,
+          107.0,
+          123.0,
+          139.0,
+          159.0,
+          152.0,
+          191.0,
+          201.0,
+          207.0,
+          200.0
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "weighting": "None",
+        "alpha": 0.05
+      },
+      "notes": "Classic textbook low-curvature Michaelis-Menten benchmark (both scaled curvatures < 0.5). Tolerances: estimates approx 1e-7; curvatures abs 1e-6 and rel 1e-5 to allow CurveBook's finite-difference 2nd-derivative sweep; critical_curvature approx 1e-11.",
+      "assertions": [
+        {
+          "name": "Vmax",
+          "expected": 212.68374314253606,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Km",
+          "expected": 0.064121281681567069,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "intrinsic_rms",
+          "expected": 0.045422480366756293,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_rms",
+          "expected": 0.10471316803415173,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "intrinsic_scaled",
+          "expected": 0.092005148694064925,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_scaled",
+          "expected": 0.21210093586742476,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "critical_curvature",
+          "expected": 0.24684749175176546,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "bw_bod_association",
+      "kind": "exact",
+      "source": "Bates & Watts (1988), Appendix A1.4 BOD (n=6, p=2, df=4); analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          7.0
+        ],
+        "y": [
+          8.3,
+          10.3,
+          19.0,
+          16.0,
+          15.6,
+          19.8
+        ]
+      },
+      "settings": {
+        "model": "nist_boxbod",
+        "weighting": "None",
+        "alpha": 0.05
+      },
+      "notes": "Classic high-parameter-effects-curvature benchmark (parameter_effects_scaled ~ 3.50 >> 0.5, intrinsic_scaled ~ 0.486 < 0.5). Tolerances: estimates approx 1e-7; curvatures abs 1e-6 and rel 1e-5; critical_curvature approx 1e-11.",
+      "assertions": [
+        {
+          "name": "b1",
+          "expected": 19.142575284617866,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "b2",
+          "expected": 0.53109137696521003,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "intrinsic_rms",
+          "expected": 0.18440729729095756,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_rms",
+          "expected": 1.3278649239909219,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "intrinsic_scaled",
+          "expected": 0.48594986034774751,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_scaled",
+          "expected": 3.4991878513134198,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "critical_curvature",
+          "expected": 0.18973901665389412,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "bw_4pl_linear_ec50",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv)",
+      "inputs": {
+        "x": [
+          1e-05,
+          0.0001,
+          0.001,
+          0.01,
+          0.1,
+          1.0,
+          10.0,
+          100.0,
+          1000.0,
+          10000.0,
+          100000.0,
+          1e-05,
+          0.0001,
+          0.001,
+          0.01,
+          0.1,
+          1.0,
+          10.0,
+          100.0,
+          1000.0,
+          10000.0,
+          100000.0
+        ],
+        "y": [
+          8.02,
+          14.5,
+          9.97,
+          25.02,
+          27.68,
+          59.65,
+          73.02,
+          92.73,
+          93.83,
+          100.77,
+          97.64,
+          12.67,
+          8.77,
+          18.03,
+          15.26,
+          39.15,
+          50.82,
+          80.15,
+          87.61,
+          98.17,
+          96.89,
+          101.05
+        ]
+      },
+      "settings": {
+        "model": "agonist_vs_response_4pl",
+        "weighting": "None",
+        "alpha": 0.05
+      },
+      "notes": "4PL concentration-response with linear EC50 (paired with bw_4pl_log_ec50 on exact same responses and X_log = log10(X)). Linear EC50 pushes parameter_effects_scaled above 0.5 while intrinsic_scaled stays small (~0.135).",
+      "assertions": [
+        {
+          "name": "Bottom",
+          "expected": 10.107416345170508,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Top",
+          "expected": 99.944006465947794,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "EC50",
+          "expected": 0.98929917443329229,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "HillSlope",
+          "expected": 0.4532119922238021,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "intrinsic_rms",
+          "expected": 0.078747957111248532,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_rms",
+          "expected": 0.36807169181646582,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "intrinsic_scaled",
+          "expected": 0.13474289023035771,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_scaled",
+          "expected": 0.62979466879711399,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "critical_curvature",
+          "expected": 0.29221562999212902,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "bw_4pl_log_ec50",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv)",
+      "inputs": {
+        "x": [
+          -5.0,
+          -4.0,
+          -3.0,
+          -2.0,
+          -1.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          -5.0,
+          -4.0,
+          -3.0,
+          -2.0,
+          -1.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0
+        ],
+        "y": [
+          8.02,
+          14.5,
+          9.97,
+          25.02,
+          27.68,
+          59.65,
+          73.02,
+          92.73,
+          93.83,
+          100.77,
+          97.64,
+          12.67,
+          8.77,
+          18.03,
+          15.26,
+          39.15,
+          50.82,
+          80.15,
+          87.61,
+          98.17,
+          96.89,
+          101.05
+        ]
+      },
+      "settings": {
+        "model": "log_agonist_vs_response_4pl",
+        "weighting": "None",
+        "alpha": 0.05
+      },
+      "notes": "4PL dose-response parameterized with LogEC50 on the exact same data as bw_4pl_linear_ec50 (X_log = log10(X)). Intrinsic curvature c^iota is invariant (identical to bw_4pl_linear_ec50), while parameter_effects_scaled drops below 0.5 (SP6.1).",
+      "assertions": [
+        {
+          "name": "Bottom",
+          "expected": 10.107416345170508,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Top",
+          "expected": 99.944006465947794,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "LogEC50",
+          "expected": -0.0046723533396683444,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "HillSlope",
+          "expected": 0.4532119922238021,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "intrinsic_rms",
+          "expected": 0.078747957111248532,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_rms",
+          "expected": 0.27212661955161987,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "intrinsic_scaled",
+          "expected": 0.13474289023035771,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_scaled",
+          "expected": 0.46562639301489411,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "critical_curvature",
+          "expected": 0.29221562999212902,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "bw_one_phase_decay_wls",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation on W^{1/2}-weighted Jacobian/Hessian cross-checked against R MASS::rms.curv)",
+      "inputs": {
+        "x": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          8.0,
+          10.0,
+          12.0
+        ],
+        "y": [
+          108.9,
+          82.3,
+          60.1,
+          44.6,
+          35.2,
+          27.1,
+          21.0,
+          16.4,
+          12.2,
+          11.7
+        ]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "weighting": "RelativeSquare",
+        "alpha": 0.05
+      },
+      "notes": "Three-parameter one-phase exponential decay with ObservedY RelativeSquare (1/Y^2) weights. Verifies weighted Jacobian and acceleration array scaling under WLS.",
+      "assertions": [
+        {
+          "name": "Y0",
+          "expected": 111.30676699011184,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 9.9144374481894353,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.35621733759337182,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "intrinsic_rms",
+          "expected": 0.01791823215667664,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_rms",
+          "expected": 0.090260491917542068,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "intrinsic_scaled",
+          "expected": 0.037357822733128161,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "parameter_effects_scaled",
+          "expected": 0.18818460590176261,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "critical_curvature",
+          "expected": 0.23981901039413514,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "bw_planar_nonlinear_dsl",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation on planar expectation surface Y = A^2 + B * X)",
+      "inputs": {
+        "x": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0
+        ],
+        "y": [
+          3.6,
+          6.1,
+          6.4,
+          9.2,
+          9.3,
+          12.1,
+          12.5,
+          15.1,
+          15.4,
+          18.2
+        ]
+      },
+      "settings": {
+        "model": "dsl:Y = A^2 + B * X",
+        "weighting": "None",
+        "alpha": 0.05
+      },
+      "notes": "Planar nonlinear model Y = A^2 + B * X: the expectation surface is the flat 2D subspace span(1, X), so intrinsic curvature c^iota = 0 identically while parameter-effects curvature c^theta > 0 strictly. Tolerance abs 1e-8 on intrinsic_rms/intrinsic_scaled reflects O(eps / h^2) binary64 finite-difference cancellation (~7e-10 with step h ~ 1e-4).",
+      "assertions": [
+        {
+          "name": "A",
+          "expected": 1.9743813760724696,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "B",
+          "expected": 1.5315151515151515,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "intrinsic_rms",
+          "expected": 0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "parameter_effects_rms",
+          "expected": 0.081199046085113233,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "intrinsic_scaled",
+          "expected": 0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "parameter_effects_scaled",
+          "expected": 0.17146212731968635,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "critical_curvature",
+          "expected": 0.23678420230293737,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    }
+  ]
+}
