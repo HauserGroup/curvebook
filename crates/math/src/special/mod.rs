@@ -3,10 +3,13 @@
 //! `factorial`, `pochhammer`, `ln_factorial`, `ln_choose`, `erf`, `erfc`, `erfcx`, `erfc_inv`,
 //! regularized incomplete gamma (`igamma`/`P`, `igammac`/`Q`, `ln_P`, `ln_Q`, inverses),
 //! regularized incomplete beta (`ibeta`/`I_x(a, b)`, two-component `reg_beta_xy`,
-//! `ln_reg_beta_xy`, inverses), integer-order Bessel functions (`bessel_j`, `bessel_y`,
-//! `bessel_i`, `bessel_k`), hypergeometric functions (`hyp1f1`, `confluent_u`, `hyp2f1`), and
-//! classical orthogonal polynomials (`legendre_p`, `legendre_p_and_deriv`, `chebyshev_t`,
-//! `chebyshev_u`, `clenshaw_chebyshev`, `laguerre_l`, `hermite_h`, `hermite_he`).
+//! `ln_reg_beta_xy`, inverses), integer-order, exponentially scaled, real-order, and spherical
+//! Bessel functions (`bessel_j`, `bessel_y`, `bessel_i`, `bessel_k`, `bessel_i_scaled`,
+//! `bessel_k_scaled`, `bessel_j_nu`, `bessel_y_nu`, `bessel_i_nu`, `bessel_k_nu`,
+//! `bessel_i_nu_scaled`, `bessel_k_nu_scaled`, `spherical_bessel_j`, `spherical_bessel_y`,
+//! `spherical_bessel_i`, `spherical_bessel_k`), hypergeometric functions (`hyp1f1`, `confluent_u`,
+//! `hyp2f1`), and classical orthogonal polynomials (`legendre_p`, `legendre_p_and_deriv`,
+//! `chebyshev_t`, `chebyshev_u`, `clenshaw_chebyshev`, `laguerre_l`, `hermite_h`, `hermite_he`).
 
 pub mod bessel;
 pub(crate) mod dd;
@@ -18,7 +21,10 @@ pub mod inc_gamma;
 pub mod orthogonal;
 pub mod work_budget;
 
-pub use bessel::{bessel_i, bessel_j, bessel_k, bessel_y};
+pub use bessel::{
+    bessel_i, bessel_i_nu, bessel_i_nu_scaled, bessel_i_scaled, bessel_j, bessel_j_nu, bessel_k, bessel_k_nu, bessel_k_nu_scaled, bessel_k_scaled,
+    bessel_y, bessel_y_nu, spherical_bessel_i, spherical_bessel_j, spherical_bessel_k, spherical_bessel_y,
+};
 pub use erf::{erf, erfc, erfc_inv, erfcx, norm_isf_raw, norm_ppf_raw};
 pub use gamma::{
     aln1p_minus_arg, beta, deviance_bd0, digamma, factorial, gamma, ln_beta, ln_choose, ln_factorial, ln_gamma, ln_gamma_sign, pochhammer, polygamma,
