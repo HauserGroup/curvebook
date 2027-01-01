@@ -751,6 +751,10 @@ pub struct ChartScene {
     /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raster_layers: Vec<crate::raster_layer::RasterLayer>,
+    /// Lazy 2D uniform-grid spatial index over [`ChartScene::plotted_points`] for fast hover
+    /// hit-testing (`R42.2`). Transparent to equality, serialization, and cloning.
+    #[serde(skip)]
+    point_hit_index: spatial::PointHitIndexCell,
 }
 
 impl ChartScene {
@@ -793,6 +797,7 @@ impl ChartScene {
             overplotting_mitigated_points: std::collections::HashSet::new(),
             display_accounting: Vec::new(),
             raster_layers: Vec::new(),
+            point_hit_index: spatial::PointHitIndexCell::new(),
         }
     }
 
@@ -894,6 +899,7 @@ impl ChartScene {
             HoverMetaMode::Full => {
                 let (source_cell, series_label, value_summary) = build_full();
                 self.plotted_points.push(PlottedPointMeta { center_pt, radius_pt, source_cell, series_label, value_summary });
+                self.point_hit_index.clear();
             }
             HoverMetaMode::GeometryOnly => {
                 self.plotted_points.push(PlottedPointMeta {
@@ -903,24 +909,23 @@ impl ChartScene {
                     series_label: String::new(),
                     value_summary: String::new(),
                 });
+                self.point_hit_index.clear();
             }
             HoverMetaMode::Disabled => {}
         }
     }
 
+    /// Hit-test individual plotted points in scene coordinates (`pt` in PostScript points),
+    /// returning both the index into [`ChartScene::plotted_points`] and its metadata (`QOL-5`, `R42.2`).
+    #[must_use]
+    pub fn hit_test_point_index(&self, pt: PointPt, tolerance_pt: f64) -> Option<(usize, &PlottedPointMeta)> {
+        spatial::hit_test_point_indexed(&self.plotted_points, &self.point_hit_index, pt, tolerance_pt)
+    }
+
     /// Hit-test individual plotted points in scene coordinates (`pt` in PostScript points) (`QOL-5`).
     #[must_use]
     pub fn hit_test_point(&self, pt: PointPt, tolerance_pt: f64) -> Option<&PlottedPointMeta> {
-        let tol = if tolerance_pt.is_finite() { tolerance_pt.max(0.0) } else { 0.0 };
-        let mut best: Option<(f64, &PlottedPointMeta)> = None;
-        for meta in &self.plotted_points {
-            let dist = (meta.center_pt.x - pt.x).hypot(meta.center_pt.y - pt.y);
-            let max_r = meta.radius_pt.max(tol);
-            if dist <= max_r && best.is_none_or(|(best_d, _)| dist < best_d) {
-                best = Some((dist, meta));
-            }
-        }
-        best.map(|(_, m)| m)
+        self.hit_test_point_index(pt, tolerance_pt).map(|(_, m)| m)
     }
 
     /// Hit-test editable text targets (graph title and X/Y/Y2 axis titles) in scene coordinates.
@@ -960,6 +965,8 @@ impl ChartScene {
 mod accounting;
 #[path = "scene_preflight.rs"]
 mod preflight;
+#[path = "scene_spatial.rs"]
+mod spatial;
 
 pub use accounting::{DisplayLayerKind, DisplayOmissionReason, SeriesDisplayAccounting};
 pub use preflight::{detect_inlay_overlaps, preflight_check_scene, preflight_check_scene_for_raster, preflight_check_scene_with_typography};
