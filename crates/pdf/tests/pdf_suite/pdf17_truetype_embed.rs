@@ -541,7 +541,8 @@ fn cld_compiled_graph_exports_deterministic_pdf17_with_selectable_and_outlined_l
         ci_coverage: None,
         standard_error: None,
     };
-    res.pairwise_comparisons = vec![pw(0, 1, "Ctrl", "Mid", -4.0, 0.14, false), pw(0, 2, "Ctrl", "High", -12.0, 0.001, true), pw(1, 2, "Mid", "High", -8.0, 0.12, false)];
+    res.pairwise_comparisons =
+        vec![pw(0, 1, "Ctrl", "Mid", -4.0, 0.14, false), pw(0, 2, "Ctrl", "High", -12.0, 0.001, true), pw(1, 2, "Mid", "High", -8.0, 0.12, false)];
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-cld"), &ds).expect("gs");
     gs.spec.title = String::from("CLD PDF 1.7 Figure");

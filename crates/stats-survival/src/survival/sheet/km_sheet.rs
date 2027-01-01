@@ -1133,7 +1133,20 @@ fn append_survival_pairwise_rows(
         let sig_cell = if ap.is_finite() {
             let sig = ap <= sig_alpha;
             let (group_a, group_b, estimate_diff) = (indices[i], indices[j], hr.log_rank_hr_opt());
-            out.pairwise_comparisons.push(PairwiseComparisonRecord { group_a, group_b, label_a: lbl_a, label_b: lbl_b, estimate_diff, raw_p_or_q: ap, is_fdr_q: is_fdr, significant: sig, ci_lower: None, ci_upper: None, ci_coverage: None, standard_error: None });
+            out.pairwise_comparisons.push(PairwiseComparisonRecord {
+                group_a,
+                group_b,
+                label_a: lbl_a,
+                label_b: lbl_b,
+                estimate_diff,
+                raw_p_or_q: ap,
+                is_fdr_q: is_fdr,
+                significant: sig,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
+            });
             ResultCell::Boolean(sig)
         } else {
             non_estimable_pairs.push(pair_label.clone());
