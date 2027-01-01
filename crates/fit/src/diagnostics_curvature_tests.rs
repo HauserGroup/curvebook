@@ -42,6 +42,16 @@ fn linear_model_has_zero_intrinsic_and_parameter_effects_curvature() {
     assert_eq!(curv.df_den, 5);
     let ro = fit.relative_offset_orthogonality.expect("relative offset populated");
     assert!(ro < 1e-8, "converged linear fit relative offset should be tiny, got {ro}");
+
+    // Row-order reversal on a linear model must remain exact zero (no sub-roundoff amplification).
+    let xs_rev: Vec<f64> = xs.iter().copied().rev().collect();
+    let ys_rev: Vec<f64> = ys.iter().copied().rev().collect();
+    let fit_rev = fit_nonlinear(&model, &[make_series(0, "A", &xs_rev, &ys_rev)], &HookContext::default(), &SolverConfig::default()).unwrap();
+    let curv_rev = fit_rev.curvature.as_ref().expect("reversed linear fit curvature populated");
+    assert_eq!(curv.intrinsic_rms, 0.0, "expected exact 0.0 c_iota on linear model");
+    assert_eq!(curv.parameter_effects_rms, 0.0, "expected exact 0.0 c_theta on linear model");
+    assert_eq!(curv_rev.intrinsic_rms, 0.0, "expected exact 0.0 c_iota on reversed linear model");
+    assert_eq!(curv_rev.parameter_effects_rms, 0.0, "expected exact 0.0 c_theta on reversed linear model");
 }
 
 #[test]

@@ -174,6 +174,15 @@ fn sym_pair_index(p: usize, a: usize, b: usize) -> usize {
     lo * p - (lo * (lo.saturating_sub(1))) / 2 + (hi - lo)
 }
 
+/// IEEE-754 evaluation roundoff floor for central second differences (Press et al. 2007, §5.7).
+/// A second difference `|(f+ - f0) - (f0 - f-)| <= 16 * eps * max(|f+|, |f0|, |f-|)` carries
+/// zero significant bits above floating-point rounding and would otherwise amplify into
+/// permutation-sensitive `O(eps / h^2)` noise on linear models.
+#[inline]
+fn zero_sub_roundoff_second_diff(diff: f64, scale: f64) -> f64 {
+    if diff.abs() <= 16.0 * f64::EPSILON * scale { 0.0 } else { diff }
+}
+
 #[inline]
 fn scale_weighted_diff(sw_m: f64, diff: f64, sigma_w: f64) -> f64 {
     if sw_m == 1.0 {
@@ -250,7 +259,8 @@ impl<'a> CurvatureAccum<'a> {
             return;
         }
         for (m, (((&fp_m, &f0_m), &fm_m), &sw_m)) in fp.iter().zip(f0.iter()).zip(fm.iter()).zip(self.sqrt_weights.iter()).enumerate().take(self.n) {
-            let diff = (fp_m - f0_m) - (f0_m - fm_m);
+            let scale = fp_m.abs().max(f0_m.abs()).max(fm_m.abs());
+            let diff = zero_sub_roundoff_second_diff((fp_m - f0_m) - (f0_m - fm_m), scale);
             let h_jj = scale_weighted_diff(sw_m, diff, self.sigma_w) * scale_jj;
             for &(pair_idx, c) in &coeffs {
                 if let Some(slot) = self.u_acc.get_mut(pair_idx * self.n + m) {
@@ -288,7 +298,8 @@ impl<'a> CurvatureAccum<'a> {
         for (m, ((((&fpp_m, &fpm_m), &fmp_m), &fmm_m), &sw_m)) in
             fpp.iter().zip(fpm.iter()).zip(fmp.iter()).zip(fmm.iter()).zip(self.sqrt_weights.iter()).enumerate().take(self.n)
         {
-            let diff = fpp_m - fpm_m - fmp_m + fmm_m;
+            let scale = fpp_m.abs().max(fpm_m.abs()).max(fmp_m.abs()).max(fmm_m.abs());
+            let diff = zero_sub_roundoff_second_diff((fpp_m - fpm_m) - (fmp_m - fmm_m), scale);
             let h_jk = scale_weighted_diff(sw_m, diff, self.sigma_w) * scale_jk;
             for &(pair_idx, c) in &coeffs {
                 if let Some(slot) = self.u_acc.get_mut(pair_idx * self.n + m) {
