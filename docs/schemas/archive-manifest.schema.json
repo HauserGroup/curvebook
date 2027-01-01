@@ -132,8 +132,8 @@
       "type": "string"
     },
     "schema_version": {
-      "default": 18,
-      "maximum": 18,
+      "default": 19,
+      "maximum": 19,
       "minimum": 0,
       "type": "integer"
     },

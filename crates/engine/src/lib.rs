@@ -150,6 +150,7 @@ impl Clone for CloneableAtomicUsize {
 pub struct Session {
     doc: ProjectDocument,
     file_path: Option<PathBuf>,
+    save_date: Option<String>,
     file_fingerprint: Option<FileFingerprint>,
     dirty: bool,
     path_policy: ExternalPathPolicy,
@@ -321,14 +322,17 @@ fn invoke_typed_command(
 ) -> Result<CommandOutcome, EngineError> {
     let command_id = command.command_id();
     let file_path = session.file_path.clone();
+    let save_date = session.save_date.clone();
     guard::run_guarded(command_id, || {
         curvebook_chart::scales::with_file_hook_path(file_path.as_deref(), || {
-            let mut ctx = cmd::Ctx { session, caller, cancelled };
-            let outcome = command.execute(&mut ctx)?;
-            if outcome.mutated {
-                group_refs::settle_after_command(&mut ctx.session.doc);
-            }
-            Ok(outcome)
+            curvebook_chart::scales::with_file_hook_save_date(save_date.as_deref(), || {
+                let mut ctx = cmd::Ctx { session, caller, cancelled };
+                let outcome = command.execute(&mut ctx)?;
+                if outcome.mutated {
+                    group_refs::settle_after_command(&mut ctx.session.doc);
+                }
+                Ok(outcome)
+            })
         })
     })
 }
@@ -375,6 +379,7 @@ impl Session {
         Self {
             doc: document,
             file_path: None,
+            save_date: None,
             file_fingerprint: None,
             dirty: false,
             path_policy: ExternalPathPolicy::Unconstrained,
@@ -563,6 +568,23 @@ impl Session {
         self.file_path.as_deref()
     }
 
+    /// Borrow the caller/platform-supplied ISO 8601 save date bound to `{{file:save_date}}`, if set.
+    #[must_use]
+    pub fn save_date(&self) -> Option<&str> {
+        self.save_date.as_deref()
+    }
+
+    /// Set or clear the caller/platform-supplied ISO 8601 save date bound to `{{file:save_date}}`.
+    ///
+    /// Core engine code never reads the host wall clock; hosts supply this string explicitly after
+    /// saving or opening from disk so `{{file:save_date}}` stays literal when unsaved.
+    pub fn set_save_date(&mut self, save_date: Option<String>) {
+        self.save_date = save_date.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+    }
+
     /// Associate or clear the archive file path and reset dirty tracking.
     ///
     /// When the session operates under [`ExternalPathPolicy::Workdir`], relative or non-canonical
@@ -603,7 +625,10 @@ impl Session {
         let path_changed = self.file_path != normalized;
         self.file_path = normalized;
         match self.file_path.as_deref() {
-            None => self.file_fingerprint = None,
+            None => {
+                self.file_fingerprint = None;
+                self.save_date = None;
+            }
             Some(_) if fingerprint.is_some() => {
                 self.file_fingerprint = fingerprint;
             }
@@ -1502,7 +1527,9 @@ impl Session {
     /// Commands and [`Self::render_sheet_scene`] do this themselves; hosts that compile or export
     /// [`Self::document`] directly wrap that work in this scope.
     pub fn with_file_hooks<R>(&self, f: impl FnOnce() -> R) -> R {
-        curvebook_chart::scales::with_file_hook_path(self.file_path.as_deref(), f)
+        curvebook_chart::scales::with_file_hook_path(self.file_path.as_deref(), || {
+            curvebook_chart::scales::with_file_hook_save_date(self.save_date.as_deref(), f)
+        })
     }
 }
 

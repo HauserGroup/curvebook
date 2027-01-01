@@ -16,8 +16,8 @@ pub use batch::{
     BatchCommandStep, BatchStepFailure, BoundedJsonByteCounter, BoundedVecWriter, MAX_BATCH_OUTCOME_BYTES, command_step_writes_filesystem,
     serialized_json_len_bounded,
 };
-/// Bind the project file that `{{file:name}}` / `{{file:stem}}` resolve to while compiling or exporting a bare document.
-pub use curvebook_chart::scales::with_file_hook_path;
+/// Bind project file metadata (`{{file:name}}`, `{{file:stem}}`, `{{file:save_date}}`, `{{file:sheet_name}}`) while compiling or exporting a bare document.
+pub use curvebook_chart::scales::{with_file_hook_path, with_file_hook_save_date, with_file_hook_sheet_name};
 pub use equation_library::{
     MAX_USER_EQUATION_DSL_BYTES, MAX_USER_EQUATION_LIBRARY_BYTES, MAX_USER_EQUATIONS, SaveUserEquationRequest, USER_EQUATION_LIBRARY_FILE_NAME,
     USER_EQUATION_LIBRARY_SCHEMA_VERSION, UserEquationEntry, UserEquationLibrary, UserEquationStoreFile, ValidatedUserEquation,

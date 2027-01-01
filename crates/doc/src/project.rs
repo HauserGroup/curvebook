@@ -699,6 +699,17 @@ impl ProjectDocument {
         self.layout_sheets.iter_mut().find(|s| &s.id == id)
     }
 
+    /// Look up the title of any sheet (data, info, result, graph, or layout) by [`SheetId`].
+    #[must_use]
+    pub fn sheet_title(&self, id: &SheetId) -> Option<&str> {
+        self.data_sheet(id)
+            .map(|s| s.title.as_str())
+            .or_else(|| self.info_sheet(id).map(|s| s.title.as_str()))
+            .or_else(|| self.result_sheet(id).map(crate::ResultSheet::title))
+            .or_else(|| self.graph_sheet(id).map(|s| s.title.as_str()))
+            .or_else(|| self.layout_sheet(id).map(|s| s.title.as_str()))
+    }
+
     /// Look up a stored [`ProjectImageAsset`] by its content-addressed `asset_id`.
     #[must_use]
     pub fn image_asset(&self, asset_id: &str) -> Option<&ProjectImageAsset> {

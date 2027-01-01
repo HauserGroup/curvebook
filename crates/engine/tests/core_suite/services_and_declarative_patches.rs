@@ -979,6 +979,72 @@ fn exported_figures_resolve_file_name_hooks_from_the_open_project() {
     assert!(svg.contains("assay_7") && !svg.contains("{{file:"), "file name missing from the exported figure");
 }
 
+/// `{{file:save_date}}` stays literal when unsaved / unsupplied and expands only when a caller or
+/// platform supplies an ISO-8601 date string; `{{file:sheet_name}}` expands to the currently
+/// rendered graph or layout sheet's title (including per-panel graph titles inside a layout).
+#[test]
+fn exported_figures_resolve_save_date_and_sheet_name_tokens() {
+    let ws = TempWorkspace::new("file-save-date-sheet-name");
+    let mut s =
+        Session::from_document(ProjectDocument::new("Provenance").unwrap()).with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
+    s.execute("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 2, "rows": 3 })).unwrap();
+    s.execute(
+        "table.setCells",
+        json!({ "sheet_id": "d", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 0, "col": 1, "value": 3.0 }] }),
+    )
+    .unwrap();
+    s.execute("graph.create", json!({ "sheet_id": "g-dose", "data_sheet_id": "d", "title": "Dose Response Panel" })).unwrap();
+    s.execute("graph.setAxes", json!({ "sheet_id": "g-dose", "y_axis": { "title": "{{file:sheet_name}} [{{file:save_date}}]" } })).unwrap();
+
+    let export_svg = |s: &mut Session, sheet_id: &str, name: &str| {
+        let out = ws.workdir.join(name);
+        s.execute("export.svg", json!({ "sheet_id": sheet_id, "path": out.display().to_string() })).unwrap();
+        std::fs::read_to_string(out).unwrap()
+    };
+
+    // Unsaved / no save_date supplied: {{file:sheet_name}} resolves to graph title, {{file:save_date}} stays literal.
+    let unsaved_svg = export_svg(&mut s, "g-dose", "unsaved.svg");
+    assert!(unsaved_svg.contains("Dose Response Panel"), "graph sheet_name should expand");
+    assert!(unsaved_svg.contains("{{file:save_date}}"), "unsaved save_date must stay literal");
+
+    // Supplying an explicit caller/platform ISO-8601 date expands {{file:save_date}}.
+    s.set_save_date(Some(String::from("2026-04-15")));
+    let dated_svg = export_svg(&mut s, "g-dose", "dated.svg");
+    assert!(dated_svg.contains("Dose Response Panel [2026-04-15]"), "save_date + sheet_name should both expand");
+    assert!(!dated_svg.contains("{{file:save_date}}"));
+
+    // Layout sheet: layout callout resolves {{file:sheet_name}} to the layout title, while the
+    // embedded live graph panel resolves {{file:sheet_name}} to the graph's own title.
+    s.execute("layout.create", json!({ "sheet_id": "l-fig1", "title": "Main Figure 1" })).unwrap();
+    s.execute(
+        "layout.addPanel",
+        json!({
+            "sheet_id": "l-fig1",
+            "kind": "graph",
+            "panel_id": "panel-a",
+            "graph_sheet_id": "g-dose",
+            "bounds_pt": [12.0, 40.0, 200.0, 150.0]
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "layout.addPanel",
+        json!({
+            "sheet_id": "l-fig1",
+            "kind": "text",
+            "panel_id": "hdr",
+            "bounds_pt": [12.0, 8.0, 200.0, 24.0],
+            "markdown": "Layout={{file:sheet_name}} Date={{file:save_date}}",
+            "font_size_pt": 10.0
+        }),
+    )
+    .unwrap();
+
+    let layout_svg = export_svg(&mut s, "l-fig1", "layout.svg");
+    assert!(layout_svg.contains("Layout=Main Figure 1 Date=2026-04-15"), "layout callout should resolve layout title + save_date");
+    assert!(layout_svg.contains("Dose Response Panel [2026-04-15]"), "embedded graph panel should resolve its own graph title");
+}
+
 #[test]
 fn palette_change_recolours_series_even_when_the_patch_also_sets_point_overrides() {
     let recoloured = |with_overrides: bool| {

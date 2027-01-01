@@ -272,6 +272,7 @@ impl Session {
         Self {
             doc: self.doc.clone(),
             file_path: self.file_path.clone(),
+            save_date: self.save_date.clone(),
             file_fingerprint: self.file_fingerprint.clone(),
             dirty: self.dirty,
             path_policy: self.path_policy.clone(),

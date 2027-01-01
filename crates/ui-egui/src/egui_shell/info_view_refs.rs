@@ -322,11 +322,26 @@ fn format_hook_result_scalar(value: f64, locale_preset: &LocalePreset) -> String
 
 /// Resolve `{{info:...}}`, `{{result:...}}`, and `{{file:...}}` template hooks with explicit active
 /// project file path metadata.
+#[cfg(test)]
 pub(crate) fn resolve_hook_preview_with_file(
     doc: &ProjectDocument,
     owning_info: Option<&InfoSheet>,
     locale_preset: &LocalePreset,
     file_path: Option<&std::path::Path>,
+    token: &str,
+) -> Option<String> {
+    resolve_hook_preview_with_context(doc, owning_info, locale_preset, file_path, None, owning_info.map(|i| i.title.as_str()), token)
+}
+
+/// Resolve `{{info:...}}`, `{{result:...}}`, and `{{file:...}}` template hooks with explicit active
+/// project file path, caller-supplied ISO 8601 `save_date`, and current `sheet_name`.
+pub(crate) fn resolve_hook_preview_with_context(
+    doc: &ProjectDocument,
+    owning_info: Option<&InfoSheet>,
+    locale_preset: &LocalePreset,
+    file_path: Option<&std::path::Path>,
+    save_date: Option<&str>,
+    sheet_name: Option<&str>,
     token: &str,
 ) -> Option<String> {
     let trimmed = token.trim();
@@ -369,6 +384,8 @@ pub(crate) fn resolve_hook_preview_with_file(
             curvebook_doc::FileConstantKind::CurveBookVersion => Some(env!("CARGO_PKG_VERSION").to_owned()),
             curvebook_doc::FileConstantKind::DataSheetCount => Some(doc.data_sheets.len().to_string()),
             curvebook_doc::FileConstantKind::GraphSheetCount => Some(doc.graph_sheets.len().to_string()),
+            curvebook_doc::FileConstantKind::SaveDate => save_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+            curvebook_doc::FileConstantKind::SheetName => sheet_name.filter(|s| !s.is_empty()).map(str::to_owned),
         };
     }
     None

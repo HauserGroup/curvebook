@@ -19,8 +19,10 @@ use crate::inspect::ZLayer;
 #[path = "info_view_refs.rs"]
 mod refs;
 
+#[cfg(test)]
+pub(crate) use refs::resolve_hook_preview_with_file;
 pub use refs::{InfoConstantKind, InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
-pub(crate) use refs::{build_info_sheet_ref_index, is_valid_iso_date, resolve_hook_preview_with_file};
+pub(crate) use refs::{build_info_sheet_ref_index, is_valid_iso_date, resolve_hook_preview_with_context};
 use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview, render_paired_data_table_row};
 
 const DEFAULT_SPLIT_RATIO: f32 = 0.38;
@@ -1071,7 +1073,15 @@ fn render_notes_pane(
                 if state.notes_preview_mode {
                     let raw = state.notes_draft.as_ref().map_or(info.notes_markdown.as_str(), |(_, s)| s.as_str());
                     let expanded = expand_template_hooks(raw, |token| {
-                        resolve_hook_preview_with_file(doc, Some(info), &ctx.app.locale_preset, ctx.app.session().file_path(), token)
+                        resolve_hook_preview_with_context(
+                            doc,
+                            Some(info),
+                            &ctx.app.locale_preset,
+                            ctx.app.session().file_path(),
+                            ctx.app.session().save_date(),
+                            Some(info.title.as_str()),
+                            token,
+                        )
                     });
                     render_formatted_markdown_preview(ui, &expanded, tokens);
                 } else if let Some((_, draft)) = state.notes_draft.as_mut() {
