@@ -1093,6 +1093,10 @@ fn rejects_non_finite_duplicate_and_inconsistent_inputs_cleanly() {
             raw_p_or_q: 0.01,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -1103,6 +1107,10 @@ fn rejects_non_finite_duplicate_and_inconsistent_inputs_cleanly() {
             raw_p_or_q: 0.50,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
     assert!(matches!(compute_cld_from_records(&conflicting_recs, None, CldOptions::default()), Err(StatsError::IncompatibleAnalysisSpec { .. })));
@@ -1132,6 +1140,10 @@ fn piepho_aud05_30_complexity_cap_blocks_exponential_matching_graph() {
                 raw_p_or_q: if is_sig { 0.001 } else { 0.5 },
                 is_fdr_q: false,
                 significant: is_sig,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             });
         }
     }

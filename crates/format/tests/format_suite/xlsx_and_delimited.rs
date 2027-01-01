@@ -380,6 +380,10 @@ fn audit_72_result_sheet_csv_formula_injection_neutralized_while_numbers_untouch
         raw_p_or_q: 0.01,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     res.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 0,

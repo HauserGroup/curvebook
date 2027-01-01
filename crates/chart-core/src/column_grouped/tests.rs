@@ -179,6 +179,10 @@ fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
             raw_p_or_q: 0.14,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -189,6 +193,10 @@ fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
             raw_p_or_q: 0.001,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 1,
@@ -199,6 +207,10 @@ fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
             raw_p_or_q: 0.12,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
 
@@ -357,6 +369,10 @@ fn cld_handles_missing_failed_incompatible_and_stacked_gracefully() {
             raw_p_or_q: 0.01,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -367,6 +383,10 @@ fn cld_handles_missing_failed_incompatible_and_stacked_gracefully() {
             raw_p_or_q: 0.01,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
     doc.add_result_sheet(res_inc).expect("add incomplete");
@@ -388,6 +408,10 @@ fn cld_handles_missing_failed_incompatible_and_stacked_gracefully() {
         raw_p_or_q: 0.01,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     }];
     doc.add_result_sheet(res_stk).expect("add stacked");
     gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(SheetId::new("res_stk")));
@@ -654,6 +678,10 @@ mod brackets_cld_tests {
                 significant: true,
                 is_fdr_q: false,
                 estimate_diff: Some(20.0),
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             });
         }
         doc.add_result_sheet(rs).expect("add rs");
@@ -817,6 +845,10 @@ fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_n
             is_fdr_q: false,
             significant: false,
             estimate_diff: Some(2.0),
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -827,6 +859,10 @@ fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_n
             is_fdr_q: false,
             significant: true,
             estimate_diff: Some(15.0),
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 1,
@@ -837,6 +873,10 @@ fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_n
             is_fdr_q: false,
             significant: true,
             estimate_diff: Some(13.0),
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
     let mut doc = ProjectDocument::default();

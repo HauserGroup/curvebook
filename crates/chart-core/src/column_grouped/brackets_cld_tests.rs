@@ -37,6 +37,10 @@ fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
             significant: true,
             is_fdr_q: false,
             estimate_diff: Some(20.0),
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         });
     }
     doc.add_result_sheet(rs).expect("add rs");
@@ -171,6 +175,10 @@ fn factorial_anova_cld_places_letters_on_exact_row_colon_col_bar_for_symmetric_n
                 significant: i == 1 || j == 1,
                 is_fdr_q: false,
                 estimate_diff: Some(means[i] - means[j]),
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             });
         }
     }
@@ -233,6 +241,10 @@ fn a_bracket_with_table_cells_is_drawn_over_those_cells() {
             significant: true,
             is_fdr_q: false,
             estimate_diff: Some(1.0),
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         });
         rs.comparison_cells.extend((0..2).map(|column| ComparisonCell { group: first + column, cell: ComparedCell { row, column } }));
     }
@@ -299,6 +311,10 @@ fn horizontal_pairwise_brackets_render_all_four_styles() {
         significant: true,
         is_fdr_q: false,
         estimate_diff: Some(15.0),
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     doc.add_result_sheet(rs).expect("add rs");
 

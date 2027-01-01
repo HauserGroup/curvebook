@@ -161,6 +161,10 @@ mod tests {
                 raw_p_or_q: 0.002,
                 is_fdr_q: false,
                 significant: true,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             },
             PairwiseComparisonRecord {
                 group_a: 0,
@@ -171,6 +175,10 @@ mod tests {
                 raw_p_or_q: 0.14,
                 is_fdr_q: false,
                 significant: false,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             },
             PairwiseComparisonRecord {
                 group_a: 1,
@@ -181,6 +189,10 @@ mod tests {
                 raw_p_or_q: 0.16,
                 is_fdr_q: false,
                 significant: false,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             },
         ];
 

@@ -817,6 +817,10 @@ fn cld_compiled_graph_rasterizes_deterministically_into_rgba_annotation_band() {
             raw_p_or_q: 0.14,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -827,6 +831,10 @@ fn cld_compiled_graph_rasterizes_deterministically_into_rgba_annotation_band() {
             raw_p_or_q: 0.001,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 1,
@@ -837,6 +845,10 @@ fn cld_compiled_graph_rasterizes_deterministically_into_rgba_annotation_band() {
             raw_p_or_q: 0.12,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
 

@@ -184,6 +184,10 @@ fn result_sheet_tidy_csv_and_structured_json_export() {
         raw_p_or_q: 0.0021,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     res.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 0,
@@ -708,6 +712,10 @@ fn result_csv_and_tidy_csv_streaming_match_rfc4180_whitespace_and_neutralization
         raw_p_or_q: 0.0125,
         is_fdr_q: true,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     sheet.pairwise_comparisons.push(PairwiseComparisonRecord {
         group_a: 1,
@@ -718,6 +726,10 @@ fn result_csv_and_tidy_csv_streaming_match_rfc4180_whitespace_and_neutralization
         raw_p_or_q: 0.5,
         is_fdr_q: false,
         significant: false,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     sheet.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 1,

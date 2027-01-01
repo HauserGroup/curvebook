@@ -31,6 +31,10 @@ fn populated_finite_result_sheet() -> ResultSheet {
         raw_p_or_q: 0.02,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     sheet.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 0,

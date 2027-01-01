@@ -115,6 +115,10 @@ fn validate_pairwise_comparisons_single_faults() {
         raw_p_or_q: 0.03,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     assert!(sheet.validate().is_ok());
 

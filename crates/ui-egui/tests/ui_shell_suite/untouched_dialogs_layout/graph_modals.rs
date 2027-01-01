@@ -569,6 +569,10 @@ fn pairwise_comparisons_untouched_preserves_brackets_and_cld() {
             raw_p_or_q: 0.004,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -579,6 +583,10 @@ fn pairwise_comparisons_untouched_preserves_brackets_and_cld() {
             raw_p_or_q: 0.0002,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
     base_doc.add_result_sheet(rs).unwrap();

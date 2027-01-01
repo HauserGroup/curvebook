@@ -83,6 +83,10 @@ fn validate_result_sheet_finite_rejects_non_finite_outputs() {
         raw_p_or_q: 0.05,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     assert!(validate_result_sheet_finite(&r_cmp, &id).is_err());
 

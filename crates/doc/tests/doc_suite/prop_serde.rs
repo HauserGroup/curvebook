@@ -296,6 +296,10 @@ fn fixture_result_sheet() -> ResultSheet {
         raw_p_or_q: 0.0012,
         is_fdr_q: true,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     res_sheet.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 0,

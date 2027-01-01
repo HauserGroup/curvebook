@@ -528,6 +528,10 @@ fn pairwise_brackets_only_cld_gating_and_change_graph_type_option_gating() {
         raw_p_or_q: 0.011,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     }];
     doc.add_result_sheet(rs_anova).unwrap();
 

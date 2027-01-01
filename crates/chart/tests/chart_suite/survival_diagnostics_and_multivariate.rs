@@ -655,16 +655,21 @@ fn gap_02_08_before_after_missing_cells_keep_slot_extents_aligned() -> TestResul
     let ds = DataSheet::new(SheetId::new("ba-miss"), "BAMiss", TableArchetype::Column(col))?;
     let mut res = ResultSheet::new(AnalysisSpec::new(SheetId::new("res-ba-p"), ds.id.clone(), AnalysisKind::OneWayAnova(Default::default()))?)?;
     res.status = ResultStatus::UpToDate;
-    res.pairwise_comparisons.push(PairwiseComparisonRecord {
+    let pw = |la: &str, lb: &str, diff: f64| PairwiseComparisonRecord {
         group_a: 1,
         group_b: 2,
-        label_a: String::from("Mid"),
-        label_b: String::from("After"),
-        estimate_diff: Some(40.0),
+        label_a: la.into(),
+        label_b: lb.into(),
+        estimate_diff: Some(diff),
         raw_p_or_q: 0.001,
         is_fdr_q: false,
         significant: true,
-    });
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
+    };
+    res.pairwise_comparisons.push(pw("Mid", "After", 40.0));
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds.clone())?;
     doc.add_result_sheet(res.clone())?;
@@ -715,16 +720,7 @@ fn gap_02_08_before_after_missing_cells_keep_slot_extents_aligned() -> TestResul
     let ds_g = DataSheet::new(SheetId::new("g-ba-pre"), "GBAPre", TableArchetype::Grouped(grp))?;
     let mut res_g = ResultSheet::new(AnalysisSpec::new(SheetId::new("res-gba"), ds_g.id.clone(), AnalysisKind::OneWayAnova(Default::default()))?)?;
     res_g.status = ResultStatus::UpToDate;
-    res_g.pairwise_comparisons.push(PairwiseComparisonRecord {
-        group_a: 1,
-        group_b: 2,
-        label_a: String::from("Low:Week 1"),
-        label_b: String::from("High:Week 1"),
-        estimate_diff: Some(70.0),
-        raw_p_or_q: 0.001,
-        is_fdr_q: false,
-        significant: true,
-    });
+    res_g.pairwise_comparisons.push(pw("Low:Week 1", "High:Week 1", 70.0));
     let mut doc_g = ProjectDocument::default();
     doc_g.add_data_sheet(ds_g.clone())?;
     doc_g.add_result_sheet(res_g.clone())?;

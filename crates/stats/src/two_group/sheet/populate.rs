@@ -172,6 +172,10 @@ pub(super) fn populate_unpaired_t_sheet_impl(
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_unpaired_checklist(&mut res.checklist, out, alpha, has_raw_replicates);
 }
@@ -340,6 +344,10 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= conf.alpha(),
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_small_sample_note(&mut res.checklist, &[out.n_pairs], "pairs");
     let pairing_status = match (out.pairing_r, out.pairing_p) {
@@ -631,6 +639,10 @@ pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPai
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_small_sample_note(&mut res.checklist, &[out.n_a, out.n_b], "per group");
     res.checklist.push(checklist_item(
@@ -722,6 +734,10 @@ pub(super) fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairM
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_small_sample_note(&mut res.checklist, &[out.n_pairs], "pairs");
     res.checklist.push(checklist_item(

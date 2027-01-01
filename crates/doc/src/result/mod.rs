@@ -7,6 +7,7 @@ mod accounting;
 mod comparison_cells;
 mod error_code;
 mod membership;
+mod pairwise;
 mod provenance;
 mod residuals;
 mod scope;
@@ -19,6 +20,7 @@ pub use error_code::{ErrorCategory, ErrorCode};
 pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
+pub use pairwise::PairwiseComparisonRecord;
 pub use provenance::ProducerRevision;
 pub use residuals::{QqReferenceLineMode, ResidualDefinition, ResidualDiagnosticRow, ResidualKind, ResidualNormalityCalibration, ResidualScale};
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
@@ -266,28 +268,6 @@ pub struct ResultScalarEntry {
     pub value: f64,
     /// Optional physical or percentage unit string; `None` when dimensionless or inherited from the source axis.
     pub units: Option<String>,
-}
-
-/// Pairwise group comparison record consumed by live significance brackets on [`crate::GraphSpec`]
-/// (`docs/implementation/graphing-and-layouts.md` §4).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PairwiseComparisonRecord {
-    /// Zero-based index of the first compared group or column on the plotted categorical axis.
-    pub group_a: usize,
-    /// Zero-based index of the second compared group or column on the plotted categorical axis.
-    pub group_b: usize,
-    /// Display label of `group_a`.
-    pub label_a: String,
-    /// Display label of `group_b`.
-    pub label_b: String,
-    /// Point estimate of the contrast (`mean_a - mean_b`, Hodges–Lehmann shift, log-rank ratio, etc.); `None` for omnibus/rank procedures that do not define an additive location contrast.
-    pub estimate_diff: Option<f64>,
-    /// Exact unrounded adjusted *p*-value (FWER/unadjusted, `is_fdr_q == false`) or *q*-value (FDR procedures such as Benjamini–Hochberg, Benjamini–Krieger–Yekutieli, or Benjamini–Yekutieli, `is_fdr_q == true`) in `[0.0, 1.0]`.
-    pub raw_p_or_q: f64,
-    /// `true` when `raw_p_or_q` is an FDR *q*-value compared against `fdr_q`, `false` when it is an unadjusted or FWER-adjusted *p*-value compared against `alpha = 1 - confidence_level`.
-    pub is_fdr_q: bool,
-    /// `true` when the comparison crosses the configured family-wise `alpha` or FDR `Q` threshold.
-    pub significant: bool,
 }
 
 /// Sampled curve coordinate plus optional confidence and prediction band bounds for `curvebook-chart`.

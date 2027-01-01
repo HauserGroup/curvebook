@@ -302,6 +302,10 @@ fn large_additive_schema_projects_open_like_current_ones() {
             raw_p_or_q: 0.25,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         })
         .collect();
     doc.add_result_sheet(res).unwrap();

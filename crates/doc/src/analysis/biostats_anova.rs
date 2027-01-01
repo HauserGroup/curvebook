@@ -158,6 +158,19 @@ pub struct OneWayAnovaSpec {
     /// fail with a typed error rather than clamping to `0`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_group: Option<StableGroupRef>,
+    /// When `true` (default), automatically upgrades repeated-measures one-way ANOVA with missing
+    /// replicate rows to mixed-effects REML instead of listwise deletion of incomplete blocks.
+    #[serde(default = "default_fit_reml_on_missing", skip_serializing_if = "is_fit_reml_on_missing_default")]
+    pub fit_reml_on_missing: bool,
+}
+
+const fn default_fit_reml_on_missing() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_fit_reml_on_missing_default(v: &bool) -> bool {
+    *v
 }
 
 impl OneWayAnovaSpec {
@@ -174,6 +187,7 @@ impl OneWayAnovaSpec {
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             sphericity_correction: None,
             reference_group: None,
+            fit_reml_on_missing: true,
         }
     }
 

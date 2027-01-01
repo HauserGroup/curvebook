@@ -210,7 +210,7 @@ impl MultiplicityMethod {
 }
 
 /// Confidence-interval coverage semantics for multiple-comparison results (`SP8.6`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum IntervalCoverage {
     /// Family-wide simultaneous `(1 - alpha)` coverage across all contrasts in the family.
     Simultaneous,
