@@ -1388,3 +1388,52 @@ fn r38_16_graph_result_button_accesskit_and_dispatch() {
     });
     assert!(nl_res.meta.find_by_widget_id("result.graph_result").is_none());
 }
+
+#[test]
+fn available_residual_diagnostic_actions_gate_on_uptodate_coordinates() {
+    use curvebook_doc::{DiagnosticPlotKind, ResultCell, ResultTab, ResultTabKind};
+
+    let (doc, rs_id) = make_nl_test_sheet();
+    let mut rs = doc.result_sheet(&rs_id).expect("rs").clone();
+    // Absent residuals tab -> empty.
+    rs.tabs = vec![].into();
+    assert!(available_residual_diagnostic_actions(&rs).is_empty());
+
+    // Add real Residuals tab with 4 finite rows covering all 4 coordinate views.
+    let resid_tab = ResultTab {
+        id: String::from("nonlinear_residuals"),
+        title: String::from("Residuals"),
+        kind: ResultTabKind::Residuals,
+        column_headers: vec![String::from("Predicted"), String::from("Residual"), String::from("ExpectedNormalQuantile")],
+        row_labels: (1..=4).map(|i| format!("Row {i}")).collect(),
+        rows: [(1.0, 0.2, -1.0), (2.0, -0.3, -0.3), (3.0, 0.1, 0.3), (4.0, 0.0, 1.0)]
+            .into_iter()
+            .map(|(p, r, q)| {
+                vec![
+                    ResultCell::Number { value: p, prefix: None, units: None },
+                    ResultCell::Number { value: r, prefix: None, units: None },
+                    ResultCell::Number { value: q, prefix: None, units: None },
+                ]
+            })
+            .collect(),
+        footnotes: vec![],
+    };
+    rs.tabs = vec![resid_tab].into();
+    rs.status = ResultStatus::UpToDate;
+    let kinds: Vec<DiagnosticPlotKind> = available_residual_diagnostic_actions(&rs).into_iter().map(|(_, _, _, k)| k).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            DiagnosticPlotKind::NormalQqPlot,
+            DiagnosticPlotKind::ResidualPlot,
+            DiagnosticPlotKind::HomoscedasticityPlot,
+            DiagnosticPlotKind::ActualVsPredictedPlot,
+        ]
+    );
+
+    // Stale (Dirty) or Failed results must never expose residual diagnostic creation actions.
+    rs.status = ResultStatus::Dirty;
+    assert!(available_residual_diagnostic_actions(&rs).is_empty());
+    rs.status = ResultStatus::Failed { code: curvebook_doc::ErrorCode::SolverFailed, message: String::from("failed") };
+    assert!(available_residual_diagnostic_actions(&rs).is_empty());
+}

@@ -85,6 +85,8 @@ fn linked_missing_stale_failed_or_unrelated_residuals_never_substitute_raw_or_si
             DiagnosticPlotKind::NormalQqPlot,
             DiagnosticPlotKind::LognormalQqPlot,
             DiagnosticPlotKind::ResidualPlot,
+            DiagnosticPlotKind::HomoscedasticityPlot,
+            DiagnosticPlotKind::ActualVsPredictedPlot,
             DiagnosticPlotKind::ResidualVsRowPlot,
         ] {
             let gs = linked_diag_graph(&format!("g-{tag}"), &ds, res_id, kind);
@@ -154,5 +156,159 @@ fn raw_normal_and_lognormal_qq_positive_controls_pin_source_and_axes() -> TestRe
     let sc_desc_qq = compile_graph(&g_desc_qq, &doc)?;
     assert_eq!(sc_desc_qq.plotted_points.len(), 6);
     assert!(plain_texts(&sc_desc_qq).iter().any(|t| t == "Sample Quantiles"));
+    Ok(())
+}
+
+#[test]
+fn linked_diagnostic_coordinates_drive_all_four_residual_plots_and_qq_identity_line() -> TestResult {
+    let ds = xy_sheet("xy-diag-all4");
+    let fit_ok = fit_result("fit-diag-all4", &ds, true);
+    let coords = fit_ok.diagnostic_coordinates().expect("fit emits DiagnosticCoordinateSet");
+    assert_eq!(coords.rows.len(), 6);
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit_ok.clone())?;
+
+    for (kind, expected_count) in [
+        (DiagnosticPlotKind::NormalQqPlot, coords.normal_qq_points().len()),
+        (DiagnosticPlotKind::ResidualPlot, coords.signed_residual_points().len()),
+        (DiagnosticPlotKind::HomoscedasticityPlot, coords.homoscedasticity_points().len()),
+        (DiagnosticPlotKind::ActualVsPredictedPlot, coords.actual_vs_predicted_points().len()),
+    ] {
+        let gs = linked_diag_graph(&format!("g-all4-{kind:?}"), &ds, &fit_ok.id, kind);
+        let scene = compile_graph(&gs, &doc)?;
+        assert_eq!(scene.plotted_points.len(), expected_count, "{kind:?} must plot exact DiagnosticCoordinateSet count");
+    }
+
+    // Verify standardized residual definitions trigger the y=x identity reference line on Normal Q-Q.
+    let mut std_res = fit_ok;
+    std_res.id = SheetId::new("fit-diag-std");
+    std_res.residual_definition =
+        Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GroupStandardized, "Welch test").with_qq_reference_line_for_n(6));
+    assert_eq!(std_res.diagnostic_coordinates().and_then(|c| c.qq_reference_line), Some(curvebook_doc::QqReferenceLineMode::IdentityLine));
+    doc.add_result_sheet(std_res.clone())?;
+    let g_std = linked_diag_graph("g-std-qq", &ds, &std_res.id, DiagnosticPlotKind::NormalQqPlot);
+    let sc_std = compile_graph(&g_std, &doc)?;
+    assert_eq!(sc_std.plotted_points.len(), 6);
+    assert!(sc_std.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(_), .. })), "expected y=x dashed reference line");
+    Ok(())
+}
+
+#[test]
+fn weighted_residuals_and_omitted_rows_respect_legacy_v1_and_rerank_qq_subsets() -> TestResult {
+    use curvebook_doc::{FigureStyleProfile, ResultCell, ResultTabKind};
+
+    let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
+
+    let ds = xy_sheet("xy-weighted-qq");
+    let mut fit_w = fit_result("fit-weighted-qq", &ds, true);
+    fit_w.residual_definition =
+        Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::Weighted, "Weighted fit").with_qq_reference_line_for_n(6));
+
+    // Replace the nonlinear_residuals tab with distinct raw vs weighted residuals and 1 NaN row.
+    if let Some(tab) = fit_w.tabs.iter_mut().find(|t| t.kind == ResultTabKind::Residuals) {
+        tab.column_headers = vec![
+            String::from("Predicted Y"),
+            String::from("Residual"),
+            String::from("Weighted Residual"),
+            String::from("Q-Q Normal Quantile"),
+            String::from("Data Set"),
+        ];
+        let raw_vals = [-2.0, -1.0, 0.5, 1.5, 3.0, 4.0];
+        let w_vals = [-0.2, -0.1, 0.05, 0.15, 0.3, 0.4];
+        tab.rows = (0..6)
+            .map(|i| {
+                vec![num((i + 1) as f64), num(raw_vals[i]), num(w_vals[i]), num((i as f64 - 2.5) * 0.4), ResultCell::Text(String::from("Signal"))]
+            })
+            .collect();
+        // Add a non-finite/empty row to trigger diagnostic_rows_omitted warning.
+        tab.rows.push(vec![num(7.0), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty, ResultCell::Text(String::from("Signal"))]);
+    }
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit_w.clone())?;
+
+    // UnifiedV1 (non-legacy) with explicit Weighted selection: ResidualPlot uses Weighted Residual and warns about omitted row.
+    let mut g_unified = linked_diag_graph("g-w-unified", &ds, &fit_w.id, DiagnosticPlotKind::ResidualPlot);
+    g_unified.spec.y_axis.title = String::from("Y");
+    g_unified.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
+    g_unified.spec.residual_y_kind = Some(curvebook_doc::ResidualPlotKind::Weighted);
+    let sc_u = compile_graph(&g_unified, &doc)?;
+    assert_eq!(sc_u.plotted_points.len(), 6);
+    assert!(sc_u.warnings.iter().any(|w| w.code == "diagnostic_rows_omitted"), "warnings: {:?}", sc_u.warnings);
+    assert!(plain_texts(&sc_u).iter().any(|t| t == "Weighted Residual"), "texts: {:?}", plain_texts(&sc_u));
+    assert!(
+        sc_u.plotted_points.iter().any(|p| p.value_summary.contains("-0.2")),
+        "expected weighted residual -0.2 in summaries: {:?}",
+        sc_u.plotted_points.iter().map(|p| &p.value_summary).collect::<Vec<_>>()
+    );
+
+    // UnifiedV1 NormalQqPlot uses Weighted Residual Quantiles.
+    let mut g_qq_u = linked_diag_graph("g-w-qq-unified", &ds, &fit_w.id, DiagnosticPlotKind::NormalQqPlot);
+    g_qq_u.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
+    let sc_qq_u = compile_graph(&g_qq_u, &doc)?;
+    assert_eq!(sc_qq_u.plotted_points.len(), 6);
+    assert!(sc_qq_u.warnings.iter().any(|w| w.code == "diagnostic_rows_omitted"), "warnings: {:?}", sc_qq_u.warnings);
+    assert!(plain_texts(&sc_qq_u).iter().any(|t| t == "Weighted Residual Quantiles"), "texts: {:?}", plain_texts(&sc_qq_u));
+
+    // LegacyV1 keeps raw Residual scale and raw "Residual" / "Residual Quantiles" titles (F2.11).
+    let mut g_legacy = linked_diag_graph("g-w-legacy", &ds, &fit_w.id, DiagnosticPlotKind::ResidualPlot);
+    g_legacy.spec.y_axis.title = String::from("Y");
+    g_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    let sc_l = compile_graph(&g_legacy, &doc)?;
+    assert_eq!(sc_l.plotted_points.len(), 6);
+    assert!(plain_texts(&sc_l).iter().any(|t| t == "Residual"), "LegacyV1 must stay on raw Residual: {:?}", plain_texts(&sc_l));
+    assert!(
+        sc_l.plotted_points.iter().any(|p| p.value_summary.contains("-2")),
+        "LegacyV1 must plot raw residual -2: {:?}",
+        sc_l.plotted_points.iter().map(|p| &p.value_summary).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
+fn qq_subset_filter_reranks_blom_quantiles() -> TestResult {
+    use curvebook_doc::{ResultCell, ResultTabKind};
+    use curvebook_math::dist::norm_ppf;
+
+    let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
+
+    let ds = xy_sheet("xy-qq-subset");
+    let mut fit_sub = fit_result("fit-qq-subset", &ds, true);
+    fit_sub.analysis.selected_data_sets = vec![0];
+    if let Some(tab) = fit_sub.tabs.iter_mut().find(|t| t.kind == ResultTabKind::Residuals) {
+        tab.column_headers =
+            vec![String::from("Predicted Y"), String::from("Residual"), String::from("Q-Q Normal Quantile"), String::from("Data Set")];
+        // 4 rows in Signal + 4 rows in Other (with stale global quantiles).
+        let mut rows = Vec::new();
+        for i in 0..4 {
+            rows.push(vec![num((i + 1) as f64), num((i as f64) - 1.5), num(99.0), ResultCell::Text(String::from("Signal"))]);
+        }
+        for i in 0..4 {
+            rows.push(vec![num((i + 5) as f64), num((i as f64) + 10.0), num(-99.0), ResultCell::Text(String::from("Other"))]);
+        }
+        tab.rows = rows;
+    }
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit_sub.clone())?;
+
+    let g_sub = linked_diag_graph("g-qq-sub", &ds, &fit_sub.id, DiagnosticPlotKind::NormalQqPlot);
+    let sc_sub = compile_graph(&g_sub, &doc)?;
+    assert_eq!(sc_sub.plotted_points.len(), 4, "subset must plot only 4 Signal points");
+    let parse_theoretical = |summary: &str| -> f64 {
+        let after = summary.split("Theoretical=").nth(1).expect("Theoretical= prefix");
+        let token = after.split(',').next().expect("comma").trim();
+        token.parse::<f64>().expect("parse theoretical quantile")
+    };
+    let expected_z0 = norm_ppf(0.625 / 4.25).expect("norm_ppf");
+    let expected_z3 = norm_ppf(3.625 / 4.25).expect("norm_ppf");
+    let z0 = parse_theoretical(&sc_sub.plotted_points[0].value_summary);
+    let z3 = parse_theoretical(&sc_sub.plotted_points[3].value_summary);
+    assert!((z0 - expected_z0).abs() < 1e-2, "got {z0} vs {expected_z0} ({})", sc_sub.plotted_points[0].value_summary);
+    assert!((z3 - expected_z3).abs() < 1e-2, "got {z3} vs {expected_z3} ({})", sc_sub.plotted_points[3].value_summary);
     Ok(())
 }
