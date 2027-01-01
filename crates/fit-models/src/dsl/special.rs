@@ -8,7 +8,7 @@
 //!   Library of Mathematical Functions, <https://dlmf.nist.gov/>, §§5.5, 8.17, 10, 13, 15).
 //!   Cambridge University Press.
 
-use curvebook_math::special::{bessel_i, bessel_j, bessel_k, bessel_y, confluent_u, hyp1f1, hyp2f1, ln_gamma, reg_beta};
+use curvebook_math::special::{bessel_i, bessel_j, bessel_k, bessel_y, confluent_u, factorial, hyp1f1, hyp2f1, ln_gamma_sign, reg_beta};
 
 use crate::dsl::limits::MAX_BESSEL_ORDER;
 
@@ -82,32 +82,14 @@ pub(in crate::dsl) fn dsl_confluent_u(a: f64, b: f64, z: f64) -> Option<f64> {
 
 /// Natural logarithm of `|Gamma(x)|` over all real `x` except non-positive integers `{0, -1, -2, ...}`.
 ///
-/// Uses `curvebook_math::special::ln_gamma(x)` for `x > 0` and Euler's reflection formula
-/// `ln |Gamma(x)| = ln(pi) - ln(|sin(pi * x)|) - ln Gamma(1 - x)` for negative non-integers `x < 0`
-/// (Abramowitz & Stegun 1964 §6.1.17; NIST DLMF §5.5.3).
+/// Delegates to [`curvebook_math::special::ln_gamma_sign`] (NIST DLMF §5.5.E3).
 pub(in crate::dsl) fn ln_gamma_abs(x: f64) -> Option<f64> {
-    if !x.is_finite() {
-        return None;
-    }
-    if x > 0.0 {
-        return ln_gamma(x).ok();
-    }
-    let dist = (x - x.round()).abs();
-    if dist == 0.0 {
-        return None;
-    }
-    let sin_pi = (core::f64::consts::PI * dist).sin();
-    if !sin_pi.is_finite() || sin_pi <= 0.0 {
-        return None;
-    }
-    let lg_1mx = ln_gamma(1.0 - x).ok()?;
-    let val = core::f64::consts::PI.ln() - sin_pi.ln() - lg_1mx;
-    val.is_finite().then_some(val)
+    ln_gamma_sign(x).ok().map(|(lg, _)| lg).filter(|v| v.is_finite())
 }
 
 /// Factorial `n!` for non-negative integers `n` (`0 <= n <= 170`).
 ///
-/// Reference: Abramowitz & Stegun (1964) §6.1.6.
+/// Delegates to [`curvebook_math::special::factorial`] (NIST DLMF §5.2.E1; Abramowitz & Stegun 1964 §6.1.6).
 pub(in crate::dsl) fn factorial_f64(x: f64) -> Option<f64> {
     if !x.is_finite() || x < 0.0 {
         return None;
@@ -117,12 +99,7 @@ pub(in crate::dsl) fn factorial_f64(x: f64) -> Option<f64> {
         return None;
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let n = r as u32;
-    let mut acc = 1.0_f64;
-    for k in 2..=n {
-        acc *= f64::from(k);
-    }
-    acc.is_finite().then_some(acc)
+    factorial(r as u32).ok().filter(|v| v.is_finite())
 }
 
 /// Binomial upper cumulative tail `P(X >= ceil(k)) = sum_{j = ceil(k)}^{n} C(n, j) p^j (1 - p)^{n - j}`.

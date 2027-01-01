@@ -12,7 +12,6 @@
 //!   *SIAM Review*, 56(3), 385-458. `doi:10.1137/130932132`.
 
 mod confluent;
-mod dd;
 mod gauss;
 
 pub use confluent::{confluent_u, hyp1f1};
@@ -20,7 +19,7 @@ pub use gauss::hyp2f1;
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::special::gamma::ln_gamma;
+pub(super) use crate::special::dd::{LN_SCALE, SCALE_DN, SCALE_UP};
 use crate::special::work_budget::charge_math_work_step;
 
 pub(super) const MAX_HYPER_ITERS: usize = 16_384;
@@ -28,10 +27,6 @@ pub(super) const MAX_POLY_DEG: usize = 10_000;
 pub(super) const MAX_CONTIGUOUS_STEPS: usize = 10_000;
 pub(super) const MAX_INT_D_DIRECT: i64 = 2_000;
 
-/// Exact power-of-two rescaling factors (`2^512` and `2^-512`) so mantissa bits incur zero rounding.
-pub(super) const SCALE_UP: f64 = f64::from_bits(0x5ff0_0000_0000_0000);
-pub(super) const SCALE_DN: f64 = f64::from_bits(0x1ff0_0000_0000_0000);
-pub(super) const LN_SCALE: f64 = 512.0 * std::f64::consts::LN_2;
 pub(super) const EXP_OVERFLOW_LN: f64 = 709.782_712_893_384;
 /// Cancellation threshold in binary64 series before switching to an extended-precision or
 /// recurrence/Bessel method (~11+ digits retained below this ratio).
@@ -73,33 +68,10 @@ pub(super) fn try_nonpos_int_deg(v: f64, algorithm: &'static str) -> Result<Opti
 }
 
 /// Compute `(ln |Gamma(x)|, sign(Gamma(x)))` for any finite `x` that is not a non-positive integer,
-/// avoiding intermediate `Gamma(x)` overflow for large positive or negative arguments (DLMF §5.5.3).
+/// delegating to [`crate::special::gamma::ln_gamma_sign`] and mapping domain rejections to
+/// [`MathError::InvalidParameter`] for hypergeometric parameter reporting (DLMF §5.5.3).
 pub(super) fn ln_gamma_sign(x: f64) -> Result<(f64, f64), MathError> {
-    if !x.is_finite() || is_nonpos_int(x) {
-        return Err(MathError::InvalidParameter { name: "x", value: x });
-    }
-    if x > 0.0 {
-        return Ok((ln_gamma(x)?, 1.0));
-    }
-    let n = x.floor();
-    let sign = if (n * 0.5).fract() == 0.0 { 1.0 } else { -1.0 };
-    let dist = (x - x.round()).abs();
-    if dist == 0.0 {
-        return Err(MathError::InvalidParameter { name: "x", value: x });
-    }
-    let ln_pi_over_sin = if dist < 1e-9 {
-        // For `dist < 1e-9`, `sin(pi * dist) / (pi * dist) = 1 - O(1e-18)`, so `ln(pi / sin(pi * dist)) = -ln(dist)`
-        // to full binary64 precision without subnormal `pi * dist` rounding loss.
-        -dist.ln()
-    } else {
-        let sin_abs = (std::f64::consts::PI * dist).sin();
-        if !sin_abs.is_finite() || sin_abs <= 0.0 {
-            return Err(MathError::InvalidParameter { name: "x", value: x });
-        }
-        std::f64::consts::PI.ln() - sin_abs.ln()
-    };
-    let lg = ln_pi_over_sin - ln_gamma(1.0 - x)?;
-    Ok((lg, sign))
+    crate::special::gamma::ln_gamma_sign(x).map(|(lg, sign)| (lg, f64::from(sign))).map_err(|_| MathError::InvalidParameter { name: "x", value: x })
 }
 
 pub(super) fn signed_exp(ln_abs: f64, sign: f64) -> f64 {

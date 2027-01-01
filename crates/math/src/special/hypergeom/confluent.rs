@@ -7,11 +7,11 @@ use crate::error::MathError;
 use crate::special::gamma::{digamma, ln_beta, ln_gamma};
 use crate::special::work_budget::charge_math_work_step;
 
-use super::dd::{Dd, rescale_dd_pair};
 use super::{
     CANC_DD_REJECT, CANC_F64_REJECT, CANC_F64_SWITCH, EXP_OVERFLOW_LN, LogTrapConfig, MAX_CONTIGUOUS_STEPS, MAX_HYPER_ITERS, SCALE_DN, SCALE_UP,
     integrate_log_sum_exp_trap, is_nonpos_int, ln_gamma_sign, rescale_pair, rescale_triple, signed_exp, try_nonpos_int_deg,
 };
+use crate::special::dd::{Dd, rescale_dd_pair};
 
 /// Kummer's confluent hypergeometric function of the first kind `M(a, b, x) = 1F1(a; b; x)`
 /// (DLMF §13.2.2).

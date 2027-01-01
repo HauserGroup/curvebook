@@ -1,0 +1,935 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/dlmf_polygamma_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 120-dps mpmath reference values for DLMF Ch. 5 ln_gamma_sign, factorial, trigamma, polygamma, and pochhammer (R43.1).",
+  "cases": [
+    {
+      "id": "ln_gamma_sign_pos_tiny",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": 1e-12
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 27.631021115927972,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_pos_half",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": 0.5
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 0.57236494292470008,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_pos_12_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": 12.5
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 18.734347511936445,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_pos_1e50",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": 1e+50
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 1.1412925464970229e+52,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_neg_half",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -0.5
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 1.2655121234846454,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": -1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_neg_1_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -1.5
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 0.86004701537648098,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_neg_3_7",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -3.7
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": -1.3797399049658245,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_neg_172_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -172.5
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": -718.29341364815627,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": -1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_neg_1000_125",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -1000.125
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": -5910.8864411311106,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": -1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_near_neg_pole",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -0.99999999999
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 25.328435940198364,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": -1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "ln_gamma_sign_neg_tiny",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#ln_gamma_sign",
+      "inputs": {
+        "fn": "ln_gamma_sign",
+        "x": -1e-20
+      },
+      "assertions": [
+        {
+          "name": "ln_abs",
+          "expected": 46.051701859880914,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "sign",
+          "expected": -1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "factorial_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#factorial",
+      "inputs": {
+        "fn": "factorial",
+        "n": 0
+      },
+      "expected": 1,
+      "comparator": {
+        "kind": "abs",
+        "tol": 0.0
+      }
+    },
+    {
+      "id": "factorial_22",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#factorial",
+      "inputs": {
+        "fn": "factorial",
+        "n": 22
+      },
+      "expected": 1.1240007277776077e+21,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "factorial_23",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#factorial",
+      "inputs": {
+        "fn": "factorial",
+        "n": 23
+      },
+      "expected": 2.5852016738884978e+22,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "factorial_50",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#factorial",
+      "inputs": {
+        "fn": "factorial",
+        "n": 50
+      },
+      "expected": 3.0414093201713376e+64,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "factorial_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#factorial",
+      "inputs": {
+        "fn": "factorial",
+        "n": 100
+      },
+      "expected": 9.3326215443944151e+157,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "factorial_170",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#factorial",
+      "inputs": {
+        "fn": "factorial",
+        "n": 170
+      },
+      "expected": 7.257415615307999e+306,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-15
+      }
+    },
+    {
+      "id": "trigamma_1e_8",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 1e-08
+      },
+      "expected": 10000000000000002,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 0.25
+      },
+      "expected": 17.197329154507109,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 0.5
+      },
+      "expected": 4.934802200544679,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 1.0
+      },
+      "expected": 1.6449340668482264,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_11_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 11.9
+      },
+      "expected": 0.087663201190004189,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_12_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 12.0
+      },
+      "expected": 0.086901872871768385,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_50_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 50.0
+      },
+      "expected": 0.020201333226697125,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_1e6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 1000000.0
+      },
+      "expected": 1.0000005000001667e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_1e18",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": 1e+18
+      },
+      "expected": 1.0000000000000001e-18,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_neg_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": -0.5
+      },
+      "expected": 8.934802200544679,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_neg_2_3",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": -2.3
+      },
+      "expected": 14.725912160961292,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "trigamma_neg_100_125",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#trigamma",
+      "inputs": {
+        "fn": "trigamma",
+        "x": -100.125
+      },
+      "expected": 67.383936596501528,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m2_x0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 2,
+        "x": 0.25
+      },
+      "expected": -129.32773993753693,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m2_x1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 2,
+        "x": 1.0
+      },
+      "expected": -2.4041138063191885,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m2_x15_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 2,
+        "x": 15.0
+      },
+      "expected": -0.0047506027165515547,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m2_x100_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 2,
+        "x": 100.0
+      },
+      "expected": -0.00010100499983334999,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m3_x0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 3,
+        "x": 0.5
+      },
+      "expected": 97.409091034002444,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m3_x1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 3,
+        "x": 1.0
+      },
+      "expected": 6.4939394022668289,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m4_x2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 4,
+        "x": 2.5
+      },
+      "expected": -0.31375599950673139,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m5_x25_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 5,
+        "x": 25.0
+      },
+      "expected": 2.7131757700038325e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "polygamma_m10_x5_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 10,
+        "x": 5.0
+      },
+      "expected": -0.086751075791965809,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "polygamma_m20_x15_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 20,
+        "x": 15.0
+      },
+      "expected": -6.6460122117620354e-07,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "polygamma_m50_x40_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 50,
+        "x": 40.0
+      },
+      "expected": -8.4173339528280047e-18,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "polygamma_m100_x150_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 100,
+        "x": 150.0
+      },
+      "expected": -3.1458780214419868e-62,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "polygamma_m200_x100_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 200,
+        "x": 100.0
+      },
+      "expected": -9.1254246910962226e-28,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "polygamma_m200_x250_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#polygamma",
+      "inputs": {
+        "fn": "polygamma",
+        "m": 200,
+        "x": 250.0
+      },
+      "expected": -1.4795492266655172e-107,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "pochhammer_0_5_n5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": 0.5,
+        "n": 5
+      },
+      "expected": 29.53125,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "pochhammer_1_5_n20",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": 1.5,
+        "n": 20
+      },
+      "expected": 1.2505598504722584e+19,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "pochhammer_neg5_5_n12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": -5.5,
+        "n": 12
+      },
+      "expected": 26380.865478515625,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "pochhammer_seam_1_25_n64",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": 1.25,
+        "n": 64
+      },
+      "expected": 3.9691450306909321e+89,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "pochhammer_seam_1_25_n65",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": 1.25,
+        "n": 65
+      },
+      "expected": 2.589867132525833e+91,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "pochhammer_0_5_n100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": 0.5,
+        "n": 100
+      },
+      "expected": 5.2587902919564293e+156,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "pochhammer_large_a_1e4_n70",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": 10000.0,
+        "n": 70
+      },
+      "expected": 1.2724478178346379e+280,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "pochhammer_neg_reflect_neg200_5_n80",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": -200.5,
+        "n": 80
+      },
+      "expected": 1.5201229054103043e+176,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "pochhammer_neg_int_neg120_n80",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": -120.0,
+        "n": 80
+      },
+      "expected": 8.1987714298233957e+150,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "pochhammer_straddle_neg50_5_n100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": -50.5,
+        "n": 100
+      },
+      "expected": -5.9778444615594855e+126,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "pochhammer_straddle_neg30_25_n90",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_polygamma_oracles.py#pochhammer",
+      "inputs": {
+        "fn": "pochhammer",
+        "a": -30.25,
+        "n": 90
+      },
+      "expected": -7.0168184561228909e+111,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    }
+  ]
+}

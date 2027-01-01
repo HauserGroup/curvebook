@@ -2,6 +2,7 @@
 //! profile-likelihood dispersion MLE with Self–Liang boundary LRT.
 //!
 //! References:
+//! - NIST Digital Library of Mathematical Functions (DLMF), §5.15 (`https://dlmf.nist.gov/5.15`).
 //! - Schneider, B. E. (1978). Algorithm AS 121: Trigamma function. *JRSS-C*, 27(1), 97-99.
 //! - Lawless, J. F. (1987). *Canadian Journal of Statistics*, 15(3), 209-225.
 //! - Self, S. G., & Liang, K.-Y. (1987). *JASA*, 82(398), 605-610.
@@ -28,30 +29,6 @@ use curvebook_stats_core::primitives::regression::compute_vifs;
 // ============================================================================
 // Multiple Negative Binomial (NB2) Regression (Log-Link Alternating IRLS + Theta MLE)
 // ============================================================================
-
-/// Trigamma function $\psi_1(x) = \frac{d^2}{dx^2} \ln\Gamma(x)$ for $x > 0$ via recurrence and
-/// Bernoulli asymptotic series (Schneider 1978, AS 121; Abramowitz & Stegun §6.4.12).
-fn trigamma_pos(x: f64) -> Option<f64> {
-    if !x.is_finite() || x <= 0.0 {
-        return None;
-    }
-    let mut z = x;
-    let mut acc = 0.0_f64;
-    while z < 10.0 {
-        acc += 1.0 / (z * z);
-        z += 1.0;
-    }
-    let inv_z = 1.0 / z;
-    let inv_z2 = inv_z * inv_z;
-    // B_2 = 1/6, B_4 = -1/30, B_6 = 1/42, B_8 = -1/30, B_10 = 5/66, B_12 = -691/2730, B_14 = 7/6
-    const COEFFS: [f64; 7] = [1.0 / 6.0, -1.0 / 30.0, 1.0 / 42.0, -1.0 / 30.0, 5.0 / 66.0, -691.0 / 2730.0, 7.0 / 6.0];
-    let mut poly = COEFFS[6];
-    for &c in COEFFS[..6].iter().rev() {
-        poly = poly.mul_add(inv_z2, c);
-    }
-    let val = acc + inv_z + 0.5 * inv_z2 + poly * inv_z * inv_z2;
-    val.is_finite().then_some(val)
-}
 
 /// Evaluate exact NB2 log-likelihood at fixed dispersion `theta > 0`, avoiding catastrophic
 /// cancellation for large `theta` via `ln_1p` and exact Pochhammer sums for small integer counts.
@@ -94,7 +71,7 @@ fn nb2_theta_score_and_info(y_counts: &[f64], mus: &[f64], theta: f64) -> Option
         return None;
     }
     let psi_th = curvebook_math::special::digamma(theta).ok()?;
-    let tri_th = trigamma_pos(theta)?;
+    let tri_th = curvebook_math::special::trigamma(theta).ok().filter(|v| v.is_finite())?;
     let mut score_acc = NeumaierSum::new();
     let mut info_acc = NeumaierSum::new();
     for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
@@ -114,7 +91,7 @@ fn nb2_theta_score_and_info(y_counts: &[f64], mus: &[f64], theta: f64) -> Option
             (s1, s2)
         } else {
             let psi_yt = curvebook_math::special::digamma(yr + theta).ok()?;
-            let tri_yt = trigamma_pos(yr + theta)?;
+            let tri_yt = curvebook_math::special::trigamma(yr + theta).ok().filter(|v| v.is_finite())?;
             (psi_yt - psi_th, tri_th - tri_yt)
         };
         let denom = mur + theta;
@@ -680,43 +657,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trigamma_pos_matches_exact_closed_forms_identities_and_rejects_non_positive() {
-        let pi_sq = std::f64::consts::PI * std::f64::consts::PI;
+    fn nb2_theta_score_and_info_matches_finite_difference_via_shared_trigamma() {
+        // oracle: analytical Lawless (1987) derivatives U(theta) = d ell / d theta,
+        // I_obs(theta) = -d^2 ell / d theta^2 checked across both small integer counts and large
+        // counts (> 64) that evaluate `curvebook_math::special::trigamma` directly.
+        let y_counts = [0.0_f64, 5.0, 12.0, 80.0, 125.0];
+        let mus = [1.5_f64, 4.0, 10.0, 75.0, 110.0];
+        let ln_fact: Vec<f64> = y_counts.iter().map(|&y| curvebook_math::special::ln_gamma(y + 1.0).unwrap()).collect();
 
-        // Exact closed-form values (Abramowitz & Stegun §6.4):
-        // psi_1(1) = pi^2 / 6, psi_1(2) = pi^2 / 6 - 1, psi_1(1/2) = pi^2 / 2.
-        let p1 = trigamma_pos(1.0).unwrap();
-        let p2 = trigamma_pos(2.0).unwrap();
-        let p_half = trigamma_pos(0.5).unwrap();
-        assert!((p1 - pi_sq / 6.0).abs() < 1e-14, "psi_1(1)={p1}");
-        assert!((p2 - (pi_sq / 6.0 - 1.0)).abs() < 1e-14, "psi_1(2)={p2}");
-        assert!((p_half - pi_sq / 2.0).abs() < 1e-14, "psi_1(0.5)={p_half}");
-
-        // Recurrence psi_1(x) - psi_1(x + 1) = 1 / x^2 across both recurrence and asymptotic branches.
-        for x in [0.25_f64, 1.5, 9.5, 10.0, 15.0] {
-            let lhs = trigamma_pos(x).unwrap() - trigamma_pos(x + 1.0).unwrap();
-            let rhs = 1.0 / (x * x);
-            assert!((lhs - rhs).abs() <= 1e-14 * rhs.max(1.0), "recurrence failed at x={x}: lhs={lhs}, rhs={rhs}");
+        for &theta in &[0.5_f64, 2.5, 15.0] {
+            let (score, info) = nb2_theta_score_and_info(&y_counts, &mus, theta).unwrap();
+            let h = 1e-6 * theta;
+            let ll_p = nb2_log_lik_at_theta(&y_counts, &mus, &ln_fact, theta + h).unwrap();
+            let ll_m = nb2_log_lik_at_theta(&y_counts, &mus, &ln_fact, theta - h).unwrap();
+            let (sc_p, _) = nb2_theta_score_and_info(&y_counts, &mus, theta + h).unwrap();
+            let (sc_m, _) = nb2_theta_score_and_info(&y_counts, &mus, theta - h).unwrap();
+            let fd_score = (ll_p - ll_m) / (2.0 * h);
+            let fd_info = -(sc_p - sc_m) / (2.0 * h);
+            assert!((score - fd_score).abs() <= 1e-6 * score.abs().max(1.0), "theta={theta}: score={score} vs fd={fd_score}");
+            assert!((info - fd_info).abs() <= 1e-6 * info.abs().max(1.0), "theta={theta}: info={info} vs fd={fd_info}");
         }
 
-        // Duplication formula (A&S §6.4.8): psi_1(2x) = (psi_1(x) + psi_1(x + 0.5)) / 4.
-        for x in [1.25_f64, 12.0] {
-            let lhs = trigamma_pos(2.0 * x).unwrap();
-            let rhs = 0.25 * (trigamma_pos(x).unwrap() + trigamma_pos(x + 0.5).unwrap());
-            assert!((lhs - rhs).abs() < 1e-14, "duplication failed at x={x}: lhs={lhs}, rhs={rhs}");
+        // Non-positive and non-finite theta are cleanly rejected.
+        for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(nb2_theta_score_and_info(&y_counts, &mus, bad), None);
         }
-
-        // Strict positivity and monotonicity on (0, inf).
-        assert!(p_half > p1 && p1 > p2 && p2 > 0.0);
-        assert!(trigamma_pos(100.0).unwrap() > 0.01 && trigamma_pos(100.0).unwrap() < 0.0101);
-
-        // Domain rejection for non-positive and non-finite inputs.
-        assert_eq!(trigamma_pos(0.0), None);
-        assert_eq!(trigamma_pos(-0.0), None);
-        assert_eq!(trigamma_pos(-1.0), None);
-        assert_eq!(trigamma_pos(-100.0), None);
-        assert_eq!(trigamma_pos(f64::NAN), None);
-        assert_eq!(trigamma_pos(f64::INFINITY), None);
-        assert_eq!(trigamma_pos(f64::NEG_INFINITY), None);
     }
 }
