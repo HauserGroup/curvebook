@@ -5,6 +5,7 @@ mod d1_axis_scales;
 mod d1_core_gap_oracles;
 mod d1_distribution_tails;
 mod d1_hypergeom_and_survival_power;
+mod dlmf_bessel;
 mod dlmf_orthogonal;
 mod linalg_and_svd;
 mod seeded_distributions;

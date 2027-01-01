@@ -1,9 +1,11 @@
-//! Integer-order Bessel functions (`J_n`, `Y_n`, `I_n`, `K_n`) in pure IEEE-754 `f64`.
+//! Integer-order Bessel functions (`J_n`, `Y_n`, `I_n`, `K_n`) and exponentially scaled modified
+//! integer-order Bessel functions (`e^{-|x|} I_n(x)`, `e^x K_n(x)`) in pure IEEE-754 `f64`.
 //!
 //! Combines power series for small arguments, Miller's downward recurrence with Neumann
 //! normalization for `J_n` and `Y_0`/`Y_1` in the intermediate region, stable upward recurrence
-//! for `Y_n` and `K_n`, Hankel asymptotic expansions for large arguments, and the exponentially
-//! convergent trapezoidal rule on the hyperbolic integral representation of `K_0`/`K_1`.
+//! for `Y_n` and `K_n`, Hankel asymptotic expansions for large arguments, Steed's CF1 with exact
+//! Wronskian normalization for scaled `I_n`, and the exponentially convergent trapezoidal rule on
+//! the hyperbolic integral representation of `K_0`/`K_1`.
 //!
 //! References:
 //! - NIST Digital Library of Mathematical Functions (DLMF), Ch. 10 (Bessel Functions),
@@ -11,9 +13,10 @@
 //! - Abramowitz, M., & Stegun, I. A. (1964). *Handbook of Mathematical Functions* (Ch. 9).
 //!   National Bureau of Standards.
 //! - Press, W. H., Teukolsky, S. A., Vetterling, W. T., & Flannery, B. P. (2007).
-//!   *Numerical Recipes: The Art of Scientific Computing* (3rd ed., §6.5). Cambridge University Press.
+//!   *Numerical Recipes: The Art of Scientific Computing* (3rd ed., §6.5, §6.7). Cambridge
+//!   University Press.
 //! - Trefethen, L. N., & Weideman, J. A. C. (2014). The exponentially convergent trapezoidal rule.
-//!   *SIAM Review*, 56(3), 385-458. `doi:10.1137/130932132`.
+//!   *SIAM Review*, 56(3), 385–458. `doi:10.1137/130932132`.
 
 use std::f64::consts::{EULER_GAMMA, FRAC_1_SQRT_2, FRAC_2_PI, FRAC_PI_4, PI, TAU};
 
@@ -21,12 +24,18 @@ use crate::error::MathError;
 use crate::special::gamma::ln_factorial;
 use crate::special::work_budget::charge_math_work_step;
 
-const MAX_SERIES_ITERS: usize = 2_048;
-const MAX_MILLER_ORDER: u32 = 200_000;
-const MAX_RECURRENCE_ORDER: u32 = MAX_MILLER_ORDER;
-const RESCALE_LIMIT: f64 = 1e100;
-const INV_RESCALE_LIMIT: f64 = 1e-100;
-const LN_RESCALE_LIMIT: f64 = 230.258_509_299_404_58; // 100 * ln(10)
+pub(super) const MAX_SERIES_ITERS: usize = 2_048;
+pub(super) const MAX_MILLER_ORDER: u32 = 200_000;
+pub(super) const MAX_RECURRENCE_ORDER: u32 = MAX_MILLER_ORDER;
+pub(super) const RESCALE_LIMIT: f64 = 1e100;
+pub(super) const INV_RESCALE_LIMIT: f64 = 1e-100;
+pub(super) const LN_RESCALE_LIMIT: f64 = 230.258_509_299_404_58; // 100 * ln(10)
+/// Exact binary power-of-two downscaling factor `2^-256` (`~8.636e-78`) for zero-rounding rescaling.
+pub(super) const POW2_DN: f64 = f64::from_bits(((1023 - 256) as u64) << 52);
+pub(super) const POW2_STEP: i32 = 256;
+
+/// `1 / sqrt(2 * pi)` for large-argument scaled `I_n` asymptotics (DLMF §10.40.1).
+pub(super) const FRAC_1_SQRT_2PI: f64 = 0.398_942_280_401_432_7;
 
 /// Bessel function of the first kind `J_n(x)` for integer order `n` and finite real `x`.
 ///
@@ -114,6 +123,46 @@ pub fn bessel_k(n: i32, x: f64) -> Result<f64, MathError> {
     bessel_k_nonneg(m, x)
 }
 
+/// Exponentially scaled modified Bessel function of the first kind `exp(-|x|) * I_n(x)` for
+/// integer order `n` and finite real `x` (DLMF §10.25.2, §10.40.1).
+///
+/// Remains finite for arbitrarily large finite `|x|` (including `|x| = 1e6` and beyond) where
+/// unscaled `I_n(x)` overflows binary64. Uses symmetry `I_{-n}(x) = I_n(x)` and
+/// `I_n(-x) = (-1)^n I_n(x)`.
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `x` is `NaN` or infinite, or [`MathError::NotConverged`]
+/// if an iterative evaluation exceeds its budget.
+pub fn bessel_i_scaled(n: i32, x: f64) -> Result<f64, MathError> {
+    if !x.is_finite() {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    let m = n.unsigned_abs();
+    let (sign, ax) = if x < 0.0 { (if (m & 1) == 1 { -1.0 } else { 1.0 }, -x) } else { (1.0, x) };
+    if ax == 0.0 {
+        return Ok(if m == 0 { 1.0 } else { 0.0 });
+    }
+    let val = bessel_i_scaled_nonneg(m, ax)?;
+    Ok(sign * val)
+}
+
+/// Exponentially scaled modified Bessel function of the second kind `exp(x) * K_n(x)` for integer
+/// order `n` and strictly positive finite real `x > 0` (DLMF §10.27.4, §10.40.2).
+///
+/// Remains finite and accurate for arbitrarily large finite `x` (including `x > 710` and `1e6`)
+/// where unscaled `K_n(x)` underflows binary64. Uses symmetry `K_{-n}(x) = K_n(x)`.
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `x <= 0.0` or `x` is non-finite, or
+/// [`MathError::NotConverged`] if an iterative evaluation exceeds its budget.
+pub fn bessel_k_scaled(n: i32, x: f64) -> Result<f64, MathError> {
+    if !x.is_finite() || x <= 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    let m = n.unsigned_abs();
+    bessel_k_scaled_nonneg(m, x)
+}
+
 fn bessel_j_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
     if x <= 4.0 || x * x <= 2.0 * (mf + 1.0) {
@@ -166,7 +215,7 @@ const PI_2_HI: f64 = 0.5 * PI;
 const PI_2_LO: f64 = 6.123_233_995_736_766e-17;
 
 /// Compute `(cos(x - pi/4), sin(x - pi/4))` for `x > 0` without losing phase precision at large `x`.
-fn hankel_phase_nu0(x: f64) -> (f64, f64) {
+pub(super) fn hankel_phase_nu0(x: f64) -> (f64, f64) {
     if x <= 1e12 {
         let q = ((x - PI_4_HI) * FRAC_2_PI).round();
         // Error-free reduction `r = x - pi/4 - q * pi/2` in double-double arithmetic.
@@ -684,183 +733,136 @@ fn bessel_k_upward_scaled(m: u32, x: f64, mut k_prev: f64, mut k_curr: f64, mut 
     Ok((log_scale + k_curr.ln()).exp())
 }
 
-#[cfg(test)]
-mod tests {
-    use std::f64::consts::PI;
+// ---------------------------------------------------------------------------
+// Exponentially scaled integer-order modified Bessel functions (R43.5)
+// ---------------------------------------------------------------------------
 
-    use super::{bessel_i, bessel_j, bessel_k, bessel_y};
-
-    #[test]
-    fn bessel_k_small_argument_handles_subnormal_x() {
-        // oracle: analytical (K0(x) ~ -ln(x/2) - gamma; K1(x) ~ 1/x) for x = 4.94e-324.
-        let x = f64::from_bits(1);
-        let k0 = bessel_k(0, x).unwrap();
-        let expected = -((x.ln() - core::f64::consts::LN_2) + super::EULER_GAMMA);
-        assert!(k0.is_finite() && (k0 - expected).abs() <= 1e-12 * expected.abs(), "k0 = {k0}");
-        let k1 = bessel_k(1, x).unwrap();
-        assert!(k1 > 1e300, "k1 = {k1}");
-    }
-
-    #[test]
-    fn bessel_j_and_y_satisfy_wronskian_and_dlmf_reference_values() {
-        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/published_tables.json",
-            include_str!("../../tests/oracles/published_tables.json"),
-        )
-        .unwrap();
-        for case_id in ["bessel_j0_1", "bessel_j1_1"] {
-            let case = cf.case(case_id).unwrap();
-            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
-            let x = case.input_f64(&cf.file, "x").unwrap();
-            cf.assert_single(case_id, bessel_j(n, x).unwrap());
-        }
-        for case_id in ["bessel_y0_1", "bessel_y1_1"] {
-            let case = cf.case(case_id).unwrap();
-            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
-            let x = case.input_f64(&cf.file, "x").unwrap();
-            cf.assert_single(case_id, bessel_y(n, x).unwrap());
-        }
-
-        // Exact Wronskian J_{n+1}(x) Y_n(x) - J_n(x) Y_{n+1}(x) = 2 / (pi * x) across all branches.
-        for &x in &[0.05, 0.5, 2.5, 4.0, 4.5, 10.0, 20.0, 34.5, 35.5, 100.0] {
-            let expected = 2.0 / (PI * x);
-            for n in [0, 1, 2, 5, 10] {
-                let jn = bessel_j(n, x).unwrap();
-                let jn1 = bessel_j(n + 1, x).unwrap();
-                let yn = bessel_y(n, x).unwrap();
-                let yn1 = bessel_y(n + 1, x).unwrap();
-                let w = jn1 * yn - jn * yn1;
-                let scale = (jn1 * yn).abs().max((jn * yn1).abs()).max(expected);
-                assert!((w - expected).abs() <= 1e-12 * scale, "n={n}, x={x}: W={w} vs {expected}");
+/// Large-argument asymptotic expansion for `e^{-x} I_m(x)` (DLMF §10.40.1), finite up to `f64::MAX`.
+fn bessel_i_scaled_asymptotic(m: u32, x: f64) -> Result<f64, MathError> {
+    let mf = f64::from(m);
+    let mu = 4.0 * mf * mf;
+    let inv_8x = 0.125 / x;
+    let mut sum = 1.0_f64;
+    if (mu + 1.0) * inv_8x > 0.25 * f64::EPSILON {
+        let mut term = 1.0_f64;
+        let mut prev_abs = f64::INFINITY;
+        for k in 1..=36_u32 {
+            charge_math_work_step()?;
+            let odd = f64::from(2 * k - 1);
+            let next = -term * (mu - odd * odd) * inv_8x / f64::from(k);
+            let next_abs = next.abs();
+            if !next.is_finite() || (k > 2 && next_abs > prev_abs) {
+                break;
             }
-        }
-        // Negative orders and negative arguments.
-        assert!((bessel_j(-3, 2.5).unwrap() + bessel_j(3, 2.5).unwrap()).abs() < 1e-15);
-        assert!((bessel_j(3, -2.5).unwrap() + bessel_j(3, 2.5).unwrap()).abs() < 1e-15);
-        assert!((bessel_y(-2, 2.5).unwrap() - bessel_y(2, 2.5).unwrap()).abs() < 1e-14);
-        assert_eq!(bessel_j(0, 0.0).unwrap(), 1.0);
-        assert_eq!(bessel_j(2, 0.0).unwrap(), 0.0);
-        assert!(bessel_y(0, 0.0).is_err());
-        assert!(bessel_y(0, -1.0).is_err());
-    }
-
-    #[test]
-    fn bessel_i_and_k_satisfy_wronskian_and_dlmf_reference_values() {
-        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/published_tables.json",
-            include_str!("../../tests/oracles/published_tables.json"),
-        )
-        .unwrap();
-        for case_id in ["bessel_i0_1", "bessel_i1_1"] {
-            let case = cf.case(case_id).unwrap();
-            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
-            let x = case.input_f64(&cf.file, "x").unwrap();
-            cf.assert_single(case_id, bessel_i(n, x).unwrap());
-        }
-        for case_id in ["bessel_k0_1", "bessel_k1_1"] {
-            let case = cf.case(case_id).unwrap();
-            let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
-            let x = case.input_f64(&cf.file, "x").unwrap();
-            cf.assert_single(case_id, bessel_k(n, x).unwrap());
-        }
-
-        // Exact Wronskian I_n(x) K_{n+1}(x) + I_{n+1}(x) K_n(x) = 1 / x across small, intermediate, and large x.
-        for &x in &[0.05, 0.5, 1.9, 2.0, 2.1, 5.0, 15.0, 39.5, 40.5, 100.0] {
-            let expected = 1.0 / x;
-            for n in [0, 1, 3, 8] {
-                let in_v = bessel_i(n, x).unwrap();
-                let in1 = bessel_i(n + 1, x).unwrap();
-                let kn = bessel_k(n, x).unwrap();
-                let kn1 = bessel_k(n + 1, x).unwrap();
-                let w = in_v * kn1 + in1 * kn;
-                assert!((w - expected).abs() <= 1e-12 * expected, "n={n}, x={x}: W={w} vs {expected}");
-            }
-        }
-        assert!((bessel_i(-3, 2.0).unwrap() - bessel_i(3, 2.0).unwrap()).abs() < 1e-15);
-        assert!((bessel_i(3, -2.0).unwrap() + bessel_i(3, 2.0).unwrap()).abs() < 1e-15);
-        assert!((bessel_k(-3, 2.0).unwrap() - bessel_k(3, 2.0).unwrap()).abs() < 1e-15);
-        assert_eq!(bessel_i(0, 0.0).unwrap(), 1.0);
-        assert_eq!(bessel_i(1, 0.0).unwrap(), 0.0);
-        assert!(bessel_k(0, 0.0).is_err());
-        assert!(bessel_k(0, -2.0).is_err());
-    }
-
-    #[test]
-    fn bessel_i_series_converges_when_half_x_exceeds_max_series_iters() {
-        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
-            "crates/math/tests/oracles/math_src_mpmath.json",
-            include_str!("../../tests/oracles/math_src_mpmath.json"),
-        )
-        .unwrap();
-        // With x = 4200, half_x = 2100 > MAX_SERIES_ITERS (2048), so the monotonic power series
-        // must terminate via its geometric tail bound rather than waiting for k > half_x.
-        let case = cf.case("bessel_i_6000_4200").unwrap();
-        let n = i32::try_from(case.input_i64(&cf.file, "n").unwrap()).unwrap();
-        let x = case.input_f64(&cf.file, "x").unwrap();
-        cf.assert_single("bessel_i_6000_4200", bessel_i(n, x).unwrap());
-        // Overflow and underflow short-circuits in the strictly positive series.
-        assert_eq!(bessel_i(6_000, 6_000.0).unwrap(), f64::INFINITY);
-        assert_eq!(bessel_i(100_000, 50_000.0).unwrap(), 0.0);
-    }
-
-    #[test]
-    fn bessel_y_and_k_reject_extreme_upward_recurrence_orders_without_hanging() {
-        for (n, x) in [(1_000_000_000, 1e10), (-1_000_000_000, 1e10), (200_001, 1e5)] {
-            assert!(
-                matches!(bessel_y(n, x), Err(crate::error::MathError::NotConverged { algorithm: "bessel_y_upward", .. })),
-                "bessel_y({n}, {x}) should reject unbounded upward recurrence"
-            );
-        }
-        for (n, x) in [(i32::MAX, 1e10), (i32::MIN, 1e10), (200_001, 1e5)] {
-            assert!(
-                matches!(bessel_k(n, x), Err(crate::error::MathError::NotConverged { algorithm: "bessel_k_upward", .. })),
-                "bessel_k({n}, {x}) should reject unbounded upward recurrence"
-            );
-        }
-        // Large-x asymptotic K_n(x) branch (x >= 40, n^2 <= 0.5*x) satisfies exact Wronskian.
-        for &x in &[40.0, 100.0, 500.0] {
-            let expected = 1.0 / x;
-            for n in [0, 3, 4, 7] {
-                if f64::from(n) * f64::from(n) <= 0.5 * x {
-                    let w = bessel_i(n, x).unwrap() * bessel_k(n + 1, x).unwrap() + bessel_i(n + 1, x).unwrap() * bessel_k(n, x).unwrap();
-                    assert!((w - expected).abs() <= 1e-12 * expected, "K asymp Wronskian n={n}, x={x}: {w} vs {expected}");
-                }
+            term = next;
+            prev_abs = next_abs;
+            sum += term;
+            if next_abs <= 0.25 * f64::EPSILON * sum.abs() {
+                break;
             }
         }
     }
+    Ok((FRAC_1_SQRT_2PI / x.sqrt()) * sum)
+}
 
-    #[test]
-    fn bessel_k_preserves_high_x_precision_and_hankel_phase_preserves_large_x_wronskian() {
-        // oracle: R 4.6.1 `besselK(x, n, expon.scaled = TRUE)` + 60-digit DLMF §10.40.2 asymptotics
-        for &(n, x, expected, rel_tol) in &[
-            (0_i32, 700.0_f64, 4.669_776_431_685_377e-306, 1e-13),
-            (0, 705.0, 3.135_297_023_712_879e-308, 1e-12),
-            (0, 710.0, 2.105_097_455_568_84e-310, 1e-12),
-            (5, 720.0, 9.656_637_98e-315, 1e-8),
-            (50, 700.0, 2.779_335_877_012_058_7e-305, 1e-12),
-            (100, 730.0, 3.974_943e-316, 1e-6),
-        ] {
-            let got = bessel_k(n, x).unwrap();
-            assert!((got - expected).abs() <= rel_tol * expected, "bessel_k({n}, {x}): got {got:e} vs {expected:e}");
+/// Evaluate `e^x K_m(x)` for non-negative integer `m` and `x > 0`.
+fn bessel_k_scaled_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
+    let mf = f64::from(m);
+    if x >= 40.0 && mf * mf <= 0.5 * x {
+        return Ok(bessel_k_scaled_asymptotic(m, x));
+    }
+    if m > MAX_RECURRENCE_ORDER {
+        return Err(MathError::NotConverged { algorithm: "bessel_k_upward", iterations: MAX_RECURRENCE_ORDER as usize });
+    }
+    // DLMF §10.30.2: e^x K_m(x) ~ 0.5 * (m - 1)! * (2/x)^m as x -> 0+; overflows for m >= 2, x < 1e-160.
+    if m >= 2 && x < 1e-160 {
+        return Ok(f64::INFINITY);
+    }
+    let (ek_m, _, pow2_scale) = bessel_k_pair_scaled_int(m, x)?;
+    if !ek_m.is_finite() {
+        return Ok(f64::INFINITY);
+    }
+    Ok(crate::scale_pow2(ek_m, pow2_scale))
+}
+
+/// Return `(mant_m, mant_{m+1}, pow2_scale)` such that `e^x K_m(x) = mant_m * 2^{pow2_scale}` and
+/// `e^x K_{m+1}(x) = mant_{m+1} * 2^{pow2_scale}`, preserving full 53-bit mantissa precision even
+/// when `K_m` or `K_{m+1}` would overflow `f64::MAX`.
+fn bessel_k_pair_scaled_int(m: u32, x: f64) -> Result<(f64, f64, i32), MathError> {
+    if m > MAX_RECURRENCE_ORDER {
+        return Err(MathError::NotConverged { algorithm: "bessel_k_upward", iterations: MAX_RECURRENCE_ORDER as usize });
+    }
+    let (mut k_prev, mut k_curr, mut pow2_scale) = if x <= 2.0 {
+        let ex = x.exp();
+        (bessel_k0_small(x)? * ex, bessel_k1_small(x)? * ex, 0_i32)
+    } else {
+        let (ek0, ek1) = bessel_k0_k1_scaled_large(x)?;
+        (ek0, ek1, 0_i32)
+    };
+    if m == 0 {
+        return Ok((k_prev, k_curr, pow2_scale));
+    }
+    for k in 1..=m {
+        charge_math_work_step()?;
+        while k_curr.is_finite() && k_curr > 0.0 && (k_curr > RESCALE_LIMIT || (x < 1.0 && k_curr > 1e250 * x)) {
+            k_prev *= POW2_DN;
+            k_curr *= POW2_DN;
+            pow2_scale = pow2_scale.saturating_add(POW2_STEP);
         }
-        assert_eq!(bessel_k(0, 800.0).unwrap(), 0.0);
-
-        // oracle: analytical (exact Wronskian J_1(x) Y_0(x) - J_0(x) Y_1(x) = 2 / (pi * x), DLMF §10.5.2)
-        for &x in &[1e4_f64, 1e6, 1e9, 1e11] {
-            let w = bessel_j(1, x).unwrap() * bessel_y(0, x).unwrap() - bessel_j(0, x).unwrap() * bessel_y(1, x).unwrap();
-            let expected = 2.0 / (PI * x);
-            assert!((w - expected).abs() <= 1e-13 * expected, "Hankel Wronskian at x={x:e}: got {w:e} vs {expected:e}");
+        let k_next = k_prev + (2.0 * f64::from(k) * k_curr) / x;
+        k_prev = k_curr;
+        k_curr = k_next;
+        if !k_curr.is_finite() {
+            return if k == m && k_prev.is_finite() {
+                Ok((k_prev, f64::INFINITY, pow2_scale))
+            } else {
+                Ok((f64::INFINITY, f64::INFINITY, pow2_scale))
+            };
         }
     }
+    Ok((k_prev, k_curr, pow2_scale))
+}
 
-    #[test]
-    fn bessel_i_asymptotic_overflows_to_infinity_past_f64_max_over_tau() {
-        // oracle: analytical DLMF §10.40.1 (I_n(x) ~ e^x / sqrt(2 pi x) -> +Inf for x > 710;
-        // TAU * x overflows f64 for x > f64::MAX / TAU ~ 2.86e307).
-        assert_eq!(bessel_i(0, 3e307).unwrap(), f64::INFINITY);
-        assert_eq!(bessel_i(1, 3e307).unwrap(), f64::INFINITY);
-        assert_eq!(bessel_i(0, f64::MAX).unwrap(), f64::INFINITY);
-        assert_eq!(bessel_i(0, -3e307).unwrap(), f64::INFINITY);
-        assert_eq!(bessel_i(1, -3e307).unwrap(), f64::NEG_INFINITY);
+/// Evaluate `e^{-x} I_m(x)` for non-negative integer `m` and `x > 0`.
+fn bessel_i_scaled_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
+    let mf = f64::from(m);
+    if x >= 40.0 && mf * mf <= 0.5 * x {
+        return bessel_i_scaled_asymptotic(m, x);
     }
+    // Small-x regime: power series with zero cancellation (and O(1) subnormal early-out).
+    if x <= 2.0 || (x <= 20.0 && x * x <= 2.0 * (mf + 1.0)) {
+        let ln_pref = if m == 0 { 0.0 } else { mf * (x.ln() - core::f64::consts::LN_2) - ln_factorial(u64::from(m)) };
+        if x * x <= f64::EPSILON * (mf + 1.0) {
+            if ln_pref - x < -750.0 {
+                return Ok(0.0);
+            }
+            return Ok(match m {
+                0 => (-x).exp(),
+                1 => (0.5 * x) * (-x).exp(),
+                _ => (ln_pref - x).exp(),
+            });
+        }
+        let unscaled = bessel_i_series(m, x)?;
+        if unscaled.is_finite() {
+            return Ok(unscaled * (-x).exp());
+        }
+    }
+    // Underflow short-circuit before running recurrence/CF1 when m >> x.
+    let half_x = 0.5 * x;
+    let ln_pref = if m == 0 { 0.0 } else { mf * (x.ln() - core::f64::consts::LN_2) - ln_factorial(u64::from(m)) };
+    if ln_pref + (half_x / (mf + 1.0)) * half_x - x < -750.0 {
+        return Ok(0.0);
+    }
+    // Intermediate / high-order regime: Steed's CF1 for `I_{m+1}/I_m` + exact Wronskian with
+    // `(e^x K_m, e^x K_{m+1})` (DLMF §10.28.2) — strictly positive denominator, zero cancellation.
+    let (ek_m, ek_m1, pow2_scale) = bessel_k_pair_scaled_int(m, x)?;
+    if !ek_m.is_finite() || !ek_m1.is_finite() {
+        return Ok(0.0);
+    }
+    let ratio = super::real_order::bessel_i_cf1_ratio(mf, x)?;
+    let denom = x * (ek_m1 + ratio * ek_m);
+    if !denom.is_finite() || denom <= 0.0 {
+        return Ok(0.0);
+    }
+    Ok(crate::scale_pow2(1.0 / denom, -pow2_scale))
 }
