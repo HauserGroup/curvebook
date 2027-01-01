@@ -87,7 +87,7 @@ Details and reserved binary exceptions: [docs/development.md#tests--numerical-ve
 ### Verification & Parallel Agents
 
 - **Done means:** Tests, lints, oracles, and generated-file `--check` gates (`docs/commands.md`, `docs/schemas/*.schema.json`) pass with zero warnings; roadmap/status entries stay accurate.
-- **Verification:** Iterate with scoped checks (`cargo xtask ci quick --direct`, `cargo xtask workflows`); run `cargo xtask ci quick` before opening a PR (`--transitive` for cross-crate API/wire changes; hosted CI is the full gate). Reuse passing results when inputs are unchanged; never report a partial or failed run as passed.
+- **Verification:** `cargo xtask ci policy` is the mandatory fast pre-push gate before pushing (also the default mode of opt-in `.githooks/pre-push.sample`). Iterate with scoped checks (`cargo xtask ci quick --direct`, `cargo xtask workflows`); run `cargo xtask ci quick` before opening a PR (`--transitive` for cross-crate API/wire changes; hosted CI is the full gate). Reuse passing results when inputs are unchanged; never report a partial or failed run as passed.
 - **Two-strike stop:** After two failed fix attempts for the same failing check or root cause, stop, leave the PR as a draft, state what was tried, and ask the user.
 - **Pre-existing `main` failures:** If a check also fails on `main`, link the failing `main` run under **Not verified** and do not fold unrelated fixes into your PR.
 - **UI screenshot + AccessKit:** Whenever capturing `ui_screenshot` / `ui.screenshot` to verify a UI change, also inspect `ui_inspect` / `ui.inspect` on the same state and check [docs/interface-design.md §9.1](docs/interface-design.md#91-known-accessibility-failure-modes).
