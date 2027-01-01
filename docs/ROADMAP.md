@@ -32,6 +32,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | R38.17 and R39.27 | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
+| **Examples, tutorials & reference docs** | [`R12.21`](#r1221-refresh-and-tightly-connect-examples-tutorials-and-references) | None | Independent of `1.0` (non-blocking) |
 | **Spec-vs-code gap closure** | [`R34.6`](#r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui) and [`R34.7`](#r347-wire-missing-core-statistics-and-curve-fitting-modal-controls-and-engine-completions), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | See individual dependencies (`R34.1`–`R34.5`, `R34.9`–`R34.14`, `R34.16` done) | R34.6–7 residuals in 1.x, R34.8 done |
 | **Desktop polish & analysis UX** | [`R36.16`](#r3616-show-what-undo-and-redo-changed), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
@@ -1142,6 +1143,17 @@ Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · 
 ---
 
 ## Post-Beta & deferred backlog
+
+### R12.21 Refresh and tightly connect Examples, Tutorials, and References
+Owner: open · Status: todo · Was: docs & onboarding review 2026-12-31 · Depends on: none · Gate: none (independent of 1.0)
+
+Bring CurveBook's built-in examples, tutorials, workflow how-tos, and reference manual up to date with the current app, sharpen their prose and visual polish, and wire them into one cohesive, naturally connected learning path following [`documentation-design.md`](documentation-design.md) (`W1`–`W12`, `T1`–`T11`, `P1`–`P12`). Tracked independently of the `1.0.0` release gate so documentation and example quality can iterate without blocking or waiting on `1.0`.
+
+- [ ] **Audit and refresh built-in Examples (`crates/engine/src/examples.rs`, `examples/*.curvebook`):** Review every built-in `StarterData` / `CompleteProject` example and committed `.curvebook` sample against current statistical defaults, figure styling, and desktop UX; retire or update stale figures, labels, and layouts so opening any example showcases CurveBook at its best.
+- [ ] **Sharpen Tutorials and Workflow guides (`docs/tutorials.html`, `docs/reference/desktop-gui.md`, `docs/reference/workflows/*.md`):** Tighten copy for crispness (`W1`–`W3`), update outdated UI labels, defaults, expected numbers (`T5`), and full-window screenshots (`W12`, `T8`), and ensure every GUI step maps to a verified `WorkflowRun` path (`T10`) and matches its paired built-in example.
+- [ ] **Update and tighten Reference & Explanation pages (`docs/reference/*.md`, `docs/reference/analyses/*.md`, `docs/reference/automation/*.md`):** Audit reference pages for drift against current analyses, options, defaults (`P12`), and CLI/MCP surfaces; trim redundant or stale prose while keeping Diátaxis boundaries clean (`P1`–`P5`).
+- [ ] **Tightly and naturally connect Examples ↔ Tutorials ↔ References:** Establish consistent bidirectional handoffs across the entire surface — built-in examples point naturally to their matching tutorial/workflow, tutorials link at the moment of need (`T7`, `T9`) to the exact reference and explanation pages that unpack each method or option, and reference pages link back to concrete worked examples and tutorials where a reader benefits from seeing a feature in action.
+- [ ] **Verify gates:** Pass `cargo xtask docs-site --check`, `cargo xtask brands`, `cargo xtask screenshots --check`, and `manual_menu_paths` with zero broken links, anchors, or stale menu paths.
 
 ### R17.8 Import OpenReadout plate reads with well provenance
 Owner: open · Status: todo · Depends on: `R17.7` (done) · Gate: none (post-Beta)
