@@ -450,6 +450,7 @@ fn runtime_p_value_method_serde_roundtrip_and_backward_compatibility() {
     assert_eq!(decoded.runtime_p_value_method(), None);
     decoded.status = ResultStatus::Imported;
     assert_eq!(decoded.runtime_p_value_method(), None);
+}
 
 #[test]
 fn fitted_curve_support_roundtrips_and_defaults_absent_on_legacy_json() {
