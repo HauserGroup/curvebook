@@ -545,6 +545,10 @@ fn preview_and_publication_89mm_parity_svg_pdf_png_companion_and_docx_reading_or
             raw_p_or_q: 0.01 + (i as f64) * 0.005,
             is_fdr_q: false,
             significant: i < 3,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         })
         .collect();
     gs.spec.comparisons = (0..3)
