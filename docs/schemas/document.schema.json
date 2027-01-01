@@ -984,6 +984,12 @@
         "figure_style": {
           "$ref": "#/$defs/FigureStyle"
         },
+        "forest_family_tab_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "paper_fill": {
           "anyOf": [
             {

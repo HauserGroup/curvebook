@@ -1,6 +1,7 @@
 //! Shared diagnostic-plot result resolution, cell-source extraction, and subtype dispatch.
 
 mod actual_vs_predicted;
+mod contrast_forest;
 mod dendrogram;
 mod estimation_plot;
 mod gap_statistic;

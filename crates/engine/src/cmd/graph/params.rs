@@ -161,6 +161,8 @@ pub(crate) struct GraphSetSpecSchema {
     orientation: Option<String>,
     /// Show pooled summary diamond row on diagnostic forest plots.
     forest_show_pooled_diamond: Option<bool>,
+    /// Filter displayed contrast-family forest plot rows to significant comparisons without altering the adjustment set (`R38.38`).
+    forest_significant_only: Option<bool>,
     /// Connect matched subject pairs with slope lines on Gardner-Altman estimation plots.
     estimation_paired_lines: Option<bool>,
     /// Estimation plot effect size, comparison mode, bootstrap density curve, paired lines, and BCa resampling settings.
