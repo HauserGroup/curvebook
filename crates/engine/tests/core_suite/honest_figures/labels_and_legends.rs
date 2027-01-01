@@ -55,7 +55,7 @@ fn read_number(raw: &str) -> Option<f64> {
         '%' => 1.0,
         _ => return None,
     };
-    s[..s.len() - last.len_utf8()].parse::<f64>().ok().map(|v| v * f)
+    s.strip_suffix(last)?.parse::<f64>().ok().map(|v| v * f)
 }
 
 /// A factor such as `×10³` printed once at the end of the axis.
@@ -117,7 +117,7 @@ fn check_ticks_with(report: &mut Report, case: &str, scene: &ChartScene, w: &Win
     let err = |v: f64, d: f64| means(v).into_iter().filter_map(|u| w.pos(u, len)).map(|e| d - e).min_by(|a, b| a.abs().total_cmp(&b.abs()));
     let mut offs: Vec<f64> = labels.iter().filter_map(|(v, d, _)| err(*v, *d)).collect();
     offs.sort_by(f64::total_cmp);
-    let mid = offs.get(offs.len() / 2).copied().unwrap_or(0.0).clamp(-6.0, 6.0);
+    let mid = offs.get(offs.len() / 2).copied().unwrap_or(0.0).clamp_or_lo(-6.0, 6.0);
     for (v, d, txt) in &labels {
         match err(*v, *d) {
             None => report.push("TICK_OFF_AXIS", case, format!("label \"{txt}\" ({v}) is printed although the value is not on the axis")),
@@ -358,4 +358,89 @@ fn every_series_is_named_or_the_reader_is_told() {
         }
     }
     r.finish("legend entries", &[]);
+}
+
+/// Colours of a grouped figure stand for columns and the axis names the rows, so the legend is
+/// needed even when both have the same names.
+#[test]
+fn a_grouped_figure_keeps_the_key_to_its_colours() {
+    let mut r = Report::default();
+    let sets: [&[&str]; 3] = [
+        &["WT", "KO", "Het"],
+        &["Vehicle control", "Compound A 10 mg", "Compound B 10 mg"],
+        &["Untreated wild-type littermate control animals (n = 8)", "Low dose (5 mg/kg) treated animals (n = 8)", "High dose (n = 8)"],
+    ];
+    for option in ["grouped.interleaved", "grouped.stacked", "grouped.aligned_dot"] {
+        for names in sets {
+            for orientation in ["vertical", "horizontal"] {
+                for (w, h) in [(252.0, 180.0), (200.0, 150.0), (360.0, 260.0)] {
+                    let mut s = Session::new();
+                    grouped_table(&mut s, "d", &(0..3).map(|k| vec![some(&[3.0 + f64::from(k), 5.0, 8.0])]).collect::<Vec<_>>());
+                    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": names }));
+                    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": names }));
+                    graph(&mut s, "g", "d", None, Some(option));
+                    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "orientation": orientation }));
+                    spec(&mut s, "g", json!({ "canvas_size_pt": { "width": w, "height": h } }));
+                    let sc = scene(&s, "g");
+                    r.cases += 1;
+                    if sc.warnings.iter().any(|w| w.code == "legend_omitted_repeats_axis") {
+                        r.push(
+                            "KEY_LOST",
+                            format!("{option}, {orientation}, {names:?}, {w} x {h}"),
+                            "the legend is left out, so nothing explains the colours",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    r.finish("key to the colours", &[]);
+}
+
+/// Wide logarithmic axes need no more than six decimals: the ticks are far apart.
+#[test]
+fn numbers_on_a_wide_log_axis_stay_short() {
+    let mut r = Report::default();
+    for (scale, lo, hi) in [(Scale::Log2, 1.0, 1e9), (Scale::Ln, 1e-4, 1e6), (Scale::Ln, 1.0, 3e5), (Scale::Log10, 1e-9, 1e3)] {
+        let mut s = Session::new();
+        xy_table(&mut s, "d", &[1.0, 2.0, 3.0], &[vec![some(&[2.0 * lo, (lo * hi).sqrt(), hi / 2.0])]]);
+        graph(&mut s, "g", "d", None, Some("xy.scatter_line"));
+        axes(&mut s, "g", json!({ "y_axis": Window::on(scale, &[(lo, hi)]).json() }));
+        r.cases += 1;
+        for (_, _, text) in tick_labels(&scene(&s, "g"), Dir::Y) {
+            let decimals = text.split_once('.').map_or(0, |(_, d)| d.chars().take_while(char::is_ascii_digit).count());
+            if decimals > 6 {
+                r.push("LONG_NUMBER", format!("{scale:?} {lo} to {hi}"), format!("\"{text}\" has {decimals} decimals"));
+            }
+        }
+    }
+    r.finish("wide log axis", &[]);
+}
+
+/// When numbers are left out for lack of room, zero stays.
+#[test]
+fn a_crowded_axis_keeps_its_zero() {
+    let mut r = Report::default();
+    let mut thinned = 0;
+    for (lo, hi) in [(-20.0, 140.0), (-30.0, 50.0), (-1000.0, 9000.0), (-0.3, 1.2)] {
+        for (w, h) in [(252.0, 180.0), (120.0, 90.0), (90.0, 80.0)] {
+            let mut s = Session::new();
+            let mid = (lo + hi) / 2.0;
+            xy_table(&mut s, "d", &[lo, mid, hi], &[vec![some(&[lo, mid, hi])]]);
+            graph(&mut s, "g", "d", None, Some("xy.scatter"));
+            axes(&mut s, "g", json!({ "x_axis": Window::lin(&[(lo, hi)]).json(), "y_axis": Window::lin(&[(lo, hi)]).json() }));
+            spec(&mut s, "g", json!({ "canvas_size_pt": { "width": w, "height": h } }));
+            let sc = scene(&s, "g");
+            for page in [Dir::X, Dir::Y] {
+                let labels = tick_labels(&sc, page);
+                r.cases += 1;
+                thinned += usize::from(labels.len() < 5);
+                if !labels.iter().any(|l| l.0 == 0.0) {
+                    r.push("NO_ZERO", format!("{lo} to {hi}, {w} x {h}, {page:?}"), format!("{labels:?}"));
+                }
+            }
+        }
+    }
+    assert!(thinned > 0, "no axis was crowded, so this test checks nothing");
+    r.finish("zero on a crowded axis", &[]);
 }

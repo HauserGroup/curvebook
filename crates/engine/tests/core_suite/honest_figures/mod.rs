@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 
 use curvebook_chart::{ChartScene, ChartWarningSeverity, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, compile_graph, compile_layout};
 
+use curvebook_math::SafeClamp;
+
 use crate::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -279,7 +281,7 @@ impl Window {
         self.segs.iter().enumerate().find_map(|(i, &(lo, hi))| {
             let (a, b, u) = (self.scale.g(lo), self.scale.g(hi), self.scale.g(v));
             let tol = 1e-9 * (b - a).abs();
-            (u >= a.min(b) - tol && u <= a.max(b) + tol).then(|| (i as f64) * (seg_len + gap) + (u - a) / (b - a) * seg_len)
+            (u >= a.min(b) - tol && u <= a.max(b) + tol).then_some((i as f64) * (seg_len + gap) + (u - a) / (b - a) * seg_len)
         })
     }
 

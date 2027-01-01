@@ -849,7 +849,7 @@ fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &Seg
         .map(|st| (st.time, transform_km_value(st.survival, cohort.display_metric, scale_pct)))
         .filter(|(t, v)| t.is_finite() && !v.is_nan())
         // Keep infinite log(-log) levels as values far outside any axis.
-        .map(|(t, v)| (t, v.max(f64::MIN).min(f64::MAX)))
+        .map(|(t, v)| (t, crate::clamp_f64_safe(v, f64::MIN, f64::MAX)))
         .collect();
     let events = levels.len();
     let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);

@@ -105,7 +105,11 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         && let Some(seg) = frame_graph.spec.x_axis.segments.first_mut()
         && seg.major_tick_interval.is_none()
     {
-        seg.major_tick_interval = Some(1.0);
+        // Whole numbers only, as many as have room.
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+        let pt_per_k = 0.7 * scene.width_pt / (k_max - k_min + 1.0);
+        seg.major_tick_interval = Some(if legacy_v1 { 1.0 } else { (1.6 * style.tick_pt / pt_per_k).ceil().max(1.0) });
     }
 
     let (x_axis, y_axis) = layout_diag_xy_frame(

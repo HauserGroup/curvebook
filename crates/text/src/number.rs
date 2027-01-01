@@ -179,16 +179,20 @@ pub fn format_axis_tick_series_with_options(
 }
 
 /// Decimals shared by all labels of a tick series: at most six, unless six would round a label away
-/// from its tick by more than 1 % of the smallest distance between two ticks.
+/// from its tick by more than 1 % of the distance to the nearest other tick.
 fn shared_label_decimals(parts: &[(f64, f64, usize)]) -> usize {
     let needed = parts.iter().map(|p| p.2).max().unwrap_or(0);
-    let mut sorted: Vec<f64> = parts.iter().map(|&(v, unit, _)| v * unit).collect();
-    sorted.sort_by(f64::total_cmp);
-    let spacing = sorted.iter().zip(sorted.iter().skip(1)).map(|(a, b)| b - a).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+    let mut sorted: Vec<(f64, f64)> = parts.iter().map(|&(v, unit, _)| (v, unit)).collect();
+    sorted.sort_by(|a, b| (a.0 * a.1).total_cmp(&(b.0 * b.1)));
+    let gaps: Vec<f64> = sorted.iter().zip(sorted.iter().skip(1)).map(|(a, b)| b.0 * b.1 - a.0 * a.1).collect();
+    let nearest = |i: usize| {
+        let before = i.checked_sub(1).and_then(|k| gaps.get(k));
+        before.into_iter().chain(gaps.get(i)).copied().filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min)
+    };
     let mut dp = needed.min(6);
     while dp < needed.min(15) && {
         let scale = 10.0_f64.powi(dp as i32);
-        parts.iter().any(|&(v, unit, _)| ((v * scale).round() / scale - v).abs() * unit > 0.01 * spacing)
+        sorted.iter().enumerate().any(|(i, &(v, unit))| ((v * scale).round() / scale - v).abs() * unit > 0.01 * nearest(i))
     } {
         dp += 1;
     }

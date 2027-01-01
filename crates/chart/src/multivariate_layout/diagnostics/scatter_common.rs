@@ -125,11 +125,24 @@ pub(super) fn emit_overridden_diag_point_lazy(
     true
 }
 
+/// False for a point that the user has hidden.
+pub(super) fn is_kept(override_idx: &crate::PointOverrideIndex<'_>, pt: &DiagPoint) -> bool {
+    let src = &pt.source;
+    override_idx.resolve_marker_for_col(&src.sheet_id, src.col, src.row, Some(src.subcol), MarkerStyle::default()).is_some()
+}
+
 /// Say how many marks have no place on the axes. `noun` is the singular name of the mark.
 pub(super) fn warn_hidden_marks(scene: &mut ChartScene, hidden: usize, noun: &str) {
+    warn_hidden_marks_of(scene, hidden, noun, "");
+}
+
+/// As [`warn_hidden_marks`], with words that follow the noun ("in 'Control'").
+pub(super) fn warn_hidden_marks_of(scene: &mut ChartScene, hidden: usize, noun: &str, which: &str) {
     if hidden > 0 {
         let plural = if hidden == 1 { "" } else { "s" };
-        scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", format!("{hidden} {noun}{plural} hidden outside axis range")));
+        let space = if which.is_empty() { "" } else { " " };
+        let message = format!("{hidden} {noun}{plural}{space}{which} hidden outside axis range");
+        scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
     }
 }
 
@@ -151,9 +164,7 @@ pub(super) fn emit_diag_scatter_points(
                 crate::xy::format_labeled_xy_summary(style.x_summary_label, pt.x, style.y_summary_label, pt.y)
             }));
         } else {
-            let src = &pt.source;
-            hidden +=
-                usize::from(override_idx.resolve_marker_for_col(&src.sheet_id, src.col, src.row, Some(src.subcol), style.base_marker).is_some());
+            hidden += usize::from(is_kept(&override_idx, pt));
         }
     }
     warn_hidden_marks(scene, hidden, "point");

@@ -1,7 +1,7 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 5 of 6, acting on the two reviews · updated 20:07 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 34 found, 32 fixed
+**Now:** step 5 of 6, checking the last reviewer points · updated 20:16 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 36 found, 34 fixed
 **Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may a heatmap leave out row names that have no room (F23)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper?
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
@@ -29,6 +29,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 19:45 The guard is registered in `core_suite/main.rs`, and all 23 tests pass. Proof repeated with the extended guard: 18 of 18 known bugs caught. Removed the temporary runner. Merged `origin/main` (`aff264d12`, CI green).
 - 20:07 The blind searcher found a violation in its first 9 minutes, and 10 in all (F25 to F34, plus dark paper, which is a decision). The guard had a gap: it looked for lost points and means, not for cut bars, error bars and curves. Closed with a new rule over all families (`cut_data.rs`).
 - 20:07 My own search added F22 to F24: graph families that the guard had not covered with incomplete rows, many rows or negative values. Suites pass: engine 849, chart 392 + 45, chart-core 232, text 145. First `cargo xtask ci quick` stopped because `shellcheck` and `actionlint` are not installed here; it runs again with both in a temporary folder.
+- 20:16 The reviewer found four faults that this branch had introduced, all reproduced and fixed: (1) a grouped figure lost its legend when rows and columns have the same names, so nothing explained the colours; (2) numbers on wide Log2 and Ln axes got 8 or 9 decimals; (3) messages about stacked bars gave the height of the stack as the value of the group; (4) broken plurals. Thinning could also drop the "0" on an axis. Four new guard tests fail without these fixes. Two older faults became F35 and F36.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -221,6 +222,12 @@ P3, fixed. Found by the blind searcher. The fourth group of the default palette 
 
 ### F34: a forest plot of a "Hazard ratio" column marks 0 as "no effect"
 P2, announced. Found by the blind searcher. The pooled estimate is also calculated on the scale of differences. The figure now says so and names the setting. Whether such a column should switch the ratio scale on by itself is a change of default, so it needs a decision.
+
+### F35: a box plot whose median is in an axis break does not say which group
+P3, fixed. Found by the reviewer. Values 5, 10, 30, 60, 70 with a break from 20 to 40: the median line is missing, and the message only said "clipped quantile/bound". It now names the group and the value. Same for rain clouds and for tables that hold a centre with limits.
+
+### F36: the numbers under a gap statistic plot overlap
+P3, fixed. Found by the reviewer. With 15 cluster counts on a small page the plot forced a number at every count.
 
 ## Final report
 

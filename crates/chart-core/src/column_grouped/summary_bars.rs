@@ -126,6 +126,13 @@ pub fn warn_hidden_summary(warnings: &mut Vec<ChartWarning>, val_axis: &Segmente
     ));
 }
 
+/// Report a median or centre whose line is missing because the axis does not show its value.
+pub(super) fn warn_hidden_center(warnings: &mut Vec<ChartWarning>, val_axis: &SegmentedAxis, series_label: &str, center: f64) {
+    if center > 0.0 || !val_axis.segments.iter().any(|s| is_log_like(s.scale)) {
+        warn_hidden_summary(warnings, val_axis, series_label, center, "its line is");
+    }
+}
+
 /// Orientation-parameterized floating-bar configuration shared across column, grouped, and
 /// multivariate categorical summary renderers.
 #[doc(hidden)]

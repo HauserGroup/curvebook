@@ -16,7 +16,7 @@ use curvebook_text::RichText;
 
 use super::scatter_common::{
     apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_horizontal_ref_line, emit_mapped_polyline, emit_vertical_ref_line,
-    layout_diag_xy_frame, warn_hidden_marks,
+    layout_diag_xy_frame, warn_hidden_marks, warn_hidden_marks_of,
 };
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
@@ -617,7 +617,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         }
     }
 
-    warn_hidden_marks(scene, cut_loadings, "loading arrow with its tip or origin");
+    warn_hidden_marks_of(scene, cut_loadings, "loading arrow", "with an end");
     emit_spread_labels(scene, &spread_labels, &style, typography);
 
     // 4. Compact group legend when categorical groups colored the score points.

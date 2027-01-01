@@ -81,7 +81,7 @@ pub(super) fn positive_data() -> Vec<Data> {
         let groups = (0..4)
             .map(|_| {
                 let m = rng.range(8.0, 85.0);
-                (0..5).map(|_| (m + rng.range(-7.0, 7.0)).clamp(1.0, 98.0)).collect()
+                (0..5).map(|_| (m + rng.range(-7.0, 7.0)).clamp_or_lo(1.0, 98.0)).collect()
             })
             .collect();
         let xs = (0..5).map(|i| f64::from(i) * 18.0 + rng.range(4.0, 16.0)).collect();
@@ -580,9 +580,9 @@ pub(super) fn compare(
         }
         let nudge = |d: f64| {
             if fig_page == Dir::Y {
-                PointPt { x: c.x, y: (c.y + d).clamp(pr.y, pr.y + pr.height) }
+                PointPt { x: c.x, y: (c.y + d).clamp_or_lo(pr.y, pr.y + pr.height) }
             } else {
-                PointPt { x: (c.x + d).clamp(pr.x, pr.x + pr.width), y: c.y }
+                PointPt { x: (c.x + d).clamp_or_lo(pr.x, pr.x + pr.width), y: c.y }
             }
         };
         let has_wide = [-2.5, -1.0, 0.0, 1.0, 2.5].iter().any(|d| {

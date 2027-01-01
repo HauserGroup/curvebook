@@ -17,7 +17,8 @@ use curvebook_text::RichText;
 use super::super::multivariate::cell_token;
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_empty_diagnostic,
-    emit_horizontal_ref_line, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad, warn_hidden_marks,
+    emit_horizontal_ref_line, emit_vertical_ref_line, format_diag_compact_value, is_kept, layout_diag_xy_frame, proportional_axis_pad,
+    warn_hidden_marks,
 };
 use super::{
     DiagPoint, active_xy_pairs_with_sources, find_header_col, find_matching_result_checked, find_matching_result_where_checked,
@@ -353,7 +354,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
         }
     }
 
-    warn_hidden_marks(scene, mapped_xy.iter().filter(|m| m.is_none()).count(), "point");
+    warn_hidden_marks(scene, pts.iter().zip(&mapped_xy).filter(|(p, m)| m.is_none() && is_kept(&override_idx, &p.diag)).count(), "point");
     emit_volcano_ns_cloud(scene, &ns_raster_coords, volc.ns_render_mode, ns_col, r);
 
     let crosshair_stroke = solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed);

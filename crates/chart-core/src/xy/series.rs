@@ -1191,7 +1191,8 @@ fn render_xy_series(
         bars_emitted_points = render_xy_bars(
             scene,
             data,
-            (&summary_markers, &y_hidden),
+            &summary_markers,
+            &y_hidden,
             &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern },
         );
     }
@@ -1334,7 +1335,8 @@ struct XyBarRenderCtx<'a> {
 fn render_xy_bars(
     scene: &mut ChartScene,
     data: &ExtractedXySeries,
-    (summary_markers, y_hidden): (&[(PointPt, usize, f64, f64)], &[(f64, f64)]),
+    summary_markers: &[(PointPt, usize, f64, f64)],
+    y_hidden: &[(f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
     let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern } = ctx;

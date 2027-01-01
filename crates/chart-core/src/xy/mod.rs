@@ -4,6 +4,7 @@
 mod chrome;
 mod distribution;
 mod fit_overlay;
+mod label_thinning;
 mod legend_format;
 mod segmented_axis;
 mod series;

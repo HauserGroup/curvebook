@@ -541,6 +541,24 @@ fn series_draw_order(items: &[CategorySlotItem], legacy_v1: bool) -> Vec<(usize,
     draw_order
 }
 
+/// True when every legend entry only repeats the name of a group on the axis.
+///
+/// In a grouped table the axis names the rows and the legend the columns, also when the names are equal.
+fn legend_repeats_axis_names(items: &[CategorySlotItem], legend: &[crate::scales::LegendEntry], ticks: &[(f64, String)]) -> bool {
+    items.iter().all(|it| it.row_label.is_none()) && legend.iter().all(|it| ticks.iter().any(|(_, name)| name.trim() == it.label.trim()))
+}
+
+fn leave_out_legend_unless(fits: bool, legend: &mut Vec<crate::scales::LegendEntry>, warnings: &mut Vec<ChartWarning>) {
+    if fits {
+        return;
+    }
+    legend.clear();
+    warnings.push(ChartWarning::new(
+        "legend_omitted_repeats_axis",
+        "legend left out: it repeats the group names on the axis, and the page has no room for both",
+    ));
+}
+
 #[doc(hidden)]
 pub fn compile_column_or_grouped_graph_with_typography(
     graph: &GraphSheet,
@@ -599,7 +617,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
 
     let (nested_caption_lines, bottom_caption_extra_pt) = resolve_nested_caption_lines(graph, primary_opt, scene.width_pt, typography);
 
-    let legend_repeats_axis = legend_items.iter().all(|it| tick_positions.iter().any(|(_, name)| name.trim() == it.label.trim()));
+    let legend_repeats_axis = legend_repeats_axis_names(&items, &legend_items, &tick_positions);
     let (applied_extra_right, mut legend_fits) = if is_horizontal {
         configure_horizontal_plot_rect(
             graph,
@@ -681,13 +699,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
             typography,
         );
     }
-    if !legend_fits {
-        legend_items.clear();
-        scene.warnings.push(ChartWarning::new(
-            "legend_omitted_repeats_axis",
-            "legend left out: it repeats the group names on the axis, and the page has no room for both",
-        ));
-    }
+    leave_out_legend_unless(legend_fits, &mut legend_items, &mut scene.warnings);
     if matches!(graph.spec.aspect_mode, curvebook_doc::AspectMode::Fixed(_)) {
         scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(scene.plot_rect_pt, graph.spec.aspect_mode, None, None);
     }

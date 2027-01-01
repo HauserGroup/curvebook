@@ -91,3 +91,31 @@ fn an_axis_that_cuts_off_data_says_so() {
     }
     r.finish("data cut by the axis", &[]);
 }
+
+/// The message about a centre that the axis does not show names the group and its own value.
+#[test]
+fn a_hidden_centre_is_named_with_its_own_value() {
+    let mut r = Report::default();
+    let mut case = |name: &str, s: &mut Session, w: &Window, want: [&str; 2]| {
+        axes(s, "g", json!({ "y_axis": w.json() }));
+        let sc = scene(s, "g");
+        r.cases += 1;
+        if !sc.warnings.iter().any(|w| want.iter().all(|t| w.message.contains(t))) {
+            r.push("CENTRE_NOT_NAMED", format!("{name} {:?}", w.segs), format!("no message with {want:?}: {:?}", sc.warnings));
+        }
+    };
+    let broken = Window::lin(&[(0.0, 20.0), (40.0, 80.0)]);
+    for option in ["col.box_tukey", "col.raincloud"] {
+        let mut s = Session::new();
+        column_table(&mut s, "d", &[some(&[5.0, 10.0, 30.0, 60.0, 70.0]), some(&[8.0, 12.0, 15.0, 50.0, 60.0])]);
+        ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": ["Control", "Treated"] }));
+        graph(&mut s, "g", "d", None, Some(option));
+        case(option, &mut s, &broken, ["'Control'", "(30)"]);
+    }
+    let mut s = Session::new();
+    grouped_table(&mut s, "d", &[vec![some(&[8.0, 20.0, 3.0])], vec![some(&[14.0, 5.0, 30.0])], vec![some(&[6.0, 17.0, 9.0])]]);
+    graph(&mut s, "g", "d", None, Some("grouped.stacked"));
+    case("grouped.stacked", &mut s, &Window::lin(&[(0.0, 12.0)]), ["(6)", "in its stack"]);
+    case("grouped.stacked", &mut s, &Window::lin(&[(0.0, 24.0), (32.0, 50.0)]), ["(6)", "in its stack"]);
+    r.finish("hidden centres", &[]);
+}

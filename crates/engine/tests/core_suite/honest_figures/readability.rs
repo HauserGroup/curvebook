@@ -67,7 +67,7 @@ fn check_text(r: &mut Report, case: &str, sc: &ChartScene) {
                 let Some(shape) = paths.next() else { continue };
                 // A label may lie on a point symbol; only areas count as its background.
                 if let Some(f) = fill.as_ref().filter(|_| !is_glyph(&shape)) {
-                    behind.push((shape, f.clone()));
+                    behind.push((shape, *f));
                 }
             }
             ScenePrimitive::Text(t) => {
@@ -101,8 +101,10 @@ fn check_text(r: &mut Report, case: &str, sc: &ChartScene) {
     }
 }
 
+type Build = fn(&mut Session);
+
 /// Figures without a value axis that a window could crop.
-const NO_AXIS: &[(&str, fn(&mut Session))] = &[
+const NO_AXIS: &[(&str, Build)] = &[
     ("heatmap", |s| {
         matrix(s);
         ok_cmd(s, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d", "kind": "diagnostic", "option_id": "diag.heatmap" }));
@@ -151,9 +153,9 @@ fn long_names(option: &str, n: usize, page: (f64, f64), y_title: &str) -> Sessio
     let names = |n: usize| (0..n).map(|k| format!("Treatment arm {} high dose", k + 1)).collect::<Vec<_>>();
     let cols: Vec<Col> = (0..n).map(|k| some(&[3.0 + k as f64, 5.0, 6.0 + k as f64, 8.0])).collect();
     let nested: Vec<Vec<Col>> = cols.iter().map(|c| vec![c.clone()]).collect();
-    match &option[..3] {
+    match option.split('.').next().unwrap_or_default() {
         "col" => column_table(&mut s, "d", &cols),
-        "gro" => grouped_table(&mut s, "d", &nested),
+        "grouped" => grouped_table(&mut s, "d", &nested),
         _ => xy_table(&mut s, "d", &[1.0, 2.0, 3.0, 4.0], &nested),
     }
     ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": names(n) }));

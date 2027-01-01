@@ -83,6 +83,15 @@ fn regression(s: &mut Session, option: &str) {
     diagnostic(s, option, json!({ "kind": "linear_glm", "response_column": 2, "predictor_columns": [0, 1], "emit_influence_diagnostics": true }));
 }
 
+/// A yes-or-no outcome with the bins that show the calibration.
+fn logistic(s: &mut Session) {
+    let mut rng = Lcg::new(31);
+    let x: Vec<f64> = (0..60).map(|i| f64::from(i) * 0.2).collect();
+    let y = x.iter().map(|x| json!(i32::from(x + rng.range(-5.0, 5.0) > 6.0))).collect();
+    mv_table(s, "d", &[("Dose", "Continuous", x.iter().map(|v| json!(v)).collect()), ("Cured", "Continuous", y)]);
+    diagnostic(s, "diag.actual_vs_predicted", json!({ "kind": "logistic_glm", "response_column": 1, "predictor_columns": [0] }));
+}
+
 pub(super) const FAMILIES: &[Family] = &[
     Family {
         name: "xy with area fill",
@@ -227,6 +236,7 @@ pub(super) const FAMILIES: &[Family] = &[
     },
     Family { name: "residuals", build: |s| regression(s, "diag.residual"), axes: BOTH },
     Family { name: "actual vs predicted", build: |s| regression(s, "diag.actual_vs_predicted"), axes: BOTH },
+    Family { name: "actual vs predicted, yes or no", build: logistic, axes: BOTH },
     Family { name: "residual vs row", build: |s| regression(s, "diag.residual_vs_row"), axes: BOTH },
     Family {
         name: "PCA biplot",

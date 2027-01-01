@@ -18,7 +18,7 @@ use curvebook_stats::common::quartiles_hinge;
 use super::summary_bars::{
     MAX_REPLICATE_MARKERS, SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour,
     emit_segmented_box_and_whiskers, emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, omission_hides_bar,
-    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_points, warn_hidden_summary,
+    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_center, warn_hidden_points, warn_hidden_summary,
 };
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::hatching::{HatchMetrics, emit_patterned_rect};
@@ -397,8 +397,19 @@ fn render_bar_item_oriented(
     {
         scene.warnings.push(ChartWarning::new(
             "axis_break_gap_skipped",
-            format!("bar value {} of '{}' falls inside broken-axis gap", format_point_value(tip_data), item.match_label),
+            if item.stack_group.is_some() {
+                format!("the end of the part of '{}' ({}) in its stack falls inside broken-axis gap", item.match_label, format_point_value(center))
+            } else {
+                format!("bar value {} of '{}' falls inside broken-axis gap", format_point_value(tip_data), item.match_label)
+            },
         ));
+    } else if item.stack_group.is_some() {
+        if val_axis.map_value(tip_data).is_none() {
+            let lost = if val_axis.bar_spans(base_data, tip_data).is_empty() { "not drawn" } else { "cut off" };
+            let (name, value) = (&item.match_label, format_point_value(center));
+            let message = format!("the part of '{name}' ({value}) in its stack ends outside the axis range, so it is {lost}");
+            scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
+        }
     } else {
         let lost = if active_eb.is_some() { "the end of its bar and its error bar are" } else { "the end of its bar is" };
         warn_hidden_summary(&mut scene.warnings, val_axis, &item.match_label, tip_data, lost);
@@ -589,6 +600,7 @@ pub(super) fn render_presummarized_summary_interval(
     let (_, py_hi, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_center || c_hi {
         emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, center, hi]);
+        warn_hidden_center(&mut scene.warnings, cfg.val_axis, cfg.series_label, center);
     }
 
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.2);
@@ -668,6 +680,7 @@ pub(super) fn render_presummarized_range_box(
     let (_, _, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_center || c_hi {
         emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, center, hi]);
+        warn_hidden_center(&mut scene.warnings, cfg.val_axis, cfg.series_label, center);
     }
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.1);
     let mut extent_pt: Option<f64> = None;
@@ -835,6 +848,7 @@ pub fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg
     let (_, _, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
     if c_q1 || c_med || c_q3 || c_wlo || c_whi {
         emit_clipped_domain_warning(&mut scene.warnings, val_axis, &[q1, median, q3, w_lo, w_hi]);
+        warn_hidden_center(&mut scene.warnings, val_axis, cfg.series_label, median);
     }
 
     let stroke = StrokePaint::solid(stroke_color, 1.1);
