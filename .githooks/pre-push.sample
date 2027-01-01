@@ -2,6 +2,9 @@
 # Optional pre-push hook for CurveBook.
 # Enable locally with:
 #   cp .githooks/pre-push.sample .githooks/pre-push && chmod +x .githooks/pre-push
+# Default mode runs the fast policy gate (`ci policy`). To run scoped Clippy and
+# direct-crate tests on push too:
+#   CURVEBOOK_PRE_PUSH_MODE=quick git push
 # Bypass for a single push with:
 #   CURVEBOOK_SKIP_PRE_PUSH=1 git push
 set -eu
@@ -10,5 +13,25 @@ if [ "${CURVEBOOK_SKIP_PRE_PUSH:-0}" = "1" ]; then
   exit 0
 fi
 
-cargo fmt --all -- --check
-exec cargo xtask ci quick --direct
+# Reuse the shared repo target/ when pushing from a worktree so every worktree
+# does not compile a fresh ~220 MiB xtask target/ directory.
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+  if common_dir="$(git rev-parse --git-common-dir 2>/dev/null)"; then
+    CARGO_TARGET_DIR="$(cd "${common_dir}/.." && pwd -P)/target"
+    export CARGO_TARGET_DIR
+  fi
+fi
+
+mode="${CURVEBOOK_PRE_PUSH_MODE:-policy}"
+case "${mode}" in
+  policy)
+    exec cargo run --locked --package xtask -- ci policy
+    ;;
+  quick)
+    exec cargo run --locked --package xtask -- ci quick --direct
+    ;;
+  *)
+    printf '%s\n' "pre-push: unknown CURVEBOOK_PRE_PUSH_MODE='${mode}' (expected 'policy' or 'quick')" >&2
+    exit 2
+    ;;
+esac

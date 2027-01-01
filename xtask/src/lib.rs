@@ -247,7 +247,23 @@ pub(crate) fn run_workspace_example(root: &Path, package: &str, example: &str, a
     Ok(out.stdout)
 }
 
+fn is_curvebook_workspace_root(dir: &Path) -> bool {
+    if !dir.join("xtask").join("Cargo.toml").is_file() {
+        return false;
+    }
+    std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|s| s.lines().any(|line| line.trim() == "[workspace]"))
+}
+
+fn find_workspace_root_from(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find(|dir| is_curvebook_workspace_root(dir)).map(Path::to_path_buf)
+}
+
 pub(crate) fn workspace_root() -> Result<PathBuf, String> {
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(root) = find_workspace_root_from(&cwd)
+    {
+        return Ok(root);
+    }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
@@ -595,5 +611,26 @@ mod tests {
             assert!(env_out.success);
             assert_eq!(String::from_utf8_lossy(&env_out.stdout), "/bin/xtask|/tmp/cb.lock|sccache");
         }
+    }
+
+    #[test]
+    fn workspace_root_resolves_sibling_and_nested_worktrees_from_cwd() {
+        let parent = TestDir::new("ws-root-parent");
+        parent.write("Cargo.toml", "[workspace]\nmembers = [\"xtask\"]\n");
+        parent.write("xtask/Cargo.toml", "[package]\nname = \"xtask\"\n");
+
+        let nested = parent.path().join(".cb-worktrees/wt-b");
+        std::fs::create_dir_all(nested.join("xtask")).unwrap();
+        std::fs::create_dir_all(nested.join("crates/math")).unwrap();
+        std::fs::write(nested.join("Cargo.toml"), "[workspace]\nmembers = [\"xtask\"]\n").unwrap();
+        std::fs::write(nested.join("xtask/Cargo.toml"), "[package]\nname = \"xtask\"\n").unwrap();
+
+        let stray = TestDir::new("ws-root-stray");
+        stray.write("Cargo.toml", "[package]\nname = \"standalone\"\n");
+
+        assert_eq!(super::find_workspace_root_from(parent.path()), Some(parent.path().to_path_buf()));
+        assert_eq!(super::find_workspace_root_from(&nested), Some(nested.clone()));
+        assert_eq!(super::find_workspace_root_from(&nested.join("crates/math")), Some(nested));
+        assert_eq!(super::find_workspace_root_from(stray.path()), None);
     }
 }
