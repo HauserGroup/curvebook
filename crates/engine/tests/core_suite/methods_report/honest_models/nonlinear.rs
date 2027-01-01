@@ -398,6 +398,7 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
                     family: CurveContrastFamily::AllPairs,
                     adjustment: CurveContrastAdjustment::Holm,
                     prefer_profile_ci: false,
+                    ..CurveParameterContrastSpec::default()
                 });
                 s
             },
@@ -657,6 +658,7 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
                 family: CurveContrastFamily::AllPairs,
                 adjustment: CurveContrastAdjustment::Holm,
                 prefer_profile_ci: false,
+                ..CurveParameterContrastSpec::default()
             });
             s
         }),
@@ -690,6 +692,7 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
                 family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
                 adjustment: CurveContrastAdjustment::BenjaminiHochbergFdr,
                 prefer_profile_ci: true,
+                ..CurveParameterContrastSpec::default()
             });
             s
         }),
@@ -723,6 +726,7 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
                 family: CurveContrastFamily::AllPairs,
                 adjustment: CurveContrastAdjustment::Unadjusted,
                 prefer_profile_ci: false,
+                ..CurveParameterContrastSpec::default()
             });
             s
         }),

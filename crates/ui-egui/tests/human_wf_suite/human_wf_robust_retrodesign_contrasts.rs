@@ -417,6 +417,7 @@ fn wf_human_fit_compare_parameter_contrasts() -> TestRes {
             family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
             adjustment: CurveContrastAdjustment::BenjaminiHochbergFdr,
             prefer_profile_ci: true,
+            ..CurveParameterContrastSpec::default()
         }),
         ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
     };

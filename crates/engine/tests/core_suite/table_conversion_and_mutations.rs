@@ -2630,6 +2630,7 @@ fn engine_audit_regressions_remapping_clone_mv_and_checkpoints() {
         family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: true,
+        ..CurveParameterContrastSpec::default()
     });
     let mut nl_spec = AnalysisSpec::new("res-nl", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_fit))).unwrap();
     nl_spec.custom_title = Some("NL Contrasts".into());
@@ -2638,7 +2639,6 @@ fn engine_audit_regressions_remapping_clone_mv_and_checkpoints() {
     insert_col(&mut s, "xy-1", 0, "NewFirst");
     let AnalysisKind::NonlinearRegression(nl) = &rs(&s, "res-nl").analysis.kind else { panic!("expected NonlinearRegression") };
     assert_eq!(nl.parameter_contrasts.as_ref().map(|c| c.family), Some(CurveContrastFamily::VsControl { control_dataset_index: 1 }), "CB-700");
-
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ct-1", "title": "CT", "kind": "contingency", "cols": 2, "rows": 2 }));
     let mut doc = s.document().clone();
     add_result(&mut doc, "res-ct", "ct-1", AnalysisKind::Contingency(ContingencySpec { nnt_outcome_column: Some(0), ..Default::default() }));

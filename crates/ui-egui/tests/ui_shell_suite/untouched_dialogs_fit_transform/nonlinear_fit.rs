@@ -14,8 +14,8 @@
 use curvebook_doc::{
     AnalysisKind, ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DistributionTailShade,
     FileConstantKind, FitFlagRules, FitMethod, HookSource, IdentifiabilityMode, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec,
-    NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, ReplicateFitMode, SheetId,
-    StudyIntent, TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
+    NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope, PotencyRatioDirection, RelationalConstraint, RelationalConstraintOp,
+    ReplicateFitMode, SheetId, StudyIntent, TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
 };
 use curvebook_math::PValueFormat;
 
@@ -121,6 +121,13 @@ fn witness_rel_op(op: RelationalConstraintOp) -> &'static str {
     }
 }
 
+fn witness_potency_ratio_direction(d: PotencyRatioDirection) -> &'static str {
+    match d {
+        PotencyRatioDirection::RelativePotencyAOverB => "RelativePotencyAOverB",
+        PotencyRatioDirection::FoldChangeBOverA => "FoldChangeBOverA",
+    }
+}
+
 fn witness_contrast_family(f: CurveContrastFamily) -> &'static str {
     match f {
         CurveContrastFamily::AllPairs => "AllPairs",
@@ -182,6 +189,7 @@ fn fit_case(label: impl Into<String>, sheet: &str, nl: NonlinearFitSpec, min_tab
     if let Some(ref pc) = nl.parameter_contrasts {
         let _ = witness_contrast_family(pc.family);
         let _ = witness_contrast_adj(pc.adjustment);
+        let _ = witness_potency_ratio_direction(pc.potency_ratio_direction);
     }
     if let Some(ref dist) = nl.plot_distribution {
         let _ = witness_dist_family(dist.family);
@@ -485,6 +493,8 @@ fn build_nonlinear_compare_weight_range_cases() -> Vec<SavedDialogCase> {
             family: CurveContrastFamily::VsControl { control_dataset_index: 2 },
             adjustment: CurveContrastAdjustment::BenjaminiHochbergFdr,
             prefer_profile_ci: false,
+            potency_ratio_direction: PotencyRatioDirection::FoldChangeBOverA,
+            include_parallelism_test: false,
         });
         cases.push(fit_case("nl_cmp_extra_f_nested_and_vs_control_subset", SHEET_XY_LOG_4PL, nl, 7).with_meta(SpecMetaOverrides {
             selected_data_sets: vec![1, 2],
@@ -503,6 +513,8 @@ fn build_nonlinear_compare_weight_range_cases() -> Vec<SavedDialogCase> {
             family: CurveContrastFamily::AllPairs,
             adjustment: CurveContrastAdjustment::Unadjusted,
             prefer_profile_ci: true,
+            potency_ratio_direction: PotencyRatioDirection::RelativePotencyAOverB,
+            include_parallelism_test: true,
         });
         cases.push(fit_case("nl_cmp_aicc_non_nested_and_all_pairs", SHEET_XY_LINEAR_CONC, nl, 7));
     }

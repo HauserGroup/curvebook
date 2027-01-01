@@ -658,12 +658,51 @@ pub enum CurveContrastAdjustment {
     BenjaminiHochbergFdr,
 }
 
+/// Reporting direction for potency ratios derived from curve parameter contrasts
+/// (`Delta_theta = theta_B - theta_A`; Finney 1978; USP `<1034>`).
+///
+/// Reference: Finney, D. J. (1978). *Statistical Method in Biological Assay*, 3rd ed. Charles Griffin.
+/// Reference: United States Pharmacopeia (USP) `<1034>` *Analysis of Biological Assays*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum PotencyRatioDirection {
+    /// Pharmacological relative potency `RP_{B vs A} = EC50_A / EC50_B` (default).
+    /// Values `> 1` indicate curve B is more potent (lower EC50 / higher pEC50) than reference curve A.
+    #[default]
+    #[serde(alias = "relative_potency_a_over_b", alias = "relative_potency", alias = "a_over_b", alias = "rp")]
+    RelativePotencyAOverB,
+    /// Concentration fold-change `EC50_B / EC50_A`.
+    /// Values `> 1` indicate curve B has a higher EC50 (less potent) than reference curve A.
+    #[serde(alias = "fold_change_b_over_a", alias = "fold_change", alias = "b_over_a", alias = "ec50_ratio")]
+    FoldChangeBOverA,
+}
+
+impl PotencyRatioDirection {
+    /// Both potency ratio directions in canonical UI order.
+    pub const ALL: [Self; 2] = [Self::RelativePotencyAOverB, Self::FoldChangeBOverA];
+
+    /// Returns `true` when this direction is the default [`Self::RelativePotencyAOverB`].
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::RelativePotencyAOverB)
+    }
+
+    /// Concise human-readable label for tables, UI controls, and methods reports.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RelativePotencyAOverB => "Relative potency (EC50_A / EC50_B)",
+            Self::FoldChangeBOverA => "Fold-change (EC50_B / EC50_A)",
+        }
+    }
+}
+
 /// Specification for direct parameter contrasts (`Delta_theta = theta_B - theta_A`) and pairwise
 /// comparisons across jointly fitted nonlinear curves (R26.16).
 ///
 /// Contrasts are computed from the joint global fit (never a naive separate-fit Wald *t* test),
 /// preferring reparameterized profile-likelihood CIs (Bates & Watts 1988; Venzon & Moolgavkar 1988)
-/// and falling back to joint-covariance Wald CIs only when profiling is unavailable or unbounded.
+/// and falling back to joint-covariance Wald / Fieller (1954) exact ratio CIs when profiling is
+/// unavailable or unbounded.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CurveParameterContrastSpec {
@@ -671,14 +710,27 @@ pub struct CurveParameterContrastSpec {
     pub family: CurveContrastFamily,
     /// Multiplicity adjustment applied across pairs (`Holm` by default).
     pub adjustment: CurveContrastAdjustment,
-    /// Prefer reparameterized profile-likelihood CIs over joint-covariance Wald CIs (default `true`).
+    /// Prefer reparameterized profile-likelihood CIs over joint-covariance Wald / Fieller CIs (default `true`).
     #[serde(default = "crate::default_true")]
     pub prefer_profile_ci: bool,
+    /// Reporting direction for potency ratios (`RelativePotencyAOverB` default, or `FoldChangeBOverA`).
+    #[serde(default, skip_serializing_if = "PotencyRatioDirection::is_default")]
+    pub potency_ratio_direction: PotencyRatioDirection,
+    /// Run a joint extra-sum-of-squares *F*-test of common `HillSlope` when contrasting potency
+    /// parameters across unshared curves (default `true`; Finney 1978; USP `<1034>`).
+    #[serde(default = "crate::default_true")]
+    pub include_parallelism_test: bool,
 }
 
 impl Default for CurveParameterContrastSpec {
     fn default() -> Self {
-        Self { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: true }
+        Self {
+            family: CurveContrastFamily::AllPairs,
+            adjustment: CurveContrastAdjustment::Holm,
+            prefer_profile_ci: true,
+            potency_ratio_direction: PotencyRatioDirection::RelativePotencyAOverB,
+            include_parallelism_test: true,
+        }
     }
 }
 

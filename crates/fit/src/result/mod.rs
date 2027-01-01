@@ -15,6 +15,7 @@
 mod auc;
 mod aux_tabs;
 mod checklist;
+mod contrasts_tab;
 mod interp_labels;
 mod linear;
 mod nonlinear;

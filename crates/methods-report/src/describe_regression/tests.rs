@@ -1,7 +1,7 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, CurveContrastFamily, CurveParameterContrastSpec, DataSheet,
-    IdentifiabilityMode, NonlinearFitSpec, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode,
-    TableArchetype, XyTable,
+    IdentifiabilityMode, NonlinearFitSpec, PotencyRatioDirection, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
+    ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_fit::{HookContext, execute_analysis};
 use curvebook_testkit::metamorphic::check_methods_report_honesty;
@@ -152,7 +152,7 @@ fn wald_nonlinear_report_discloses_omitted_cis_on_constant_y_and_ambiguous_fits(
 
 #[test]
 fn f25_nonlinear_report_names_contrast_controls_mv_y_columns_per_dataset_constants_and_scalar_hooks() -> Result<(), Box<dyn std::error::Error>> {
-    use curvebook_doc::{Cell, HookSource, LinearRegressionSpec, MultipleVariablesTable, ParameterRule, ParameterScope, ResultScalarEntry};
+    use curvebook_doc::{Cell, HookSource, LinearRegressionSpec, MultipleVariablesTable, ParameterRule, ParameterScope};
 
     use crate::{ReportScope, generate_methods_report_with_scope};
 
@@ -345,4 +345,189 @@ fn methods_report_discloses_persisted_fit_precision_classes() -> Result<(), Box<
     let ki_omit_txt = generate_methods_report(&doc, &SheetId::new("ki-omit"), ReportFormat::PlainText)?;
     assert!(ki_omit_txt.contains("natural-scale Ki was omitted"), "got: {ki_omit_txt}");
     Ok(())
+}
+
+fn make_synthetic_contrast_doc(
+    sheet_id: &str,
+    nl: NonlinearFitSpec,
+    ratio_col_header: Option<&str>,
+    scalars: &[(&str, f64)],
+    checklist: Vec<ChecklistItem>,
+) -> ProjectDocument {
+    let mut doc = ProjectDocument::new("PotencyContrastHonesty").expect("doc");
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).expect("xy");
+    xy.data_sets[0].title = String::from("Reference");
+    xy.data_sets[1].title = String::from("TestDrug");
+    doc.add_data_sheet(DataSheet::new("xy-1", "Assay", TableArchetype::Xy(xy)).expect("ds")).expect("add ds");
+
+    let mut rs = ResultSheet::new(AnalysisSpec::new(sheet_id, "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl))).expect("spec")).expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    let mut headers = vec![String::from("Parameter"), String::from("Comparison (B - A)"), String::from("Diff (B - A)"), String::from("95% CI")];
+    if let Some(rh) = ratio_col_header {
+        headers.push(rh.to_owned());
+        headers.push(String::from("Ratio 95% CI"));
+    }
+    headers.push(String::from("Unadjusted P"));
+    headers.push(String::from("Adjusted P"));
+    headers.push(String::from("CI Method"));
+    rs.tabs.push(ResultTab {
+        id: String::from("curve_parameter_contrasts"),
+        title: String::from("Parameter Contrasts"),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: headers,
+        row_labels: vec![String::from("EC50: TestDrug - Reference")],
+        rows: vec![vec![ResultCell::Text(String::from("EC50"))]],
+        footnotes: Vec::new(),
+    });
+    for &(k, v) in scalars {
+        rs.scalars.push(ResultScalarEntry { key: k.to_owned(), value: v, units: None, data_set_index: None });
+    }
+    rs.checklist = checklist;
+    doc.add_result_sheet(rs).expect("add rs");
+    doc
+}
+
+#[test]
+fn potency_ratio_methods_report_covers_directions_ci_methods_and_parallelism() {
+    // 1. Relative potency (A/B) with profile likelihood ratio CI + shared slope by constraint.
+    let mut nl_rp_prof = NonlinearFitSpec::new("agonist_vs_response_4pl");
+    nl_rp_prof.parameter_contrasts = Some(CurveParameterContrastSpec {
+        potency_ratio_direction: PotencyRatioDirection::RelativePotencyAOverB,
+        prefer_profile_ci: true,
+        ..Default::default()
+    });
+    let doc1 = make_synthetic_contrast_doc(
+        "fit-rp-prof",
+        nl_rp_prof,
+        Some("Relative potency (EC50_A / EC50_B)"),
+        &[
+            ("contrast_family_size", 1.0),
+            ("contrast_joint_df", 12.0),
+            ("contrast_profile_ci_count", 1.0),
+            ("contrast_potency_ratio_count", 1.0),
+            ("contrast_ratio_profile_ci_count", 1.0),
+            ("contrast_slope_shared", 1.0),
+        ],
+        Vec::new(),
+    );
+    for scope in [ReportScope::FullReport, ReportScope::Methods] {
+        let txt = generate_methods_report_with_scope(&doc1, &SheetId::new("fit-rp-prof"), ReportFormat::PlainText, scope).expect("report");
+        assert!(txt.contains("EC50_ref / EC50_test"), "({scope:?}) missing RP direction: {txt}");
+        assert!(txt.contains("values > 1 indicate higher potency"), "({scope:?}) missing RP interpretation: {txt}");
+        assert!(txt.contains("profile likelihood ratio confidence intervals"), "({scope:?}) missing profile ratio CI: {txt}");
+        assert!(
+            txt.contains("sharing HillSlope across curves by constraint") || txt.contains("sharing HillSlope across curves via global constraint"),
+            "({scope:?}) missing shared slope note: {txt}"
+        );
+        assert!(check_methods_report_honesty(doc1.result_sheet(&SheetId::new("fit-rp-prof")).expect("rs"), &txt).is_empty());
+    }
+
+    // 2. Fold-change (B/A) with Fieller exact ratio CI (including open/unbounded interval) + joint parallelism F-test.
+    let mut nl_fc_fieller = NonlinearFitSpec::new("agonist_vs_response_4pl");
+    nl_fc_fieller.parameter_contrasts = Some(CurveParameterContrastSpec {
+        potency_ratio_direction: PotencyRatioDirection::FoldChangeBOverA,
+        prefer_profile_ci: false,
+        ..Default::default()
+    });
+    let doc2 = make_synthetic_contrast_doc(
+        "fit-fc-fieller",
+        nl_fc_fieller,
+        Some("Fold-change (EC50_B / EC50_A)"),
+        &[
+            ("contrast_family_size", 1.0),
+            ("contrast_joint_df", 10.0),
+            ("contrast_wald_ci_count", 1.0),
+            ("contrast_potency_ratio_count", 1.0),
+            ("contrast_fieller_ci_count", 1.0),
+            ("contrast_fieller_open_count", 1.0),
+            ("contrast_parallelism_f_stat", 1.42),
+            ("contrast_parallelism_f_df_num", 1.0),
+            ("contrast_parallelism_f_df_den", 10.0),
+            ("contrast_parallelism_f_p", 0.261),
+        ],
+        Vec::new(),
+    );
+    for scope in [ReportScope::FullReport, ReportScope::Methods] {
+        let txt = generate_methods_report_with_scope(&doc2, &SheetId::new("fit-fc-fieller"), ReportFormat::PlainText, scope).expect("report");
+        assert!(txt.contains("EC50_test / EC50_ref"), "({scope:?}) missing fold-change direction: {txt}");
+        assert!(txt.contains("Fieller exact ratio confidence intervals"), "({scope:?}) missing Fieller CI: {txt}");
+        assert!(txt.contains("open/unbounded") && txt.contains("g >= 1"), "({scope:?}) missing open Fieller note: {txt}");
+        assert!(txt.contains("extra sum-of-squares F-test of a common HillSlope"), "({scope:?}) missing parallelism F-test: {txt}");
+        assert!(txt.contains("F(1, 10) = 1.42") && txt.contains("0.261"), "({scope:?}) missing F-test stats: {txt}");
+        assert!(check_methods_report_honesty(doc2.result_sheet(&SheetId::new("fit-fc-fieller")).expect("rs"), &txt).is_empty());
+    }
+
+    // 3. Omitted ratio CI + non-parallel slope + asymptote mismatch warnings.
+    let mut nl_omit = NonlinearFitSpec::new("agonist_vs_response_4pl");
+    nl_omit.parameter_contrasts = Some(CurveParameterContrastSpec::default());
+    let doc3 = make_synthetic_contrast_doc(
+        "fit-ratio-omit",
+        nl_omit,
+        Some("Relative potency (EC50_A / EC50_B)"),
+        &[
+            ("contrast_family_size", 1.0),
+            ("contrast_joint_df", 8.0),
+            ("contrast_omitted_ci_count", 1.0),
+            ("contrast_potency_ratio_count", 1.0),
+            ("contrast_ratio_omitted_ci_count", 1.0),
+            ("contrast_non_parallel_count", 1.0),
+            ("contrast_asymptote_mismatch_count", 1.0),
+        ],
+        vec![
+            ChecklistItem {
+                assumption: String::from("Curve parallelism"),
+                status: ChecklistStatus::Warn,
+                diagnostic_metric: None,
+                explanation: String::from("HillSlope differs significantly between curves."),
+                remediation: None,
+            },
+            ChecklistItem {
+                assumption: String::from("Curve asymptote compatibility"),
+                status: ChecklistStatus::Warn,
+                diagnostic_metric: None,
+                explanation: String::from("Top asymptotes differ significantly between curves."),
+                remediation: None,
+            },
+        ],
+    );
+    for scope in [ReportScope::FullReport, ReportScope::Methods] {
+        let txt = generate_methods_report_with_scope(&doc3, &SheetId::new("fit-ratio-omit"), ReportFormat::PlainText, scope).expect("report");
+        assert!(txt.contains("omitted ratio confidence intervals"), "({scope:?}) missing omitted ratio CI: {txt}");
+        assert!(txt.contains("Non-parallel slopes and incompatible curve asymptotes"), "({scope:?}) missing combined caveat: {txt}");
+        assert!(check_methods_report_honesty(doc3.result_sheet(&SheetId::new("fit-ratio-omit")).expect("rs"), &txt).is_empty());
+    }
+
+    // 4. Joint-covariance Wald ratio CI + non-potency model omits potency wording (Pitfall #10).
+    let mut nl_wald = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    nl_wald.parameter_contrasts = Some(CurveParameterContrastSpec { prefer_profile_ci: false, ..Default::default() });
+    let doc4 = make_synthetic_contrast_doc(
+        "fit-ratio-wald",
+        nl_wald,
+        Some("Relative potency (EC50_A / EC50_B)"),
+        &[
+            ("contrast_family_size", 1.0),
+            ("contrast_joint_df", 10.0),
+            ("contrast_wald_ci_count", 1.0),
+            ("contrast_potency_ratio_count", 1.0),
+            ("contrast_ratio_wald_ci_count", 1.0),
+        ],
+        Vec::new(),
+    );
+    let txt4 =
+        generate_methods_report_with_scope(&doc4, &SheetId::new("fit-ratio-wald"), ReportFormat::PlainText, ReportScope::Methods).expect("report");
+    assert!(txt4.contains("joint-covariance Wald ratio confidence intervals"), "missing Wald ratio CI: {txt4}");
+    assert!(!txt4.contains("profile likelihood"), "Wald-only report must not claim profile likelihood: {txt4}");
+
+    let mut nl_line = NonlinearFitSpec::new("straight_line");
+    nl_line.parameter_contrasts = Some(CurveParameterContrastSpec::default());
+    let doc5 = make_synthetic_contrast_doc(
+        "fit-no-potency",
+        nl_line,
+        None,
+        &[("contrast_family_size", 1.0), ("contrast_joint_df", 6.0), ("contrast_wald_ci_count", 1.0)],
+        Vec::new(),
+    );
+    let txt5 =
+        generate_methods_report_with_scope(&doc5, &SheetId::new("fit-no-potency"), ReportFormat::PlainText, ReportScope::Methods).expect("report");
+    assert!(!txt5.contains("EC50_ref") && !txt5.contains("Potency comparisons"), "non-potency model must not claim potency ratios: {txt5}");
 }

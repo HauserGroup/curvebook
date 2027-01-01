@@ -149,7 +149,12 @@ fn d1_three_curve_4pl_pairwise_multiplicity_matches_base_r_oracle() {
         &datasets,
         &HookContext::default(),
         &cfg,
-        &CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: false },
+        &CurveParameterContrastSpec {
+            family: CurveContrastFamily::AllPairs,
+            adjustment: CurveContrastAdjustment::Holm,
+            prefer_profile_ci: false,
+            ..CurveParameterContrastSpec::default()
+        },
         Some(&["LogEC50".to_owned()]),
     )
     .unwrap();
@@ -165,6 +170,7 @@ fn d1_three_curve_4pl_pairwise_multiplicity_matches_base_r_oracle() {
             family: CurveContrastFamily::AllPairs,
             adjustment: CurveContrastAdjustment::BenjaminiHochbergFdr,
             prefer_profile_ci: false,
+            ..CurveParameterContrastSpec::default()
         },
         Some(&["LogEC50".to_owned()]),
     )
@@ -179,6 +185,7 @@ fn d1_three_curve_4pl_pairwise_multiplicity_matches_base_r_oracle() {
             family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
             adjustment: CurveContrastAdjustment::Holm,
             prefer_profile_ci: false,
+            ..CurveParameterContrastSpec::default()
         },
         Some(&["LogEC50".to_owned()]),
     )
@@ -312,7 +319,7 @@ fn result_sheet_leads_curve_comparison_with_parameter_difference_and_ci() {
     // 1. Dedicated Parameter Contrasts tab exists with MultipleComparisons kind
     let contrast_tab = res.tabs.iter().find(|t| t.id == "curve_parameter_contrasts").expect("curve_parameter_contrasts tab");
     assert_eq!(contrast_tab.kind, ResultTabKind::MultipleComparisons);
-    assert!(contrast_tab.column_headers.iter().any(|h| h.contains("Fold-change ratio")));
+    assert!(contrast_tab.column_headers.iter().any(|h| h.contains("Relative potency")));
 
     // 2. model_comparison_f LEADS with Estimated LogEC50 difference and CI before Null hypothesis / F / P
     let cmp_tab = res.tabs.iter().find(|t| t.id == "model_comparison_f").expect("model_comparison_f tab");
@@ -323,7 +330,7 @@ fn result_sheet_leads_curve_comparison_with_parameter_difference_and_ci() {
     );
     assert!(cmp_tab.row_labels[1].contains("CI (Profile likelihood (joint))"));
     assert!(matches!(cmp_tab.rows[1][0], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
-    assert!(cmp_tab.row_labels.iter().any(|l| l.starts_with("Fold-change ratio")));
+    assert!(cmp_tab.row_labels.iter().any(|l| l.starts_with("Relative potency")));
 }
 
 #[test]
@@ -432,6 +439,7 @@ fn nonlinear_excluded_control_keeps_fit_valid_with_prominent_warning() {
         family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: false,
+        ..CurveParameterContrastSpec::default()
     });
     let spec3 = AnalysisSpec::new("fit-excl-3", "xy3-excl-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
     let res3 = execute_nonlinear_analysis(&spec3, &nl, &sh3, &HookContext::default()).expect("fit must stay valid when control is excluded");
@@ -521,6 +529,7 @@ fn nonlinear_excluded_control_keeps_fit_valid_with_prominent_warning() {
         family: CurveContrastFamily::VsControl { control_dataset_index: 2 },
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: false,
+        ..CurveParameterContrastSpec::default()
     });
     let spec_mv = AnalysisSpec::new("fit-excl-mv", "mv-excl-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl_mv.clone()))).unwrap();
     let res_mv = execute_nonlinear_analysis(&spec_mv, &nl_mv, &sh_mv, &HookContext::default()).expect("MV multi-Y fit stays valid");
@@ -550,6 +559,7 @@ fn f39_poisoned_vs_control_index_fails_instead_of_emitting_bogus_dataset_1026_wa
         family: CurveContrastFamily::VsControl { control_dataset_index: curvebook_doc::MAX_DATA_SETS + 1 },
         adjustment: CurveContrastAdjustment::Holm,
         prefer_profile_ci: false,
+        ..CurveParameterContrastSpec::default()
     });
     let spec = AnalysisSpec::new("fit-poison-ctrl", "xy-poison-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
     let err = execute_nonlinear_analysis(&spec, &nl, &sh, &HookContext::default())
