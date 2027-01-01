@@ -53,11 +53,9 @@ fn base_image_project() -> ProjectDocument {
     doc.add_layout_sheet(LayoutSheet::new("layout-1", "Figure 1", LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm)).unwrap()).unwrap();
     doc
 }
-
 fn noop_version_step(_val: &mut Value) -> Result<(), FormatError> {
     Ok(())
 }
-
 fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
     let mut doc = ProjectDocument::new("Microplate Kinetic Study")?;
 

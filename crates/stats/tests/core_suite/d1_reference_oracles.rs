@@ -73,16 +73,13 @@ ref_lazy!(ref_python_exact_oracles, "reference_python_and_exact_oracles.json", i
 fn require_corpus_dir() -> Option<std::path::PathBuf> {
     require_or_resolve_nist_strd_dir("curvebook-stats::d1_reference_oracles")
 }
-
 fn mult_spec(method: MultiplicityMethod, ci: bool, ctrl: Option<usize>, pairs: Option<Vec<(usize, usize)>>) -> MultiplicitySpec {
     MultiplicitySpec { method, threshold: 0.05, report_confidence_intervals: ci, control_column: ctrl, selected_pairs: pairs }
 }
-
 fn run_ow(sheet: &DataSheet, method: OneWayMethod, mult: MultiplicitySpec, selected: Vec<usize>) -> Result<curvebook_doc::ResultSheet, StatsError> {
     let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, compute_effect_sizes: false, multiplicity: mult, ..OneWayAnovaSpec::default() });
     run_kind_sel(sheet, kind, selected)
 }
-
 fn run_fac_sel(
     sheet: &DataSheet,
     mult: MultiplicitySpec,

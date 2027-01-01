@@ -748,7 +748,16 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
 pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::Survival(spec) => match spec {
-            SurvivalAnalysisSpec::KaplanMeier { multiplicity, event_code, censored_code, status_codes, treat_other_as, reference_group, display_metric, .. } => {
+            SurvivalAnalysisSpec::KaplanMeier {
+                multiplicity,
+                event_code,
+                censored_code,
+                status_codes,
+                treat_other_as,
+                reference_group,
+                display_metric,
+                ..
+            } => {
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
                 if let Some(raw_dm) = norm.get("display_metric") {
                     if raw_dm.is_null() {

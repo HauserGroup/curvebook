@@ -24,7 +24,6 @@ fn load_survival_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../../../stats/tests/oracles/survival_and_cox.json"))
         .expect("valid survival_and_cox oracle case file")
 }
-
 fn load_legacy_survival_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../../../stats/tests/oracles/survival.json"))
         .expect("valid survival_legacy_r452 oracle case file")
@@ -928,7 +927,6 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
         }
     }
 }
-
 #[test]
 fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     use curvebook_stats_survival::survival::{kaplan_meier_curve, kaplan_meier_rmst};
@@ -999,7 +997,6 @@ fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     assert_eq!(three.groups.len(), 3);
     assert_eq!(three.comparisons.len(), 3);
 }
-
 #[test]
 fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
     use curvebook_stats_survival::survival::{kaplan_meier_curve, kaplan_meier_rmst};
@@ -1044,7 +1041,6 @@ fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
         assert_approx(res.comparisons[0].ratio_p_value.unwrap(), ref_1.comparisons[0].ratio_p_value.unwrap(), 1e-12, "ratio P invariant");
     }
 }
-
 #[test]
 fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     use curvebook_stats_survival::survival::{SchoenfeldTimeTransform, cox_ph_regression_with_schoenfeld_transform};

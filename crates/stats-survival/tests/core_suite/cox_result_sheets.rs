@@ -733,6 +733,7 @@ fn survival_strict_default_status_rejects_unknown_and_reports_per_group_negative
             reference_group: None,
             compute_rmst: false,
             rmst_horizon: None,
+            display_metric: None,
         }),
     )
     .unwrap();

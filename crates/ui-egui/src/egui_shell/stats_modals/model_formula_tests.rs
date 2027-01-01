@@ -44,6 +44,7 @@ fn mv_km_cohort_column_change_resets_multiplicity_level_numbers() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .expect("km spec");
@@ -133,6 +134,7 @@ fn km_reference_group_syncs_with_dunnett_control_column() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: Some(curvebook_doc::StableGroupRef::Column { index: 2 }),
+            display_metric: None,
         }),
     )
     .expect("spec");

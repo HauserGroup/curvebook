@@ -464,6 +464,7 @@ fn km_reference_group_reverses_hr_reports_undefined_reciprocal_and_refuses_missi
             compute_rmst: false,
             rmst_horizon: None,
             reference_group,
+            display_metric: None,
         })
     };
     let ci_bounds = |cell: &ResultCell| -> (f64, f64) {
