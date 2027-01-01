@@ -203,8 +203,8 @@ pub use result::{
     ResidualDefinition, ResidualDiagnosticRow, ResidualKind, ResidualNormalityCalibration, ResidualScale, ResolvedMembership,
     ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
     ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
-    format_ci_bounds_with_se, format_estimate_with_se,
-    format_significant_digits, format_with_decimal_places, resolve_result_excluded_cell_count, se_decimal_places, table_is_summary_only,
+    format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places, resolve_result_excluded_cell_count,
+    se_decimal_places, table_is_summary_only,
 };
 pub use result_builder::{
     KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
