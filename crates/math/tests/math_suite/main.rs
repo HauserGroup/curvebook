@@ -7,6 +7,7 @@ mod d1_distribution_tails;
 mod d1_hypergeom_and_survival_power;
 mod dlmf_bessel;
 mod dlmf_faddeeva;
+mod dlmf_lambert_w;
 mod dlmf_orthogonal;
 mod linalg_and_svd;
 mod seeded_distributions;
