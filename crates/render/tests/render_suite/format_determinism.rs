@@ -264,7 +264,14 @@ fn rgba_png_and_tiff_are_byte_identical_for_2d_math_model_equations_and_rich_tex
         let png_2 = encode_png(&img_2)?;
         assert_eq!(png_1, png_2, "PNG bytes not byte-identical for {name}");
         let raw_len = decode_png_idat_len_and_signature(&png_1)?;
-        let expected_bpp = if img_1.rgba.as_chunks::<4>().0.iter().all(|&[_, _, _, a]| a == u8::MAX) { 3 } else { 4 };
+        let all_opaque = img_1.rgba.as_chunks::<4>().0.iter().all(|&[_, _, _, a]| a == u8::MAX);
+        let all_gray = img_1.rgba.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| r == g && g == b);
+        let expected_bpp = match (all_opaque, all_gray) {
+            (true, true) => 1,
+            (false, true) => 2,
+            (true, false) => 3,
+            (false, false) => 4,
+        };
         assert_eq!(raw_len, ((target.width_px as usize) * expected_bpp + 1) * (target.height_px as usize));
 
         let tiff_def_1 = encode_tiff(&img_1, TiffCompression::Deflate)?;

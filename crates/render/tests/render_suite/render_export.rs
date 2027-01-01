@@ -113,14 +113,40 @@ fn decode_and_verify_png(bytes: &[u8]) -> DecodedPng {
     assert!(decoder.read_to_end(&mut raw).is_ok(), "zlib decode IDAT failed");
 
     let bpp: usize = match color_type {
+        0 => 1,
         2 => 3,
+        4 => 2,
         6 => 4,
         other => panic!("unexpected PNG color type {other}"),
     };
     let pixels = unfilter_png_scanlines(&raw, width, height, bpp);
-    let rgba = if bpp == 3 { expand_rgb_to_rgba(&pixels) } else { pixels };
+    let rgba = match color_type {
+        0 => expand_gray_to_rgba(&pixels),
+        2 => expand_rgb_to_rgba(&pixels),
+        4 => expand_gray_alpha_to_rgba(&pixels),
+        6 => pixels,
+        other => panic!("unexpected PNG color type {other}"),
+    };
 
     DecodedPng { width, height, bit_depth, color_type, srgb_intent, phys_x_ppm, phys_y_ppm, phys_unit, rgba }
+}
+
+fn expand_gray_to_rgba(gray: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(gray.len() * 4);
+    for &g in gray {
+        out.extend_from_slice(&[g, g, g, u8::MAX]);
+    }
+    out
+}
+
+fn expand_gray_alpha_to_rgba(gray_alpha: &[u8]) -> Vec<u8> {
+    let (chunks, rem) = gray_alpha.as_chunks::<2>();
+    assert!(rem.is_empty(), "GrayscaleAlpha buffer length must be a multiple of 2");
+    let mut out = Vec::with_capacity(chunks.len() * 4);
+    for &[g, a] in chunks {
+        out.extend_from_slice(&[g, g, g, a]);
+    }
+    out
 }
 
 fn expand_rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
@@ -1252,4 +1278,168 @@ fn png_and_tiff_switch_rgb_vs_rgba_emit_srgb_chunk_and_multistrip_roundtrip() {
         assert!(dec.strip_count >= 8, "128x128 RGBA should split into >= 8 ~8 KiB strips, got {}", dec.strip_count);
         assert_eq!(dec.rgba, trans_rgba);
     }
+}
+
+#[test]
+fn png_auto_selects_all_four_color_types_with_bit_exact_roundtrip_and_size_savings() {
+    let w = 128u32;
+    let h = 128u32;
+    let dpi = 300u16;
+    let expected_ppm = (f64::from(dpi) / 0.0254).round() as u32;
+
+    // 1. Opaque monochrome with non-trivial grayscale detail (pseudo-random luminance pattern) -> Grayscale (0).
+    let mut gray_rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = ((x.wrapping_mul(37) ^ y.wrapping_mul(73)).wrapping_add(x ^ y)) as u8;
+            gray_rgba.extend_from_slice(&[v, v, v, u8::MAX]);
+        }
+    }
+    let gray_img = RasterImage { width_px: w, height_px: h, dpi, rgba: gray_rgba.clone() };
+    let png_gray = encode_png(&gray_img).expect("grayscale png");
+    let dec_gray = decode_and_verify_png(&png_gray);
+    assert_eq!(dec_gray.bit_depth, 8);
+    assert_eq!(dec_gray.color_type, 0, "opaque monochrome image must encode as Grayscale (0)");
+    assert_eq!(dec_gray.srgb_intent, Some(0), "Grayscale PNG must emit sRGB Perceptual chunk");
+    assert_eq!((dec_gray.phys_x_ppm, dec_gray.phys_y_ppm, dec_gray.phys_unit), (expected_ppm, expected_ppm, 1));
+    assert_eq!(dec_gray.rgba, gray_rgba, "Grayscale PNG pixel round-trip mismatch");
+
+    // 2. Translucent monochrome (only final pixel translucent to verify full scan) -> GrayscaleAlpha (4).
+    let mut ga_rgba = gray_rgba.clone();
+    if let Some(last_a) = ga_rgba.last_mut() {
+        *last_a = 128;
+    }
+    let ga_img = RasterImage { width_px: w, height_px: h, dpi, rgba: ga_rgba.clone() };
+    let png_ga = encode_png(&ga_img).expect("grayscale-alpha png");
+    let dec_ga = decode_and_verify_png(&png_ga);
+    assert_eq!(dec_ga.bit_depth, 8);
+    assert_eq!(dec_ga.color_type, 4, "translucent monochrome image must encode as GrayscaleAlpha (4)");
+    assert_eq!(dec_ga.srgb_intent, Some(0), "GrayscaleAlpha PNG must emit sRGB Perceptual chunk");
+    assert_eq!((dec_ga.phys_x_ppm, dec_ga.phys_y_ppm, dec_ga.phys_unit), (expected_ppm, expected_ppm, 1));
+    assert_eq!(dec_ga.rgba, ga_rgba, "GrayscaleAlpha PNG pixel round-trip mismatch");
+
+    // 3. Opaque colored (both `r != g` and `g != b` cases) -> Rgb (2).
+    let last_px = gray_rgba.len() - 4;
+    let mut rgb_rg_rgba = gray_rgba.clone();
+    rgb_rg_rgba[last_px] = rgb_rg_rgba[last_px].wrapping_add(1);
+    let png_rgb_rg = encode_png(&RasterImage { width_px: w, height_px: h, dpi, rgba: rgb_rg_rgba.clone() }).expect("rgb r!=g png");
+    let dec_rgb_rg = decode_and_verify_png(&png_rgb_rg);
+    assert_eq!(dec_rgb_rg.color_type, 2, "opaque image with r != g must encode as Rgb (2)");
+    assert_eq!(dec_rgb_rg.srgb_intent, Some(0));
+    assert_eq!((dec_rgb_rg.phys_x_ppm, dec_rgb_rg.phys_y_ppm, dec_rgb_rg.phys_unit), (expected_ppm, expected_ppm, 1));
+    assert_eq!(dec_rgb_rg.rgba, rgb_rg_rgba);
+
+    let mut rgb_gb_rgba = gray_rgba.clone();
+    rgb_gb_rgba[last_px + 2] = rgb_gb_rgba[last_px + 2].wrapping_add(1);
+    let png_rgb_gb = encode_png(&RasterImage { width_px: w, height_px: h, dpi, rgba: rgb_gb_rgba.clone() }).expect("rgb g!=b png");
+    let dec_rgb_gb = decode_and_verify_png(&png_rgb_gb);
+    assert_eq!(dec_rgb_gb.color_type, 2, "opaque image with g != b must encode as Rgb (2)");
+    assert_eq!(dec_rgb_gb.rgba, rgb_gb_rgba);
+
+    // 4. Translucent colored (color and alpha on separate pixels to test independent flag tracking) -> Rgba (6).
+    let mut rgba_both = gray_rgba;
+    rgba_both[0] = rgba_both[0].wrapping_add(1);
+    if let Some(last_a) = rgba_both.last_mut() {
+        *last_a = 128;
+    }
+    let png_rgba = encode_png(&RasterImage { width_px: w, height_px: h, dpi, rgba: rgba_both.clone() }).expect("rgba png");
+    let dec_rgba = decode_and_verify_png(&png_rgba);
+    assert_eq!(dec_rgba.color_type, 6, "translucent colored image must encode as Rgba (6)");
+    assert_eq!(dec_rgba.srgb_intent, Some(0));
+    assert_eq!((dec_rgba.phys_x_ppm, dec_rgba.phys_y_ppm, dec_rgba.phys_unit), (expected_ppm, expected_ppm, 1));
+    assert_eq!(dec_rgba.rgba, rgba_both);
+
+    // Monochrome 1-Bpp Grayscale and 2-Bpp GrayscaleAlpha must be strictly smaller than 3-Bpp Rgb and 4-Bpp Rgba.
+    assert!(
+        png_gray.len() < png_rgb_rg.len(),
+        "Grayscale PNG ({} B) should be smaller than 3-channel RGB PNG ({} B)",
+        png_gray.len(),
+        png_rgb_rg.len()
+    );
+    assert!(
+        png_ga.len() < png_rgba.len(),
+        "GrayscaleAlpha PNG ({} B) should be smaller than 4-channel RGBA PNG ({} B)",
+        png_ga.len(),
+        png_rgba.len()
+    );
+}
+
+#[test]
+fn png_monochrome_rendered_scene_uses_grayscale_and_grayscale_alpha_with_size_reduction() {
+    let build_scene = |bg: Option<Rgba8>, accent: Rgba8| {
+        let mut scene = ChartScene::new("mono-fig", "Monochrome Figure", 180.0, 140.0, bg);
+        for i in 0..8u32 {
+            let x = 16.0 + f64::from(i) * 20.0;
+            let shade = (i * 28) as u8;
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::rect(RectPt::new(x, 24.0 + f64::from(i) * 4.0, 14.0, 90.0 - f64::from(i) * 4.0)),
+                fill: Some(FillPaint::solid(Rgba8::rgba(shade, shade, shade, 200))),
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+                clip: None,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D {
+                commands: vec![
+                    PathCmd::MoveTo(PointPt::new(16.0, 110.0)),
+                    PathCmd::CubicTo { c1: PointPt::new(60.0, 20.0), c2: PointPt::new(120.0, 120.0), to: PointPt::new(166.0, 30.0) },
+                ],
+            },
+            fill: None,
+            stroke: Some(StrokePaint { color: accent, width_pt: 2.0, dash: LineDashStyle::Solid, cap: LineCap::Round, join: LineJoin::Round }),
+            clip: None,
+        });
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: parse_markup("IC<sub>50</sub> = 1.2 µM"),
+            anchor_pt: PointPt::new(90.0, 16.0),
+            anchor: TextAnchor::Middle,
+            font_size_pt: 11.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        scene
+    };
+
+    let target = RenderTargetSpec { width_px: 360, height_px: 280, dpi: 144 };
+    let expected_ppm = (144.0_f64 / 0.0254).round() as u32;
+
+    // Opaque monochrome scene -> Grayscale (0), smaller than the equivalent colored RGB (2) scene.
+    let mono_opaque_img = render_scene(&build_scene(Some(Rgba8::WHITE), Rgba8::rgb(48, 48, 48)), target).expect("render mono opaque");
+    let mono_opaque_png = encode_png(&mono_opaque_img).expect("encode mono opaque png");
+    let dec_mono_opaque = decode_and_verify_png(&mono_opaque_png);
+    assert_eq!(dec_mono_opaque.color_type, 0, "opaque monochrome scene must encode as Grayscale (0)");
+    assert_eq!(dec_mono_opaque.srgb_intent, Some(0));
+    assert_eq!((dec_mono_opaque.phys_x_ppm, dec_mono_opaque.phys_y_ppm, dec_mono_opaque.phys_unit), (expected_ppm, expected_ppm, 1));
+    assert_eq!(dec_mono_opaque.rgba, mono_opaque_img.rgba);
+
+    let color_opaque_img = render_scene(&build_scene(Some(Rgba8::WHITE), OKABE_ITO_BLUE), target).expect("render color opaque");
+    let color_opaque_png = encode_png(&color_opaque_img).expect("encode color opaque png");
+    let dec_color_opaque = decode_and_verify_png(&color_opaque_png);
+    assert_eq!(dec_color_opaque.color_type, 2, "opaque colored scene must encode as Rgb (2)");
+    assert!(
+        mono_opaque_png.len() < color_opaque_png.len(),
+        "monochrome Grayscale figure ({} B) should be smaller than RGB figure ({} B)",
+        mono_opaque_png.len(),
+        color_opaque_png.len()
+    );
+
+    // Transparent monochrome scene -> GrayscaleAlpha (4), smaller than the equivalent colored RGBA (6) scene.
+    let mono_trans_img = render_scene(&build_scene(None, Rgba8::rgb(48, 48, 48)), target).expect("render mono transparent");
+    let mono_trans_png = encode_png(&mono_trans_img).expect("encode mono transparent png");
+    let dec_mono_trans = decode_and_verify_png(&mono_trans_png);
+    assert_eq!(dec_mono_trans.color_type, 4, "transparent monochrome scene must encode as GrayscaleAlpha (4)");
+    assert_eq!(dec_mono_trans.srgb_intent, Some(0));
+    assert_eq!((dec_mono_trans.phys_x_ppm, dec_mono_trans.phys_y_ppm, dec_mono_trans.phys_unit), (expected_ppm, expected_ppm, 1));
+    assert_eq!(dec_mono_trans.rgba, mono_trans_img.rgba);
+
+    let color_trans_img = render_scene(&build_scene(None, OKABE_ITO_BLUE), target).expect("render color transparent");
+    let color_trans_png = encode_png(&color_trans_img).expect("encode color transparent png");
+    let dec_color_trans = decode_and_verify_png(&color_trans_png);
+    assert_eq!(dec_color_trans.color_type, 6, "transparent colored scene must encode as Rgba (6)");
+    assert!(
+        mono_trans_png.len() < color_trans_png.len(),
+        "monochrome GrayscaleAlpha figure ({} B) should be smaller than RGBA figure ({} B)",
+        mono_trans_png.len(),
+        color_trans_png.len()
+    );
 }
