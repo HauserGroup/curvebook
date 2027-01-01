@@ -1,6 +1,6 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 5 of 6, `cargo xtask ci quick` · updated 20:28 · deadline 22:46
+**Now:** step 6 of 6, handing over · updated 20:39 · deadline 22:46
 **So far:** guard proven (18 of 18 known bugs) · 38 found, 35 fixed
 **Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may names be left out when there is no room for all (F23, F38)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper? · is it right that cropped figures in the old style are corrected too? · is it right that a strict export stops when text overlaps?
 
@@ -32,6 +32,8 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 20:16 The reviewer found four faults that this branch had introduced, all reproduced and fixed: (1) a grouped figure lost its legend when rows and columns have the same names, so nothing explained the colours; (2) numbers on wide Log2 and Ln axes got 8 or 9 decimals; (3) messages about stacked bars gave the height of the stack as the value of the group; (4) broken plurals. Thinning could also drop the "0" on an axis. Four new guard tests fail without these fixes. Two older faults became F35 and F36.
 - 20:28 Two more faults from the review are reproduced: names run off the page in contingency and estimation plots (F37, fixed) and the names of very many groups overlap (F38, left for a decision). The first fix for F37 cut off axis titles, which was visible only in the drawn figures, and broke four older tests. The second one keeps every word, and no older test was changed. Suites pass: engine 855, chart 392 + 45, chart-core 232, text 145.
 - 20:29 Proof repeated with the final guard (38 tests, about 7 s): all tests that catch the 18 known bugs still fail on the old commits. The class entry is written, with the state `partial`, because names of very many rows or groups still overlap. `cargo xtask ci quick` is running on `eab49eaa9`.
+- 20:30 Ran the final guard on untouched `main` (`aff264d12`): 25 of 38 tests fail there, and all 38 pass on this branch.
+- 20:39 `cargo xtask ci quick` passes on `eab49eaa9` in 641 s: policy, clippy, and 8745 + 208 tests, 0 failures, 12 skipped by their own settings. Merging `origin/main` (`e3d8eb90c`, one commit to the build tools) and handing over.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -238,6 +240,10 @@ P2, fixed. Found by the reviewer. Smallest case: two groups called "Untreated co
 
 ### F38: the names of very many groups overlap
 P3, left. 24 columns at the standard page size print their names over each other. The check before export says so, and the guard tests that it does. Fixing it means leaving out names, see F23. Needs the same decision.
+
+### Reported by the reviewer and left
+- The warning about hidden points in a before-after graph also counts points whose line is still partly visible.
+- A histogram with 40 bins on a very small page prints its numbers over each other. The check before export says so.
 
 ## Final report
 
