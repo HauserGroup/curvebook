@@ -1,7 +1,7 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 4 of 6, fixing F1–F3 · updated 18:32:11 CET · deadline 22:08:12 CET  
-**So far:** guard proven on 12 of 19 known bugs · 3 found, 0 fixed  
+**Now:** step 4 of 6, fixing F1–F3 · updated 18:33:16 CET · deadline 22:08:12 CET  
+**So far:** guard proven on 12 of 19 known bugs · 3 found, 2 fixed  
 **Decisions for you:** none
 
 ## Log
@@ -34,16 +34,18 @@
 - 18:32:08 VectorCraft CLI `--safe-mode run --in <exported SVG> --cmd document.inspect` reopened the multipanel SVG without warnings, artboard 493.228 × 340.157 pt. Removed the scratch export directory after inspection.
 - 18:32:11 F3 verified. `cargo test --offline --locked -p curvebook-ui-egui --lib export_fidelity_cropped_raster_preflight -- --nocapture` reported `0 passed; 1 failed; finished in 0.03s`. Dialog reports min_font_size at 2.26 pt and actual PNG has no min_font_size warning.
 
+- 18:32:50 F1 and F2 fixed. `cargo test --offline --locked -p curvebook-engine --test core_suite figure_and_data_export -- --nocapture` reported `32 passed; 0 failed; finished in 2.97s`. Verified original print dimensions with implied DPI, including an independently rounded pixel axis, and result export with headers toggled.
+
 ## Findings
 
 ### F1: Width-only raster export opens at the wrong print size
 
-P2. The public raster commands synthesize a physical width at the default 300 DPI before the shared resolution calculation. Export a 288 pt-wide layout with `export.png`, `width_px: 360` and no DPI. The PNG opens at 1.2 in wide in place of its 4 in source width. Open.
+P2. The public raster commands synthesize a physical width at the default 300 DPI before the shared resolution calculation. Export a 288 pt-wide layout with `export.png`, `width_px: 360` and no DPI. The PNG opens at 1.2 in wide in place of its 4 in source width. Fixed. A single requested pixel axis determines inferred DPI before the other axis is rounded, and an explicit DPI still sets the requested physical width.
 
 
 ### F2: Result CSV still starts with a header after disabling column titles
 
-P2. Run `table.exportCsv` on a result sheet with `include_column_titles: false`. The response echoes false, but the file starts with `result_id,analysis_title,record_type,…`. The same formatter serves CLI result exports. Open.
+P2. Run `table.exportCsv` on a result sheet with `include_column_titles: false`. The response echoes false, but the file starts with `result_id,analysis_title,record_type,…`. The same formatter serves CLI result exports. Fixed. Both tidy and single-tab result serializers honor the header option.
 
 ### F3: Cropped raster preflight warns about text size that will not appear in the export
 

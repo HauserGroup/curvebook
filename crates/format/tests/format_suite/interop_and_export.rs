@@ -219,6 +219,18 @@ fn result_sheet_tidy_csv_and_structured_json_export() {
     assert!(tidy_rows.iter().any(|r| r[2] == "curve_point" && r[14] == "45"));
     assert!(tidy_rows.iter().any(|r| r[2] == "checklist" && r[17] == "Pass"));
 
+    for options in [CsvOptions::csv(), CsvOptions::tsv()] {
+        let headerless = CsvOptions { include_column_titles: false, ..options.clone() };
+        for (with_header, without_header) in [
+            (export_result_tab_csv(&res.tabs[0], &options), export_result_tab_csv(&res.tabs[0], &headerless)),
+            (export_result_sheet_tidy_csv(&res, &options), export_result_sheet_tidy_csv(&res, &headerless)),
+        ] {
+            let full = parse_delimited_records(&with_header, &options).unwrap();
+            let body = parse_delimited_records(&without_header, &headerless).unwrap();
+            assert_eq!(body.as_slice(), &full[1..], "omitting titles must remove only the first row");
+        }
+    }
+
     let parsed: serde_json::Value = serde_json::from_str(&export_result_sheet_json(&res, true).unwrap()).unwrap();
     assert_eq!((&parsed["id"], &parsed["scalars"][0]["key"]), (&json!("anova-1"), &json!("R2")));
 }
