@@ -1,7 +1,7 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 4 of 6, fixing F1 and F2 · updated 18:29:23 CET · deadline 22:08:12 CET  
-**So far:** guard proven on 12 of 19 known bugs · 2 found, 0 fixed  
+**Now:** step 4 of 6, fixing F1–F3 · updated 18:32:11 CET · deadline 22:08:12 CET  
+**So far:** guard proven on 12 of 19 known bugs · 3 found, 0 fixed  
 **Decisions for you:** none
 
 ## Log
@@ -30,6 +30,10 @@
 - 18:29:17 On ce0a6c415: `7 passed; 5 failed; finished in 6.70s`. CB-2023 created four groups for two series. CB-2024 split a 1 pt stroke across two pixels at 128/255. CB-2026 erased an entire hairline column. CB-2027 repeated the background ID. The extra portrait-DPI failure is fixture orientation; the old layout defaults to landscape.
 - 18:29:23 Step 3 complete, 12/19 caught. CB-1471 and CB-1780 lack a historical font-layout probe. CB-1473, CB-1757, CB-1758, CB-1761 and CB-1762 are deliberately outside the scoped legacy interchange sweep. Class will be partial. Draft PR deferred until the local quick gate under AGENTS.md. Started step 4.
 
+- 18:31:48 Baseline `export_comprehensive_interop_suite_and_verify_structure --exact` ran 1 test and passed in 2.55s. VectorCraft MCP denied the sample path outside its configured read roots.
+- 18:32:08 VectorCraft CLI `--safe-mode run --in <exported SVG> --cmd document.inspect` reopened the multipanel SVG without warnings, artboard 493.228 × 340.157 pt. Removed the scratch export directory after inspection.
+- 18:32:11 F3 verified. `cargo test --offline --locked -p curvebook-ui-egui --lib export_fidelity_cropped_raster_preflight -- --nocapture` reported `0 passed; 1 failed; finished in 0.03s`. Dialog reports min_font_size at 2.26 pt and actual PNG has no min_font_size warning.
+
 ## Findings
 
 ### F1: Width-only raster export opens at the wrong print size
@@ -40,5 +44,9 @@ P2. The public raster commands synthesize a physical width at the default 300 DP
 ### F2: Result CSV still starts with a header after disabling column titles
 
 P2. Run `table.exportCsv` on a result sheet with `include_column_titles: false`. The response echoes false, but the file starts with `result_id,analysis_title,record_type,…`. The same formatter serves CLI result exports. Open.
+
+### F3: Cropped raster preflight warns about text size that will not appear in the export
+
+P2. Place two 14 pt callouts vertically apart on a wide layout and choose PNG with Crop to content at 140 px wide and 144 DPI. Preflight uses the original aspect ratio's short height even though the command omits height and derives it from the tall crop. The dialog reports 2.26 pt text while the actual file clears the 5 pt threshold. Open.
 
 ## Final report
