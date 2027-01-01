@@ -195,6 +195,7 @@ pub(super) fn extract_nested_items(
             gdo,
             fill_pattern: style.fill_pattern,
             style_overrides: style.style_overrides,
+            violin_show_all_points: style.violin_show_all_points,
             y_error_bars,
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,

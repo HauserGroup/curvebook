@@ -269,6 +269,8 @@ pub(super) struct SeriesPatch {
     #[serde(default, deserialize_with = "de_some")]
     show_raw_data: Option<bool>,
     #[serde(default, deserialize_with = "de_some")]
+    violin_show_all_points: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
     border_width_pt: Option<f64>,
     #[serde(default, deserialize_with = "de_some")]
     replicate_lines: Option<Value>,
@@ -400,6 +402,7 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
         patch.offset_x_pt => series.offset.x_pt,
         patch.offset_y_pt => series.offset.y_pt,
         patch.show_raw_data => series.show_raw_data,
+        patch.violin_show_all_points => series.violin_show_all_points,
     );
     if let Some(bw_opt) = patch.bar_width_pt {
         if let Some(w) = bw_opt
@@ -792,6 +795,7 @@ pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         palette_slot: Some(data_set_index),
         fill_pattern: FillPattern::Solid,
         style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
+        violin_show_all_points: false,
     }
 }
 

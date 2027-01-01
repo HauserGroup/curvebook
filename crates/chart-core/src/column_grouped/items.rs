@@ -931,6 +931,7 @@ pub struct ViolinRenderCfg<'a> {
     pub clip_to_observed_range: bool,
     pub show_median_and_quartiles: bool,
     pub half_violin_with_points: bool,
+    pub show_all_points: bool,
     pub val_axis: &'a SegmentedAxis,
     pub series_label: &'a str,
     pub is_horizontal: bool,
@@ -969,6 +970,7 @@ fn render_violin_item_oriented(
                     clip_to_observed_range,
                     show_median_and_quartiles,
                     half_violin_with_points,
+                    show_all_points: item.violin_show_all_points,
                     val_axis,
                     series_label: &item.match_label,
                     is_horizontal,
@@ -1096,6 +1098,32 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
             override_series_index: cfg.override_series_index,
             cx: half_center,
             max_half_w: 0.40 * half_max_w,
+            val_axis,
+            style: ReplicateOverlayStyle::DeterministicBeeswarm,
+            marker: &dot_style,
+            series_label: cfg.series_label,
+            is_horizontal,
+        };
+        if let Some(dot_ext) = emit_replicate_dots_oriented(scene, sorted_obs, &dot_ctx) {
+            extent_pt = if is_horizontal { extent_pt.max(dot_ext) } else { extent_pt.min(dot_ext) };
+        }
+    } else if cfg.show_all_points {
+        // Superimpose all observations across the full symmetric violin (`FIG-A2`), leaving
+        // median/quartile rules legible behind the deterministic beeswarm dots (`F4.2`, `F5.6`).
+        let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::WHITE, 0.45) };
+        let dot_style = MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: curvebook_palette::MarkerFillMode::Filled,
+            size_pt: 3.4,
+            fill_color: stroke_color,
+            stroke_color: dot_stroke_color,
+            stroke_width_pt: dot_stroke_width,
+        };
+        let dot_ctx = ReplicateDotCtx {
+            override_idx: cfg.override_idx,
+            override_series_index: cfg.override_series_index,
+            cx,
+            max_half_w: 0.42 * half_max_w,
             val_axis,
             style: ReplicateOverlayStyle::DeterministicBeeswarm,
             marker: &dot_style,

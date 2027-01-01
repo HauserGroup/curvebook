@@ -17,8 +17,8 @@ use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{advanced_mv_heatmap, push_per_series_patches};
 use super::palette::render_cvd_preview_section;
 use super::{
-    SeriesTarget, current_series_marker, push_existing_error_bar_patch, push_series_field, restore_or_default_marker_patch, series_supports_markers,
-    uniform_by,
+    SeriesTarget, current_series_marker, push_existing_error_bar_patch, push_existing_series_field, push_series_field,
+    restore_or_default_marker_patch, series_supports_markers, uniform_by,
 };
 
 pub(super) fn render_data_advanced_section(
@@ -49,10 +49,12 @@ pub(super) fn render_data_advanced_section(
     }
 
     let mut has_violin_raincloud = false;
+    let mut has_box_whisker = false;
     if let Some(series) = gs.spec.series.get(sel_idx) {
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
         let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
         has_violin_raincloud = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::Violin { .. }));
+        has_box_whisker = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::BoxAndWhisker { .. }));
 
         // Group 0: Bulk dataset subset formatting & override resets (`R38.41`).
         super::subset_overrides::render_subset_picker_and_override_resets(ui, gs, state, ctx_in, meta, intents);
@@ -89,7 +91,55 @@ pub(super) fn render_data_advanced_section(
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "hide_excluded_points": !next_show } }));
         },
     );
-    if has_violin_raincloud || is_forest {
+    if has_violin_raincloud || has_box_whisker || is_forest {
+        if has_box_whisker && let Some(series) = gs.spec.series.get(sel_idx) {
+            let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
+            let all_points = targets
+                .iter()
+                .filter_map(|s| match s.gdo {
+                    GraphicalDataObject::BoxAndWhisker { show_all_points, .. } => Some(show_all_points),
+                    _ => None,
+                })
+                .all(|v| v);
+            studio_switch_patch_row(
+                ui,
+                tokens,
+                meta,
+                &StudioSwitchPatchSpec::new(
+                    "inspector.graph.box_show_all_points",
+                    tr(locale, "inspector.graph.show_all_points"),
+                    all_points,
+                    ctx_in.enabled,
+                )
+                .with_tooltip(tr(locale, "tooltip.studio.data.box_show_all_points")),
+                |next_show| {
+                    if apply_all {
+                        let patches: Vec<Value> = gs
+                            .spec
+                            .series
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, s)| {
+                                let mut next_gdo = s.gdo.clone();
+                                if let GraphicalDataObject::BoxAndWhisker { show_all_points, .. } = &mut next_gdo {
+                                    *show_all_points = next_show;
+                                    Some(json!({ "series_index": idx, "gdo": next_gdo }))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        push_per_series_patches(gs, patches, intents);
+                    } else {
+                        let mut next_gdo = series.gdo.clone();
+                        if let GraphicalDataObject::BoxAndWhisker { show_all_points, .. } = &mut next_gdo {
+                            *show_all_points = next_show;
+                        }
+                        push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
+                    }
+                },
+            );
+        }
         if has_violin_raincloud && let Some(series) = gs.spec.series.get(sel_idx) {
             let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
             let all_half = targets
@@ -137,6 +187,35 @@ pub(super) fn render_data_advanced_section(
                     }
                 },
             );
+            if !all_half {
+                let all_full_pts = targets
+                    .iter()
+                    .filter(|s| matches!(s.gdo, GraphicalDataObject::Violin { half_violin_with_points: false, .. }))
+                    .all(|s| s.violin_show_all_points);
+                studio_switch_patch_row(
+                    ui,
+                    tokens,
+                    meta,
+                    &StudioSwitchPatchSpec::new(
+                        "inspector.graph.violin_show_all_points",
+                        tr(locale, "inspector.graph.show_all_points"),
+                        all_full_pts,
+                        ctx_in.enabled,
+                    )
+                    .with_tooltip(tr(locale, "tooltip.studio.data.violin_show_all_points")),
+                    |next_show| {
+                        push_existing_series_field(
+                            gs,
+                            sel_idx,
+                            apply_all,
+                            "violin_show_all_points",
+                            json!(next_show),
+                            |s| matches!(s.gdo, GraphicalDataObject::Violin { half_violin_with_points: false, .. }),
+                            intents,
+                        );
+                    },
+                );
+            }
         }
         if is_forest {
             studio_switch_patch_row(

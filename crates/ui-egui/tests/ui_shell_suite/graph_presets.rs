@@ -529,3 +529,63 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
     assert_eq!(driver.state().app.document().data_sheet(&SheetId::new("d3")), Some(&orig_data));
     Ok(())
 }
+
+#[test]
+fn graph_inspector_exposes_box_and_full_violin_show_all_points_toggles() -> TestRes {
+    use crate::studio_and_footer::click_studio_inspector;
+
+    let (mut app, _) = seed_xy_app(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]);
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "c-a2", "title": "Dist", "kind": "column", "rows": 5, "cols": 2 }))?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({
+            "sheet_id": "c-a2",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 },
+                { "row": 1, "col": 0, "value": 2.0 },
+                { "row": 2, "col": 0, "value": 3.0 },
+                { "row": 3, "col": 0, "value": 4.0 },
+                { "row": 4, "col": 0, "value": 5.0 },
+                { "row": 0, "col": 1, "value": 6.0 },
+                { "row": 1, "col": 1, "value": 7.0 },
+                { "row": 2, "col": 1, "value": 8.0 },
+                { "row": 3, "col": 1, "value": 9.0 },
+                { "row": 4, "col": 1, "value": 10.0 }
+            ]
+        }),
+    )?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-vio-ui", "data_sheet_id": "c-a2", "option_id": "col.violin", "title": "Violin" }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "g-vio-ui" }))?;
+    app.nav.welcome.open = false;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.egui_views.launcher_open = false;
+    app.host_draws_menu_bar = false;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    driver.run_settled();
+    click_studio_inspector(&mut driver, "inspector.graph.data.advanced_toggle")?;
+    click_studio_inspector(&mut driver, "inspector.graph.violin_show_all_points")?;
+    driver.run_settled();
+    assert!(driver.state().app.document().graph_sheet(&SheetId::new("g-vio-ui")).ok_or("g-vio-ui")?.spec.series[0].violin_show_all_points);
+
+    // Switch to box-and-whisker: new preset enables show_all_points, toggle turns it off cleanly.
+    driver
+        .state_mut()
+        .app
+        .execute_command("graph.create", json!({ "sheet_id": "g-box-ui", "data_sheet_id": "c-a2", "option_id": "col.box_whisker", "title": "Box" }))
+        .map_err(|e| e.to_string())?;
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "g-box-ui" })).map_err(|e| e.to_string())?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    click_studio_inspector(&mut driver, "inspector.graph.box_show_all_points")?;
+    driver.run_settled();
+    assert!(matches!(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-box-ui")).ok_or("g-box-ui")?.spec.series[0].gdo,
+        curvebook_doc::GraphicalDataObject::BoxAndWhisker { show_all_points: false, .. }
+    ));
+    Ok(())
+}

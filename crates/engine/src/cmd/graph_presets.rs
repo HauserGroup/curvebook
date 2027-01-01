@@ -31,7 +31,7 @@ pub enum GraphPresetGdo {
     /// Matched-subject before-after connecting lines.
     BeforeAfterLines,
     /// Tukey 1.5*IQR box-and-whisker distribution plot.
-    BoxAndWhisker,
+    BoxAndWhisker { show_all_points: bool },
     /// Clipped kernel-density violin (full or half-violin with points).
     Violin { half_with_points: bool },
     /// Raincloud plot composing half-violin, compact quartile box/median, and raw points (`F4.1`).
@@ -242,7 +242,7 @@ pub mod presets {
         promotes_contingency: false,
         grouped_arrangement: None,
         histogram: None,
-        gdo: GraphPresetGdo::BoxAndWhisker,
+        gdo: GraphPresetGdo::BoxAndWhisker { show_all_points: true },
         error_bars: GraphPresetErrorBars::None,
         supports_summary_measure: false,
         supports_survival_options: false,
@@ -643,12 +643,12 @@ impl GraphPreset {
             GraphPresetGdo::BeforeAfterLines => {
                 GraphicalDataObject::BeforeAfterLines { marker: Some(marker), line_color: color, stroke_width_pt: 1.2 }
             }
-            GraphPresetGdo::BoxAndWhisker => GraphicalDataObject::BoxAndWhisker {
+            GraphPresetGdo::BoxAndWhisker { show_all_points } => GraphicalDataObject::BoxAndWhisker {
                 whiskers: WhiskerMethod::Tukey1_5Iqr,
                 fill_color: color.with_alpha(190),
                 stroke_color: Rgba8::BLACK,
                 show_outliers: true,
-                show_all_points: false,
+                show_all_points,
             },
             GraphPresetGdo::Violin { half_with_points } => GraphicalDataObject::Violin {
                 fill_color: color.with_alpha(190),

@@ -661,3 +661,38 @@ fn accessible_style_cascade_copy_groups_subset_edit_and_override_reset_preserve_
     assert_eq!(FigureStyle::unified_v1(), unified_default);
     assert_eq!(FigureStyle::legacy_v1(), legacy_default);
 }
+
+#[test]
+fn fig_a2_box_preset_enables_all_points_and_full_violin_toggle_undoes_cleanly() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, GraphicalDataObject};
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col");
+    for r in 0..5 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 10.0);
+    }
+    let ds = DataSheet::new("col-a2", "Dist", TableArchetype::Column(col)).expect("ds");
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add ds");
+    let mut session = Session::from_document(doc);
+
+    session
+        .execute("graph.create", json!({ "sheet_id": "g-box", "data_sheet_id": "col-a2", "option_id": "col.box_whisker", "title": "Box All Pts" }))
+        .expect("create box");
+    let box_gdo = &session.document().graph_sheet(&SheetId::new("g-box")).expect("g-box").spec.series[0].gdo;
+    assert!(
+        matches!(box_gdo, GraphicalDataObject::BoxAndWhisker { show_all_points: true, .. }),
+        "new col.box_whisker preset must enable show_all_points: {box_gdo:?}"
+    );
+
+    session
+        .execute("graph.create", json!({ "sheet_id": "g-vio", "data_sheet_id": "col-a2", "option_id": "col.violin", "title": "Full Violin" }))
+        .expect("create violin");
+    assert!(!session.document().graph_sheet(&SheetId::new("g-vio")).expect("g-vio").spec.series[0].violin_show_all_points);
+    session
+        .execute("graph.setSeries", json!({ "sheet_id": "g-vio", "all_series": true, "violin_show_all_points": true }))
+        .expect("enable full violin points");
+    assert!(session.document().graph_sheet(&SheetId::new("g-vio")).expect("g-vio").spec.series.iter().all(|s| s.violin_show_all_points));
+    session.execute("edit.undo", json!({})).expect("undo violin points");
+    assert!(session.document().graph_sheet(&SheetId::new("g-vio")).expect("g-vio").spec.series.iter().all(|s| !s.violin_show_all_points));
+}

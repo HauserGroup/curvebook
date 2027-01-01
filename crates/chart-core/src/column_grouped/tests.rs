@@ -1179,3 +1179,85 @@ fn f26_column_and_grouped_default_color_and_legend_follow_palette_slot() {
     assert_eq!(col_legend[0].swatch_color, pal.color_at(4), "Column legend must use palette_slot 4, not idx 0");
     assert_eq!(col_legend[1].swatch_color, pal.color_at(2), "Column legend must use palette_slot 2, not idx 1");
 }
+
+#[test]
+fn fig_a2_box_and_full_violin_overlay_all_points_deterministically_and_preserve_half_violin() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype, WhiskerMethod};
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).expect("col");
+    col.data_sets[0].title = String::from("Ties");
+    col.data_sets[1].title = String::from("Small");
+    for (r, v) in [10.0, 10.0, 10.0, 12.0, 15.0, 15.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    col.data_sets[1].cells[0][0] = Cell::number(5.0);
+    col.data_sets[1].cells[1][0] = Cell::number(8.0);
+    let ds = DataSheet::new(SheetId::new("col-a2"), "Dist", TableArchetype::Column(col)).expect("ds");
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).expect("add ds");
+
+    let compile = |gs: &GraphSheet| {
+        let mut scene = crate::scene::ChartScene::new(gs.id.as_str(), &gs.title, gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height, None);
+        let _ = super::compile_column_or_grouped_graph_with_typography(gs, &doc, &mut scene, curvebook_text::ExportTypography::bundled_only());
+        scene
+    };
+
+    // 1. BoxAndWhisker with show_all_points: true overlays all 6 + 2 = 8 points deterministically.
+    let mut gs_box = GraphSheet::new_uninitialized_for_data(SheetId::new("g-box"), &ds).expect("gs");
+    for s in &mut gs_box.spec.series {
+        s.gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Tukey1_5Iqr,
+            fill_color: Rgba8::rgba(100, 140, 200, 160),
+            stroke_color: Rgba8::rgb(20, 20, 20),
+            show_outliers: true,
+            show_all_points: true,
+        };
+    }
+    let sc_b1 = compile(&gs_box);
+    let sc_b2 = compile(&gs_box);
+    assert_eq!(sc_b1.plotted_points.len(), 8, "expected all 6 tied + 2 small-group observations");
+    assert_eq!(
+        sc_b1.plotted_points.iter().map(|p| (p.center_pt.x.to_bits(), p.center_pt.y.to_bits())).collect::<Vec<_>>(),
+        sc_b2.plotted_points.iter().map(|p| (p.center_pt.x.to_bits(), p.center_pt.y.to_bits())).collect::<Vec<_>>(),
+        "beeswarm point placement must be deterministic"
+    );
+
+    // 2. Full symmetric Violin with violin_show_all_points: true overlays all 8 points; false draws 0.
+    let mut gs_vio = GraphSheet::new_uninitialized_for_data(SheetId::new("g-vio"), &ds).expect("gs");
+    for s in &mut gs_vio.spec.series {
+        s.gdo = GraphicalDataObject::Violin {
+            fill_color: Rgba8::rgba(100, 180, 140, 160),
+            stroke_color: Rgba8::rgb(20, 20, 20),
+            clip_to_observed_range: true,
+            show_median_and_quartiles: true,
+            half_violin_with_points: false,
+        };
+        s.violin_show_all_points = false;
+    }
+    assert_eq!(compile(&gs_vio).plotted_points.len(), 0);
+    for s in &mut gs_vio.spec.series {
+        s.violin_show_all_points = true;
+    }
+    let sc_v1 = compile(&gs_vio);
+    let sc_v2 = compile(&gs_vio);
+    assert_eq!(sc_v1.plotted_points.len(), 8, "full symmetric violin must overlay all observations when enabled");
+    assert_eq!(
+        sc_v1.plotted_points.iter().map(|p| (p.center_pt.x.to_bits(), p.center_pt.y.to_bits())).collect::<Vec<_>>(),
+        sc_v2.plotted_points.iter().map(|p| (p.center_pt.x.to_bits(), p.center_pt.y.to_bits())).collect::<Vec<_>>(),
+        "full-violin beeswarm must be deterministic"
+    );
+
+    // 3. Saved half-violin with violin_show_all_points: false preserves its exact existing layout.
+    let mut gs_half = gs_vio.clone();
+    for s in &mut gs_half.spec.series {
+        s.gdo = GraphicalDataObject::Violin {
+            fill_color: Rgba8::rgba(100, 180, 140, 160),
+            stroke_color: Rgba8::rgb(20, 20, 20),
+            clip_to_observed_range: true,
+            show_median_and_quartiles: true,
+            half_violin_with_points: true,
+        };
+        s.violin_show_all_points = false;
+    }
+    assert_eq!(compile(&gs_half).plotted_points.len(), 8);
+}
