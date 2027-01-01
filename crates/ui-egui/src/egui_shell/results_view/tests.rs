@@ -1013,6 +1013,8 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
 #[test]
 fn concise_tab_labels_shorten_multiple_comparisons_prefix() {
     assert_eq!(concise_result_tab_label("Multiple comparisons: Row 1").as_ref(), "Comparisons: Row 1");
+    assert_eq!(concise_result_tab_label("Multiple Comparisons (Games\u{2013}Howell)").as_ref(), "Comparisons (Games\u{2013}Howell)");
+    assert_eq!(concise_result_tab_label("Test for Homogeneity of Variances").as_ref(), "Variance Homogeneity");
     assert_eq!(concise_result_tab_label("ANOVA table").as_ref(), "ANOVA table");
 }
 

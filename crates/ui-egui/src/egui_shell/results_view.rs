@@ -161,6 +161,12 @@ fn concise_result_tab_label(title: &str) -> std::borrow::Cow<'_, str> {
     if let Some(rest) = title.strip_prefix("Multiple comparisons: ") {
         return std::borrow::Cow::Owned(format!("Comparisons: {rest}"));
     }
+    if let Some(rest) = title.strip_prefix("Multiple Comparisons (") {
+        return std::borrow::Cow::Owned(format!("Comparisons ({rest}"));
+    }
+    if title == "Test for Homogeneity of Variances" {
+        return std::borrow::Cow::Borrowed("Variance Homogeneity");
+    }
     std::borrow::Cow::Borrowed(title)
 }
 
