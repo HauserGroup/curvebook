@@ -1,0 +1,1165 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/dlmf_expint_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 120-dps mpmath reference values for DLMF Ch. 6 & §8.19 expint_e1, expint_e1_scaled, expint_ei, expint_en, expint_en_scaled, sine_integral, and cosine_integral (R43.4).",
+  "cases": [
+    {
+      "id": "expint_e1_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 1e-12
+      },
+      "expected": 27.053805451028015,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 1e-06
+      },
+      "expected": 13.238295893062491,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 0.5
+      },
+      "expected": 0.55977359477616084,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_0_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 0.9999
+      },
+      "expected": 0.21942072601873841,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 1.0
+      },
+      "expected": 0.21938393439552029,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_1_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 1.0001
+      },
+      "expected": 0.21934715012989101,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 10.0
+      },
+      "expected": 4.1569689296853246e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 100.0
+      },
+      "expected": 3.6835977616820321e-46,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_700",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 700.0
+      },
+      "expected": 1.406518766234033e-307,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_720_subnormal",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1",
+      "inputs": {
+        "fn": "expint_e1",
+        "x": 720.0
+      },
+      "expected": 2.8186334424538447e-316,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-07
+      }
+    },
+    {
+      "id": "expint_e1_scaled_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 1e-12
+      },
+      "expected": 27.053805451055069,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_scaled_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 1.0
+      },
+      "expected": 0.59634736232319407,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_scaled_1_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 1.0001
+      },
+      "expected": 0.59630700004092929,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_scaled_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 10.0
+      },
+      "expected": 0.091563333939788077,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_scaled_1000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 1000.0
+      },
+      "expected": 0.0009990019940238808,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_scaled_1e100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 1e+100
+      },
+      "expected": 1e-100,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_e1_scaled_1e308",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_e1_scaled",
+      "inputs": {
+        "fn": "expint_e1_scaled",
+        "x": 1e+308
+      },
+      "expected": 9.9999999999999991e-309,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_neg10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": -10.0
+      },
+      "expected": -4.1569689296853246e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_neg1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": -1.0
+      },
+      "expected": -0.21938393439552029,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 1e-12
+      },
+      "expected": -27.053805451026015,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_near_zero_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 0.3725074107813666
+      },
+      "expected": -5.1196989365556847e-17,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "expint_ei_near_zero_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 0.3725074107813667
+      },
+      "expected": 1.6508643146897012e-16,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "expint_ei_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 1.0
+      },
+      "expected": 1.8951178163559368,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_16",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 16.0
+      },
+      "expected": 595560.99867083703,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 25.0
+      },
+      "expected": 3005950906.5255485,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_39_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 39.9999
+      },
+      "expected": 6039129829130776,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_40_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 40.0
+      },
+      "expected": 6039718263611242,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_40_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 40.0001
+      },
+      "expected": 6040306755466866,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 100.0
+      },
+      "expected": 2.7155527448538798e+41,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_700",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 700.0
+      },
+      "expected": 1.4509787360525608e+301,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_ei_716",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_ei",
+      "inputs": {
+        "fn": "expint_ei",
+        "x": 716.0
+      },
+      "expected": 1.2605029106040893e+308,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_0_2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 0,
+        "x": 2.5
+      },
+      "expected": 0.032833999449559517,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_2_1e_8",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 2,
+        "x": 1e-08
+      },
+      "expected": 0.99999981156534912,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_2_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 2,
+        "x": 0.5
+      },
+      "expected": 0.326643862324553,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_2_0_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 2,
+        "x": 0.9999
+      },
+      "expected": 0.14851744700888145,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_2_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 2,
+        "x": 1.0
+      },
+      "expected": 0.14849550677592205,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_2_1_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 2,
+        "x": 1.0001
+      },
+      "expected": 0.14847357022175708,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_5_0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 5,
+        "x": 0.25
+      },
+      "expected": 0.18016624260999978,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_5_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 5,
+        "x": 10.0
+      },
+      "expected": 3.0897289142536863e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_20_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 20,
+        "x": 1.0
+      },
+      "expected": 0.018345971206755872,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_30_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 30,
+        "x": 1.0
+      },
+      "expected": 0.012248603640441832,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_31_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 31,
+        "x": 1.0
+      },
+      "expected": 0.011854361251033349,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_100_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 100,
+        "x": 0.5
+      },
+      "expected": 0.0060954745873189088,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_100_50",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 100,
+        "x": 50.0
+      },
+      "expected": 1.2915478777847485e-24,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_10000_0_75",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 10000,
+        "x": 0.75
+      },
+      "expected": 4.7237835865670057e-05,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_10000_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en",
+      "inputs": {
+        "fn": "expint_en",
+        "n": 10000,
+        "x": 100.0
+      },
+      "expected": 3.6836046422144123e-48,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_scaled_5_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en_scaled",
+      "inputs": {
+        "fn": "expint_en_scaled",
+        "n": 5,
+        "x": 100.0
+      },
+      "expected": 0.0095280542433600242,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_scaled_50_1000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en_scaled",
+      "inputs": {
+        "fn": "expint_en_scaled",
+        "n": 50,
+        "x": 1000.0
+      },
+      "expected": 0.00095242406806547838,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_scaled_10000_500",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en_scaled",
+      "inputs": {
+        "fn": "expint_en_scaled",
+        "n": 10000,
+        "x": 500.0
+      },
+      "expected": 9.5246734319297808e-05,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_scaled_100_1e100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en_scaled",
+      "inputs": {
+        "fn": "expint_en_scaled",
+        "n": 100,
+        "x": 1e+100
+      },
+      "expected": 1e-100,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "expint_en_scaled_100_1e308",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#expint_en_scaled",
+      "inputs": {
+        "fn": "expint_en_scaled",
+        "n": 100,
+        "x": 1e+308
+      },
+      "expected": 9.9999999999999991e-309,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_neg10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": -10.0
+      },
+      "expected": -1.6583475942188741,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 1e-06
+      },
+      "expected": 9.9999999999994447e-07,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 1.0
+      },
+      "expected": 0.94608307036718298,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_3_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 3.9999
+      },
+      "expected": 1.7582220584308408,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_4_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 4.0
+      },
+      "expected": 1.7582031389490531,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_4_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 4.0001
+      },
+      "expected": 1.7581842183061578,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 10.0
+      },
+      "expected": 1.6583475942188741,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_47_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 47.9999
+      },
+      "expected": 1.5844553334345919,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_48_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 48.0
+      },
+      "expected": 1.5844537329690647,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_48_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 48.0001
+      },
+      "expected": 1.5844521323735083,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_1000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 1000.0
+      },
+      "expected": 1.5702331219687713,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_1e6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 1000000.0
+      },
+      "expected": 1.5707953900431191,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "sine_integral_1e12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#sine_integral",
+      "inputs": {
+        "fn": "sine_integral",
+        "x": 1000000000000.0
+      },
+      "expected": 1.5707963267941052,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1e-06
+      },
+      "expected": -13.23829489306299,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_zero1_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 0.6165054856207162
+      },
+      "expected": -9.1215127989372718e-17,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "cosine_integral_zero1_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 0.6165054856207163
+      },
+      "expected": 5.5715489456128632e-17,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "cosine_integral_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1.0
+      },
+      "expected": 0.33740392290096816,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_zero2_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 3.3841804225511862
+      },
+      "expected": 5.6568522015712357e-17,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "cosine_integral_3_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 3.9999
+      },
+      "expected": -0.14096535564615009,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_4_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 4.0
+      },
+      "expected": -0.14098169788693041,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_4_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 4.0001
+      },
+      "expected": -0.14099803782717715,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 10.0
+      },
+      "expected": -0.045456433004455371,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_47_9999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 47.9999
+      },
+      "expected": -0.015713026624249102,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_48_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 48.0
+      },
+      "expected": -0.015714360339703328,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_48_0001",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 48.0001
+      },
+      "expected": -0.015715693892326094,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_1000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1000.0
+      },
+      "expected": 0.00082631551109068225,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_1e6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1000000.0
+      },
+      "expected": -3.4999443892272051e-07,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_1e12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1000000000000.0
+      },
+      "expected": -6.1123870237768098e-13,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_1e100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1e+100
+      },
+      "expected": -3.8063773100502868e-101,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "cosine_integral_1e308",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_expint_oracles.py#cosine_integral",
+      "inputs": {
+        "fn": "cosine_integral",
+        "x": 1e+308
+      },
+      "expected": 4.5339649050164893e-309,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    }
+  ]
+}
