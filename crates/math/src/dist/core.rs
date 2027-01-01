@@ -6,16 +6,18 @@
 //! `1.0 - q` subtraction cancellation.
 //!
 //! Each distribution is evaluated through its standard relation to a special function (equation
-//! numbers from Abramowitz & Stegun 1964, ch. 26):
+//! numbers from Abramowitz & Stegun 1964, ch. 26, and NIST DLMF):
 //! - Normal: density 26.2.1 and tails 26.2.2-26.2.3, evaluated as `P(z) = erfc(-z / sqrt(2)) / 2`
-//!   with the error functions of `special::erf`.
+//!   with the error functions of `special::erf` (<https://dlmf.nist.gov/7.2#E2>).
 //! - Chi-square: density 26.4.1; `P(chi^2 | nu)` and `Q(chi^2 | nu)` are the regularized incomplete
-//!   gamma functions `P(nu / 2, chi^2 / 2)` and `Q(nu / 2, chi^2 / 2)` (26.4.19).
+//!   gamma functions `P(nu / 2, chi^2 / 2)` and `Q(nu / 2, chi^2 / 2)` (26.4.19;
+//!   <https://dlmf.nist.gov/8.2#E4>).
 //! - Snedecor `F`: density 26.6.1; `Q(F | nu1, nu2) = I_x(nu2 / 2, nu1 / 2)` with
 //!   `x = nu2 / (nu2 + nu1 F)` (26.6.2). The lower tail follows from the symmetry
-//!   `I_x(a, b) = 1 - I_{1-x}(b, a)` (NIST DLMF 8.17.4).
+//!   `I_x(a, b) = 1 - I_{1-x}(b, a)` (<https://dlmf.nist.gov/8.17#E4>).
 //! - Student `t`: `A(t | nu) = P(|T| <= t) = 1 - I_x(nu / 2, 1 / 2)` with `x = nu / (nu + t^2)`
-//!   (26.7.1). One-sided tails are half the two-sided tail, by symmetry.
+//!   (26.7.1; <https://dlmf.nist.gov/8.17#E2>). One-sided tails are half the two-sided tail, by
+//!   symmetry.
 //!
 //! Quantiles invert these relations with the incomplete beta and gamma inverses in `special`,
 //! whose algorithms and references are documented there.
@@ -25,7 +27,9 @@
 //!   Formulas, Graphs, and Mathematical Tables* (NBS Applied Mathematics Series 55), ch. 26
 //!   (Probability Functions), 26.2.1-26.2.3, 26.4.1, 26.4.19, 26.6.1-26.6.2, 26.7.1. U.S.
 //!   Government Printing Office.
-//! - NIST Digital Library of Mathematical Functions, §8.17 (Incomplete Beta Functions).
+//! - Olver, F. W. J. et al. (Eds.). (2010). *NIST Handbook of Mathematical Functions* (NIST Digital
+//!   Library of Mathematical Functions): §7.2 (<https://dlmf.nist.gov/7.2>), §8.2
+//!   (<https://dlmf.nist.gov/8.2>), and §8.17 (<https://dlmf.nist.gov/8.17>).
 
 use crate::SafeClamp;
 use crate::error::MathError;

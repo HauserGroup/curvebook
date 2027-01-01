@@ -2,7 +2,7 @@
 //! series evaluation, generalized Laguerre `L_n^{(alpha)}`, and physicists'/probabilists' Hermite
 //! `H_n`/`He_n`) in pure IEEE-754 `f64`.
 //!
-//! All iterative recurrences are metered through [`charge_math_work_step`] so untrusted callers
+//! All iterative recurrences are metered through `charge_math_work_step` so untrusted callers
 //! inside [`crate::special::with_math_work_budget`] cannot hide unbounded polynomial degree loops,
 //! and use exact power-of-two rescaling (`2^±512`) so intermediate magnitudes never overflow into
 //! `Inf - Inf = NaN` while preserving exact binary64 mantissa bits and overflow signs.

@@ -1,4 +1,5 @@
-//! Special mathematical functions for biostatistics and nonlinear curve fitting:
+//! Special mathematical functions for biostatistics and nonlinear curve fitting following the
+//! NIST Digital Library of Mathematical Functions (<https://dlmf.nist.gov/>):
 //! `ln_gamma`, `ln_gamma_sign`, `gamma`, `ln_beta`, `beta`, `digamma`, `trigamma`, `polygamma`,
 //! `factorial`, `pochhammer`, `ln_factorial`, `ln_choose`, `erf`, `erfc`, `erfcx`, `erf_inv`,
 //! `erfc_inv`, Faddeeva `faddeeva_w`, normalized `voigt_profile`, Dawson's integral `dawson`,
