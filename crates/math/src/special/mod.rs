@@ -1,7 +1,8 @@
 //! Special mathematical functions for biostatistics and nonlinear curve fitting:
 //! `ln_gamma`, `ln_gamma_sign`, `gamma`, `ln_beta`, `beta`, `digamma`, `trigamma`, `polygamma`,
-//! `factorial`, `pochhammer`, `ln_factorial`, `ln_choose`, `erf`, `erfc`, `erfcx`, `erfc_inv`,
-//! regularized incomplete gamma (`igamma`/`P`, `igammac`/`Q`, `ln_P`, `ln_Q`, inverses),
+//! `factorial`, `pochhammer`, `ln_factorial`, `ln_choose`, `erf`, `erfc`, `erfcx`, `erf_inv`,
+//! `erfc_inv`, Faddeeva `faddeeva_w`, normalized `voigt_profile`, Dawson's integral `dawson`,
+//! `erfi`, regularized incomplete gamma (`igamma`/`P`, `igammac`/`Q`, `ln_P`, `ln_Q`, inverses),
 //! regularized incomplete beta (`ibeta`/`I_x(a, b)`, two-component `reg_beta_xy`,
 //! `ln_reg_beta_xy`, inverses), integer-order, exponentially scaled, real-order, and spherical
 //! Bessel functions (`bessel_j`, `bessel_y`, `bessel_i`, `bessel_k`, `bessel_i_scaled`,
@@ -14,6 +15,7 @@
 pub mod bessel;
 pub(crate) mod dd;
 pub mod erf;
+pub mod faddeeva;
 pub mod gamma;
 pub mod hypergeom;
 pub mod inc_beta;
@@ -25,7 +27,8 @@ pub use bessel::{
     bessel_i, bessel_i_nu, bessel_i_nu_scaled, bessel_i_scaled, bessel_j, bessel_j_nu, bessel_k, bessel_k_nu, bessel_k_nu_scaled, bessel_k_scaled,
     bessel_y, bessel_y_nu, spherical_bessel_i, spherical_bessel_j, spherical_bessel_k, spherical_bessel_y,
 };
-pub use erf::{erf, erfc, erfc_inv, erfcx, norm_isf_raw, norm_ppf_raw};
+pub use erf::{erf, erf_inv, erfc, erfc_inv, erfcx, norm_isf_raw, norm_ppf_raw};
+pub use faddeeva::{dawson, erfi, faddeeva_w, voigt_profile};
 pub use gamma::{
     aln1p_minus_arg, beta, deviance_bd0, digamma, factorial, gamma, ln_beta, ln_choose, ln_factorial, ln_gamma, ln_gamma_sign, pochhammer, polygamma,
     stirling_err, trigamma,

@@ -1,0 +1,631 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/dlmf_faddeeva_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 120-dps mpmath reference values for DLMF Ch. 7 Faddeeva w(z), normalized Voigt profile, Dawson's integral F(x), erfi(x), and erf_inv(x) (R43.3).",
+  "cases": [
+    {
+      "id": "dawson_tiny_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 1e-06
+      },
+      "expected": 9.9999999999933334e-07,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 0.25
+      },
+      "expected": 0.23983916356289822,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 0.5
+      },
+      "expected": 0.42443638350202229,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_peak_0_924138873",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 0.924138873
+      },
+      "expected": 0.54104422463518165,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_2_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 2.0
+      },
+      "expected": 0.30134038892379195,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_neg_5_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": -5.0
+      },
+      "expected": -0.10213407442427684,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_10_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 10.0
+      },
+      "expected": 0.050253847187598531,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "dawson_1000_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_dawson",
+      "inputs": {
+        "x": 1000.0
+      },
+      "expected": 0.00050000025000037501,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erfi_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erfi",
+      "inputs": {
+        "x": 1e-06
+      },
+      "expected": 1.1283791670958888e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erfi_0_4",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erfi",
+      "inputs": {
+        "x": 0.4
+      },
+      "expected": 0.47662463965133967,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erfi_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erfi",
+      "inputs": {
+        "x": 1.0
+      },
+      "expected": 1.6504257587975428,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erfi_neg_3_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erfi",
+      "inputs": {
+        "x": -3.5
+      },
+      "expected": -35282.287715171682,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erfi_10_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erfi",
+      "inputs": {
+        "x": 10.0
+      },
+      "expected": 1.5243074227086696e+42,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erfi_26_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erfi",
+      "inputs": {
+        "x": 26.5
+      },
+      "expected": 2.0501652832248794e+303,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "erf_inv_1e_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erf_inv",
+      "inputs": {
+        "x": 1e-09
+      },
+      "expected": 8.8622692545275803e-10,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erf_inv_0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erf_inv",
+      "inputs": {
+        "x": 0.25
+      },
+      "expected": 0.2253120550121781,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erf_inv_neg_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erf_inv",
+      "inputs": {
+        "x": -0.5
+      },
+      "expected": -0.47693627620446988,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erf_inv_0_75",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erf_inv",
+      "inputs": {
+        "x": 0.75
+      },
+      "expected": 0.81341984759761854,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erf_inv_0_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erf_inv",
+      "inputs": {
+        "x": 0.9
+      },
+      "expected": 1.1630871536766743,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "erf_inv_near_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_erf_inv",
+      "inputs": {
+        "x": 0.999999999999
+      },
+      "expected": 5.042031898572696,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "faddeeva_w_tiny_origin",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 1e-10,
+        "y": 1e-10
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 0.99999999988716204,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "im",
+          "expected": 1.1283791668955126e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_small_y_1e_12_x0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 0.5,
+        "y": 1e-12
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 0.7788007830707554,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.47892517290026465,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_small_y_1e_12_x5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 5.0,
+        "y": 1e-12
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 1.3912024316177873e-11,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.11524596183093659,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_small_y_1e_12_x10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 10.0,
+        "y": 1e-12
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 5.7287175622393081e-15,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.056705394232887597,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_small_y_1e_12_x30",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 30.0,
+        "y": 1e-12
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 6.2792502413109351e-16,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.018816784868660726,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_moderate_1_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 1.0,
+        "y": 1.0
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 0.30474420525691259,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.20821893820283163,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_neg_x_2_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": -2.0,
+        "y": 0.5
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 0.10335882374136666,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "im",
+          "expected": -0.28478588475009375,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_seam_1_2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 1.0,
+        "y": 2.5
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 0.18813932411145726,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.067024456052157594,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_large_10_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 10.0,
+        "y": 10.0
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 0.028279467454232456,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "im",
+          "expected": 0.028138433276336895,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "faddeeva_w_asymptotic_1e6_1e3",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_faddeeva_w",
+      "inputs": {
+        "x": 1000000.0,
+        "y": 1000.0
+      },
+      "assertions": [
+        {
+          "name": "re",
+          "expected": 5.6418901935958319e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "im",
+          "expected": 5.6418901935901906e-07,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "voigt_balanced_0_1_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_voigt_profile",
+      "inputs": {
+        "x": 0.0,
+        "sigma": 1.0,
+        "gamma": 1.0
+      },
+      "expected": 0.20870928052036769,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "voigt_balanced_2_5_1_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_voigt_profile",
+      "inputs": {
+        "x": 2.5,
+        "sigma": 1.0,
+        "gamma": 1.0
+      },
+      "expected": 0.062686410775299364,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "voigt_gaussian_dominated",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_voigt_profile",
+      "inputs": {
+        "x": 3.0,
+        "sigma": 1.5,
+        "gamma": 1e-12
+      },
+      "expected": 0.035993977675498307,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "voigt_lorentzian_dominated",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_voigt_profile",
+      "inputs": {
+        "x": 1.5,
+        "sigma": 0.01,
+        "gamma": 5.0
+      },
+      "expected": 0.058405340160243666,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "voigt_pure_gaussian",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_voigt_profile",
+      "inputs": {
+        "x": -1.25,
+        "sigma": 0.75,
+        "gamma": 0.0
+      },
+      "expected": 0.13263618505699826,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "voigt_pure_lorentzian",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_faddeeva_oracles.py#mp_voigt_profile",
+      "inputs": {
+        "x": 4.0,
+        "sigma": 0.0,
+        "gamma": 2.0
+      },
+      "expected": 0.031830988618379068,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    }
+  ]
+}
