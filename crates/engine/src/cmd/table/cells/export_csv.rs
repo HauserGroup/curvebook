@@ -98,11 +98,8 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
         (export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?, warns, excluded_count)
     } else if let Some(res) = doc.result_sheet(&id) {
         if p.excluded_mode.is_some() {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                "`excluded_mode` applies only to data sheets, not result sheets",
-            )
-            .with_details(json!({ "pointer": "/excluded_mode", "sheet_id": id.as_str() })));
+            return Err(EngineError::with_code(ErrorCode::BadInput, "`excluded_mode` applies only to data sheets, not result sheets")
+                .with_details(json!({ "pointer": "/excluded_mode", "sheet_id": id.as_str() })));
         }
         if p.include_column_titles == Some(false) {
             return Err(EngineError::with_code(

@@ -655,9 +655,7 @@ fn render_producer_provenance_section(
             }
             FormCtx::workspace(row, tokens, meta).record_visible(
                 &dismiss_resp,
-                FrameInspectEntryInput::new(&dismiss_wid, "button", "Dismiss")
-                    .enabled(ctx_in.enabled)
-                    .disabled_reason(modal_disabled_reason),
+                FrameInspectEntryInput::new(&dismiss_wid, "button", "Dismiss").enabled(ctx_in.enabled).disabled_reason(modal_disabled_reason),
             );
             if ctx_in.enabled && dismiss_resp.clicked() {
                 row.data_mut(|d| d.insert_temp(dismiss_id, true));

@@ -122,10 +122,7 @@ impl StudySourceRef {
         {
             let prev = *col;
             let deleted_id = sheet_id.as_str().to_owned();
-            *self = Self::Broken {
-                previous_col: prev,
-                reason: Some(format!("referenced sheet `{deleted_id}` was deleted")),
-            };
+            *self = Self::Broken { previous_col: prev, reason: Some(format!("referenced sheet `{deleted_id}` was deleted")) };
         }
     }
 

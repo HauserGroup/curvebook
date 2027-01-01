@@ -270,6 +270,13 @@ fn remap_after_insert_columns(
         }
     }
     shift_outbound_live_links_on_insert_column(doc, target_sheet_id, insert_idx, pre_src_titles);
+    for gs in &mut doc.graph_sheets {
+        if gs.spec.series.is_empty()
+            && let Some(caption) = &mut gs.spec.caption
+        {
+            caption.map_group_columns(target_sheet_id, |c| Some(if c >= insert_idx { c.saturating_add(1) } else { c }));
+        }
+    }
     Ok(convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols, source_meta))
 }
 

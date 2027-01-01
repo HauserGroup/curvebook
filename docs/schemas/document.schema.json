@@ -1510,9 +1510,6 @@
           "type": "array"
         }
       },
-      "required": [
-        "spans"
-      ],
       "title": "FigureCaptionSpec",
       "type": "object"
     },

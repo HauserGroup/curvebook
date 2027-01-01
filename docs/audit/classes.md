@@ -19,6 +19,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [export-fidelity](#export-fidelity) | `open` | Every exported file preserves the source's values, styling, text, and physical size — or warns what it dropped — and every interchange export reopens intact |
 | [save-and-reopen](#save-and-reopen) | `open` | Anything CurveBook saves reopens with the same data, links, and figures, older versions migrate without changing meaning, and saves never misreport disk state or resurrect discarded edits |
 | [locale-fidelity](#locale-fidelity) | `open` | Under every locale and script, entering, pasting, replacing, converting, and reading numbers or Unicode/RTL text preserves exact values and characters without 1,000× corruption or split graphemes |
+| [design-principles](#design-principles) | `partial` | Surfaces, commands, schemas, and UI controls adhere to CurveBook's design principles (`DP1`–`DP7`, `I1`–`I9`, `SP1`–`SP8`, `VP1`–`VP8`, `AGENTS.md`, `pitfalls.md`) with zero silent option drops, closed typed schemas, safe metadata remapping, frozen/modal guards, and locale-consistent hints |
 
 ## table-edits
 
@@ -173,3 +174,13 @@ Under both dot-decimal and comma-decimal locales and across non-ASCII/RTL/combin
 | `CB-1424` `table.setVariableRole` shifts `1.500` to `1.5` and drops `2,5` · `CB-1425` grid edit over text cell leaves typed numbers as text | `ce0a6c415` |
 
 **Extend:** `crates/engine/tests/core_suite/data_ingestion_locale_matrix.rs`, `crates/text/tests/text_suite/rich_text_edit.rs`, and `crates/ui-egui/tests/ui_shell_suite/i18n_theme.rs`.
+
+## design-principles
+
+Surfaces, commands, schemas, and UI controls adhere to CurveBook's design principles (`DP1`–`DP7`, `I1`–`I9`, `SP1`–`SP8`, `VP1`–`VP8`, `AGENTS.md`, `pitfalls.md`): public commands reject inapplicable mode/target options, contradictory parameters, and unknown nested keys with typed `BadInput` without pushing no-op undo steps; persisted metadata (`study_design`, `caption`) survives table edits/conversions/deletes cleanly and exposes typed closed non-negative JSON schemas; and UI controls enforce frozen-sheet write guards, modal-state gating, `I4.1` single primary action per panel, `I5.9` disabled tooltips + `disabled_reason`, and locale-consistent numeric hints.
+
+| Known bugs | Prove on |
+|---|---|
+| `v0.5.0..HEAD` deviations (`F1`–`F15`): `study_design` dropped on convert/replace/simulate and unpoisoned on `sheet.delete`; inapplicable export/CSV/caption/survival/randomize options silently ignored; `caption` rename index-space bug; untyped `FigureCaptionSpec`/opaque `setStudyDesign` schemas; frozen-sheet bypass in `mv_formula_confirm`; unregistered raw `small_button` and missing modal `disabled_reason` in `results_interpret`/`study_design_panel`; duplicate `Primary` button in MV studio; hardcoded dot hint in `confidence_control` | `aff264d12` |
+
+**Guard (`partial` — scoped to `v0.5.0..HEAD`; pre-`v0.5.0` surfaces intentionally left out):** `crates/engine/tests/core_suite/design_principles_guard.rs` (7 tests, 0.01s) and `crates/ui-egui/tests/ui_shell_suite/design_principles_ui_guard.rs` (4 tests, 0.08s; [run of 2027-01-01](runs/2027-01-01-design-principles.md)). Known gaps left for maintainer decision or follow-up: pre-`v0.5.0` surfaces, CLI/MCP exposure of new `v0.5.0..HEAD` export flags, `catalog.tsv` localization of newly added `v0.5.0..HEAD` UI panels, and per-frame `compile_graph` caching in `caption_section.rs`.

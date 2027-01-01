@@ -798,7 +798,7 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
     let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let downstream_formulas = collect_downstream_mv_formulas(doc, id);
         let downstream_role_names = collect_downstream_mv_role_names(doc, id);
-        let (old_mv_titles, col_renames, row_renames, updated): (Option<Vec<String>>, Vec<(usize, String)>, Vec<(String, String)>, usize) = {
+        let (old_mv_titles, col_renames, row_renames, updated) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             let mut col_renames: Vec<(usize, String)> = Vec::new();
             let mut row_renames: Vec<(String, String)> = Vec::new();
@@ -892,7 +892,11 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             for gs in &mut doc.graph_sheets {
                 if let Some(caption) = &mut gs.spec.caption {
                     for (col, new_title) in &col_renames {
-                        caption.rename_group_label(id, *col, new_title);
+                        let plotted_idx =
+                            if gs.spec.series.is_empty() { Some(*col) } else { gs.spec.series.iter().position(|s| s.data_set_index == *col) };
+                        if let Some(g_idx) = plotted_idx {
+                            caption.rename_group_label(id, g_idx, new_title);
+                        }
                     }
                 }
             }

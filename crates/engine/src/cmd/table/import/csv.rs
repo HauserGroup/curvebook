@@ -354,6 +354,11 @@ fn import_replace_linked_csv(
     let archetype = empty_archetype_for_linked_replace(kind, *subcolumn_mode)?;
     let mut imported = DataSheet::new(id.clone(), title, archetype)?;
     imported.info_sheet_id = info_id.cloned();
+    if let Some(mut sd) = doc.data_sheet(id).and_then(|ds| ds.study_design.clone()) {
+        let new_cols = imported.archetype.column_count();
+        sd.map_columns(|c| (c < new_cols).then_some(c));
+        imported.study_design = Some(sd);
+    }
 
     let mut source = LinkSource::ExternalDelimitedFile {
         path: path.to_owned(),
@@ -495,6 +500,11 @@ pub(super) fn import_into_existing_sheet(
             imported.info_sheet_id = info_id;
             None
         };
+        if let Some(mut sd) = previous_ds.as_ref().and_then(|ds| ds.study_design.clone()) {
+            let new_cols = imported.archetype.column_count();
+            sd.map_columns(|c| (c < new_cols).then_some(c));
+            imported.study_design = Some(sd);
+        }
         let after_for_remap = previous_ds.is_some().then(|| imported.clone());
         if let Some(slot) = doc.data_sheet_mut(id) {
             *slot = imported;

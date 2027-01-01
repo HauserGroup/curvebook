@@ -12,9 +12,7 @@
 //!    range hint using the active locale's decimal separator (`0,01–99,99` under German locale).
 
 use crate::prelude::*;
-use curvebook_doc::{
-    Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole,
-};
+use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole};
 use curvebook_ui_egui::egui_shell::driver::extract_rendered_text_runs;
 use curvebook_ui_egui::egui_shell::trailing_studio::check_formula_overwrite_target;
 
@@ -43,10 +41,7 @@ fn mv_app_with_entered_data(frozen: bool) -> UiApp {
 fn dp_ui_guard_formula_overwrite_confirm_respects_frozen_sheet() {
     let app_frozen = mv_app_with_entered_data(true);
     let target = check_formula_overwrite_target(app_frozen.document(), &SheetId::new("mv-dp"), Some(1), None, "Value * 2", false);
-    assert!(
-        target.is_none(),
-        "check_formula_overwrite_target must return None on a frozen sheet (Pitfall #34), got {target:?}"
-    );
+    assert!(target.is_none(), "check_formula_overwrite_target must return None on a frozen sheet (Pitfall #34), got {target:?}");
 }
 
 #[test]
@@ -59,7 +54,9 @@ fn dp_ui_guard_results_provenance_dismiss_is_registered_and_modal_gated() {
     }
     doc.add_data_sheet(DataSheet::new(SheetId::new("c1"), "C1", TableArchetype::Column(col)).unwrap()).unwrap();
     let mut session = Session::from_document(doc);
-    session.execute("stats.run", json!({ "sheet_id": "t-leg", "source_sheet_id": "c1", "kind": "unpaired_t", "selected_data_sets": [0, 1] })).unwrap();
+    session
+        .execute("stats.run", json!({ "sheet_id": "t-leg", "source_sheet_id": "c1", "kind": "unpaired_t", "selected_data_sets": [0, 1] }))
+        .unwrap();
     // Clear producer_revision (legacy file with unknown build) so provenance advisories render.
     let mut doc2 = session.document().clone();
     let rs_id = doc2.result_sheets[0].id.as_str().to_owned();
@@ -84,18 +81,10 @@ fn dp_ui_guard_results_provenance_dismiss_is_registered_and_modal_gated() {
     );
     driver.run_settled();
 
-    let has_advisory = driver
-        .frame_meta()
-        .entries
-        .iter()
-        .any(|e| e.widget_id.starts_with("inspector.results.provenance_advisory."));
+    let has_advisory = driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("inspector.results.provenance_advisory."));
     assert!(has_advisory, "expected at least one provenance advisory to render for v0.4.0 producer_revision");
 
-    let dismiss_entry = driver
-        .frame_meta()
-        .entries
-        .iter()
-        .find(|e| e.widget_id == "inspector.results.provenance_dismiss.0");
+    let dismiss_entry = driver.frame_meta().entries.iter().find(|e| e.widget_id == "inspector.results.provenance_dismiss.0");
     let Some(entry) = dismiss_entry else {
         panic!("Pitfall #16 / I5.9 violation: provenance advisory Dismiss button is not registered in FrameInspectMeta");
     };
@@ -117,7 +106,9 @@ fn dp_ui_guard_confidence_control_hint_uses_locale_decimal_separator() {
     }
     doc.add_data_sheet(DataSheet::new(SheetId::new("c1"), "C1", TableArchetype::Column(col)).unwrap()).unwrap();
     let mut session = Session::from_document(doc);
-    session.execute("stats.run", json!({ "sheet_id": "t-leg", "source_sheet_id": "c1", "kind": "unpaired_t", "selected_data_sets": [0, 1] })).unwrap();
+    session
+        .execute("stats.run", json!({ "sheet_id": "t-leg", "source_sheet_id": "c1", "kind": "unpaired_t", "selected_data_sets": [0, 1] }))
+        .unwrap();
     let rs_id = session.document().result_sheets[0].id.as_str().to_owned();
 
     let mut app = UiApp::from_session(session);
@@ -147,8 +138,41 @@ fn dp_ui_guard_confidence_control_hint_uses_locale_decimal_separator() {
 
     let rendered_texts = extract_rendered_text_runs(driver.clipped_shapes());
     let has_dot_hint = rendered_texts.iter().any(|t| t.full_text.contains("0.01\u{2013}99.99"));
+    let has_comma_hint = rendered_texts.iter().any(|t| t.full_text.contains("0,01\u{2013}99,99"));
     assert!(
-        !has_dot_hint,
-        "Pitfall #17 violation: ConfidenceLevelControl rendered dot-decimal hint '0.01–99.99' under German locale"
+        !has_dot_hint && has_comma_hint,
+        "Pitfall #17 violation: ConfidenceLevelControl must render comma-decimal hint '0,01–99,99' under German locale (has_dot_hint={has_dot_hint}, has_comma_hint={has_comma_hint})"
     );
+}
+
+#[test]
+fn dp_ui_guard_study_design_controls_carry_disabled_reason_under_modal() {
+    let mut app = mv_app_with_entered_data(false);
+    app.egui_views.launcher_open = false;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 2400.0, 1.0),
+        tokens,
+    );
+    driver.run_settled();
+    driver.click_widget_id("inspector.study_design.toggle").unwrap();
+    driver.run_settled();
+
+    // Activate a modal on the unfrozen sheet: all Study Design dropdowns & textboxes must carry disabled_reason (I5.9).
+    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::About;
+    driver.run_settled();
+
+    for wid in ["inspector.study_design.allocation", "inspector.study_design.quantity_label", "inspector.study_design.units"] {
+        let entry = driver.frame_meta().find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}` in FrameInspectMeta"));
+        assert!(
+            !entry.enabled && entry.disabled_reason.is_some(),
+            "I5.9 violation: `{wid}` must be disabled with disabled_reason while a modal is active (enabled={}, disabled_reason={:?})",
+            entry.enabled,
+            entry.disabled_reason
+        );
+    }
 }

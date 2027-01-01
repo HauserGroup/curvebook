@@ -335,6 +335,11 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
         if let Some(info_id) = before_ds.info_sheet_id.clone() {
             simulated.info_sheet_id = Some(info_id);
         }
+        if let Some(mut sd) = before_ds.study_design.clone() {
+            let new_cols = simulated.archetype.column_count();
+            sd.map_columns(|c| (c < new_cols).then_some(c));
+            simulated.study_design = Some(sd);
+        }
         let simulated_for_remap = simulated.clone();
         let slot = require_unfrozen_data_sheet_mut(doc, &id)?;
         *slot = simulated;
@@ -464,7 +469,7 @@ fn block_sizes_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema 
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum GroupSpecInput {
     Name(#[schemars(length(min = 1))] String),
     Weighted {

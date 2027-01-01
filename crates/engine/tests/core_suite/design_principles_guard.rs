@@ -35,93 +35,45 @@ fn seed_design_principles_session() -> Session {
             (
                 "Treatment",
                 Some(VariableRole::Categorical),
-                &[
-                    Cell::text("Ctrl"),
-                    Cell::text("Ctrl"),
-                    Cell::text("Ctrl"),
-                    Cell::text("Drug"),
-                    Cell::text("Drug"),
-                    Cell::text("Drug"),
-                ],
+                &[Cell::text("Ctrl"), Cell::text("Ctrl"), Cell::text("Ctrl"), Cell::text("Drug"), Cell::text("Drug"), Cell::text("Drug")],
             ),
             (
                 "Day",
                 Some(VariableRole::Categorical),
-                &[
-                    Cell::text("D1"),
-                    Cell::text("D2"),
-                    Cell::text("D3"),
-                    Cell::text("D1"),
-                    Cell::text("D2"),
-                    Cell::text("D3"),
-                ],
+                &[Cell::text("D1"), Cell::text("D2"), Cell::text("D3"), Cell::text("D1"), Cell::text("D2"), Cell::text("D3")],
             ),
             (
                 "Response",
                 Some(VariableRole::Continuous),
-                &[
-                    Cell::number(10.0),
-                    Cell::number(11.0),
-                    Cell::number(12.0),
-                    Cell::number(18.0),
-                    Cell::number(19.0),
-                    Cell::number(20.0),
-                ],
+                &[Cell::number(10.0), Cell::number(11.0), Cell::number(12.0), Cell::number(18.0), Cell::number(19.0), Cell::number(20.0)],
             ),
             (
                 "Time",
                 Some(VariableRole::Continuous),
-                &[
-                    Cell::number(5.0),
-                    Cell::number(8.0),
-                    Cell::number(12.0),
-                    Cell::number(7.0),
-                    Cell::number(10.0),
-                    Cell::number(15.0),
-                ],
+                &[Cell::number(5.0), Cell::number(8.0), Cell::number(12.0), Cell::number(7.0), Cell::number(10.0), Cell::number(15.0)],
             ),
             (
                 "Status",
                 Some(VariableRole::Continuous),
-                &[
-                    Cell::number(1.0),
-                    Cell::number(0.0),
-                    Cell::number(1.0),
-                    Cell::number(1.0),
-                    Cell::number(1.0),
-                    Cell::number(0.0),
-                ],
+                &[Cell::number(1.0), Cell::number(0.0), Cell::number(1.0), Cell::number(1.0), Cell::number(1.0), Cell::number(0.0)],
             ),
         ],
     ))
     .unwrap();
 
     // Column table for graph caption & column remap tests.
-    doc.add_data_sheet(col_sheet(
-        "col-1",
-        "Groups",
-        &[("Vehicle", &[10.0, 11.0, 12.0, 13.0]), ("Treated", &[18.0, 19.0, 20.0, 21.0])],
-    ))
-    .unwrap();
+    doc.add_data_sheet(col_sheet("col-1", "Groups", &[("Vehicle", &[10.0, 11.0, 12.0, 13.0]), ("Treated", &[18.0, 19.0, 20.0, 21.0])])).unwrap();
 
     // External reference table for StudySourceRef::Sheet delete-poisoning tests.
     doc.add_data_sheet(col_sheet("ref-1", "Reference", &[("Baseline", &[1.0, 2.0, 3.0])])).unwrap();
 
     let mut session = Session::from_document(doc);
-    session
-        .execute("analysis.run", json!({ "source_sheet_id": "col-1", "kind": "descriptive" }))
-        .expect("seed descriptive result");
-    session
-        .execute("graph.create", json!({ "data_sheet_id": "col-1" }))
-        .expect("seed graph");
-    session
-        .execute("layout.create", json!({ "title": "Layout 1" }))
-        .expect("seed layout");
+    session.execute("analysis.run", json!({ "source_sheet_id": "col-1", "kind": "descriptive" })).expect("seed descriptive result");
+    session.execute("graph.create", json!({ "data_sheet_id": "col-1" })).expect("seed graph");
+    session.execute("layout.create", json!({ "title": "Layout 1" })).expect("seed layout");
     let gs_id = session.document().graph_sheets[0].id.as_str().to_owned();
     let ls_id = session.document().layout_sheets[0].id.as_str().to_owned();
-    session
-        .execute("layout.addPanel", json!({ "sheet_id": ls_id, "graph_sheet_id": gs_id }))
-        .expect("add graph panel to layout");
+    session.execute("layout.addPanel", json!({ "sheet_id": ls_id, "graph_sheet_id": gs_id })).expect("add graph panel to layout");
     session
 }
 
@@ -161,13 +113,10 @@ fn dp_guard_figure_export_rejects_inapplicable_crop_margin_and_docx_empty_figure
                 params.as_object_mut().unwrap().insert(String::from("crop_to_content"), json!(c));
             }
             match session.execute(cmd_id, params) {
-                Ok(_) => failures.push(format!(
-                    "{cmd_id} silently accepted crop_margin_pt=6.0 with crop_to_content={crop_val:?}"
-                )),
-                Err(e) if e.code != ErrorCode::BadInput => failures.push(format!(
-                    "{cmd_id} rejected crop_margin_pt with {:?} instead of BadInput: {e}",
-                    e.code
-                )),
+                Ok(_) => failures.push(format!("{cmd_id} silently accepted crop_margin_pt=6.0 with crop_to_content={crop_val:?}")),
+                Err(e) if e.code != ErrorCode::BadInput => {
+                    failures.push(format!("{cmd_id} rejected crop_margin_pt with {:?} instead of BadInput: {e}", e.code))
+                }
                 Err(_) => {}
             }
         }
@@ -200,14 +149,9 @@ fn dp_guard_export_csv_on_result_sheet_rejects_inapplicable_datasheet_policies()
     let mut failures = Vec::new();
 
     for mode in ["marked", "blank", "plain_value"] {
-        let res = session.execute(
-            "table.exportCsv",
-            json!({ "sheet_id": rs_id, "excluded_mode": mode, "return_bytes": true }),
-        );
+        let res = session.execute("table.exportCsv", json!({ "sheet_id": rs_id, "excluded_mode": mode, "return_bytes": true }));
         match res {
-            Ok(_) => failures.push(format!(
-                "table.exportCsv silently accepted excluded_mode=`{mode}` on ResultSheet `{rs_id}`"
-            )),
+            Ok(_) => failures.push(format!("table.exportCsv silently accepted excluded_mode=`{mode}` on ResultSheet `{rs_id}`")),
             Err(e) if e.code != ErrorCode::BadInput => {
                 failures.push(format!("table.exportCsv returned {:?} instead of BadInput for excluded_mode=`{mode}`", e.code));
             }
@@ -215,14 +159,9 @@ fn dp_guard_export_csv_on_result_sheet_rejects_inapplicable_datasheet_policies()
         }
     }
 
-    let res_titles = session.execute(
-        "table.exportCsv",
-        json!({ "sheet_id": rs_id, "include_column_titles": false, "return_bytes": true }),
-    );
+    let res_titles = session.execute("table.exportCsv", json!({ "sheet_id": rs_id, "include_column_titles": false, "return_bytes": true }));
     match res_titles {
-        Ok(_) => failures.push(format!(
-            "table.exportCsv silently accepted include_column_titles=false on ResultSheet `{rs_id}`"
-        )),
+        Ok(_) => failures.push(format!("table.exportCsv silently accepted include_column_titles=false on ResultSheet `{rs_id}`")),
         Err(e) if e.code != ErrorCode::BadInput => {
             failures.push(format!("table.exportCsv returned {:?} instead of BadInput for include_column_titles=false", e.code));
         }
@@ -241,10 +180,7 @@ fn dp_guard_nested_unknown_keys_and_contradictory_survival_status_rejected() {
     let study_cases = [
         ("StudyDeclaration", json!({ "allocation": { "kind": "column", "col": 0 }, UNKNOWN_KEY: true })),
         ("StudySourceRef", json!({ "allocation": { "kind": "column", "col": 0, UNKNOWN_KEY: 1 } })),
-        (
-            "StudyNormalizationBasis",
-            json!({ "normalization_basis": { "kind": "custom", "description": "raw", UNKNOWN_KEY: "x" } }),
-        ),
+        ("StudyNormalizationBasis", json!({ "normalization_basis": { "kind": "custom", "description": "raw", UNKNOWN_KEY: "x" } })),
     ];
     for (label, sd_json) in study_cases {
         let res = session.execute("table.setStudyDesign", json!({ "sheet_id": "mv-1", "study_design": sd_json }));
@@ -292,18 +228,30 @@ fn dp_guard_nested_unknown_keys_and_contradictory_survival_status_rejected() {
                 contra_p.as_object_mut().unwrap().insert(k.clone(), v.clone());
             }
             match session.execute("analysis.run", contra_p) {
-                Ok(_) => failures.push(format!(
-                    "analysis.run ({kind}) silently accepted contradictory status_codes + {legacy_key}"
-                )),
+                Ok(_) => failures.push(format!("analysis.run ({kind}) silently accepted contradictory status_codes + {legacy_key}")),
                 Err(e) if e.code != ErrorCode::BadInput => {
-                    failures.push(format!(
-                        "analysis.run ({kind}) returned {:?} instead of BadInput for status_codes + {legacy_key}",
-                        e.code
-                    ));
+                    failures.push(format!("analysis.run ({kind}) returned {:?} instead of BadInput for status_codes + {legacy_key}", e.code));
                 }
                 Err(_) => {}
             }
         }
+    }
+
+    // 3. table.randomizeGroups nested unknown key inside GroupSpecInput::Weighted (F12).
+    let rand_res = session.execute(
+        "table.randomizeGroups",
+        json!({
+            "groups": [{ "label": "Control", "weight": 1, UNKNOWN_KEY: 42 }, "Treated"],
+            "subject_count": 4,
+            "seed": 1
+        }),
+    );
+    match rand_res {
+        Ok(_) => failures.push(String::from("table.randomizeGroups silently accepted unknown nested key in Weighted group")),
+        Err(e) if e.code != ErrorCode::BadInput => {
+            failures.push(format!("table.randomizeGroups returned {:?} instead of BadInput for unknown nested key", e.code));
+        }
+        Err(_) => {}
     }
 
     assert!(failures.is_empty(), "Nested unknown-key / contradictory param failures:\n{}", failures.join("\n"));
@@ -316,9 +264,7 @@ fn dp_guard_graph_edit_caption_inapplicable_params_and_noop_undo() {
     let mut failures = Vec::new();
 
     // Seed caption first.
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "init_auto" }))
-        .expect("init_auto");
+    session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "init_auto" })).expect("init_auto");
 
     // 1. Inapplicable params per action must be rejected with BadInput.
     let bad_combos: &[(&str, serde_json::Value)] = &[
@@ -355,9 +301,7 @@ fn dp_guard_graph_edit_caption_inapplicable_params_and_noop_undo() {
 
     // 2. No-op actions must not mutate document or push undo snapshots (Pitfall #28).
     let undo_before_sync = session.undo_depth();
-    let sync_out = session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "sync" }))
-        .expect("idempotent sync");
+    let sync_out = session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "sync" })).expect("idempotent sync");
     if session.undo_depth() != undo_before_sync || sync_out.mutated {
         failures.push(format!(
             "no-op graph.editCaption `sync` mutated/pushed undo (mutated={}, undo {} -> {})",
@@ -367,13 +311,9 @@ fn dp_guard_graph_edit_caption_inapplicable_params_and_noop_undo() {
         ));
     }
 
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "reset" }))
-        .expect("first reset");
+    session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "reset" })).expect("first reset");
     let undo_before_reset2 = session.undo_depth();
-    let reset2_out = session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "reset" }))
-        .expect("second reset");
+    let reset2_out = session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "reset" })).expect("second reset");
     if session.undo_depth() != undo_before_reset2 || reset2_out.mutated {
         failures.push(format!(
             "no-op graph.editCaption `reset` on already-automatic caption mutated/pushed undo (mutated={}, undo {} -> {})",
@@ -403,36 +343,20 @@ fn dp_guard_study_design_survives_archetype_convert_and_poisons_deleted_sheet() 
         }),
         ..StudyDeclaration::default()
     };
-    session
-        .execute("table.setStudyDesign", json!({ "sheet_id": "mv-1", "study_design": decl }))
-        .expect("set study design");
+    session.execute("table.setStudyDesign", json!({ "sheet_id": "mv-1", "study_design": decl })).expect("set study design");
 
     // 2. Delete external sheet ref-1 -> StudySourceRef::Sheet bindings must be poisoned to Broken (Pitfall #35).
-    session
-        .execute("sheet.delete", json!({ "sheet_id": "ref-1", "cascade": false }))
-        .expect("delete ref-1");
-    let sd_after_delete = session
-        .document()
-        .data_sheet(&SheetId::new("mv-1"))
-        .and_then(|ds| ds.study_design.as_ref())
-        .cloned();
+    session.execute("sheet.delete", json!({ "sheet_id": "ref-1", "cascade": false })).expect("delete ref-1");
+    let sd_after_delete = session.document().data_sheet(&SheetId::new("mv-1")).and_then(|ds| ds.study_design.as_ref()).cloned();
     match sd_after_delete {
         None => failures.push(String::from("study_design disappeared after deleting external sheet ref-1")),
         Some(sd) => {
             if !matches!(sd.reference_group, Some(StudySourceRef::Broken { .. })) {
-                failures.push(format!(
-                    "sheet.delete did not poison reference_group StudySourceRef::Sheet to Broken: {:?}",
-                    sd.reference_group
-                ));
+                failures.push(format!("sheet.delete did not poison reference_group StudySourceRef::Sheet to Broken: {:?}", sd.reference_group));
             }
-            if !matches!(
-                sd.normalization_basis,
-                Some(StudyNormalizationBasis::Reference { source: StudySourceRef::Broken { .. } })
-            ) {
-                failures.push(format!(
-                    "sheet.delete did not poison normalization_basis StudySourceRef::Sheet to Broken: {:?}",
-                    sd.normalization_basis
-                ));
+            if !matches!(sd.normalization_basis, Some(StudyNormalizationBasis::Reference { source: StudySourceRef::Broken { .. } })) {
+                failures
+                    .push(format!("sheet.delete did not poison normalization_basis StudySourceRef::Sheet to Broken: {:?}", sd.normalization_basis));
             }
         }
     }
@@ -444,20 +368,11 @@ fn dp_guard_study_design_survives_archetype_convert_and_poisons_deleted_sheet() 
         units: Some(String::from("AU")),
         ..StudyDeclaration::default()
     };
+    session.execute("table.setStudyDesign", json!({ "sheet_id": "col-1", "study_design": col_decl })).expect("set study design on col-1");
     session
-        .execute("table.setStudyDesign", json!({ "sheet_id": "col-1", "study_design": col_decl }))
-        .expect("set study design on col-1");
-    session
-        .execute(
-            "table.convertArchetype",
-            json!({ "sheet_id": "col-1", "target_kind": "MultipleVariables", "allow_lossy": true }),
-        )
+        .execute("table.convertArchetype", json!({ "sheet_id": "col-1", "target_kind": "MultipleVariables", "allow_lossy": true }))
         .expect("convert col-1 to MultipleVariables");
-    let sd_after_convert = session
-        .document()
-        .data_sheet(&SheetId::new("col-1"))
-        .and_then(|ds| ds.study_design.as_ref())
-        .cloned();
+    let sd_after_convert = session.document().data_sheet(&SheetId::new("col-1")).and_then(|ds| ds.study_design.as_ref()).cloned();
     match sd_after_convert {
         None => failures.push(String::from("table.convertArchetype silently dropped DataSheet.study_design")),
         Some(sd) => {
@@ -470,6 +385,25 @@ fn dp_guard_study_design_survives_archetype_convert_and_poisons_deleted_sheet() 
         }
     }
 
+    // 4. Overwrite via table.importCsv (replace: true) and table.simulateXy must preserve study_design (F13).
+    session.execute("sheet.createData", json!({ "sheet_id": "xy-sd", "kind": "xy", "cols": 2, "rows": 4 })).expect("create xy-sd");
+    session
+        .execute(
+            "table.setStudyDesign",
+            json!({ "sheet_id": "xy-sd", "study_design": { "allocation": { "kind": "column", "col": 0 }, "units": "nM" } }),
+        )
+        .expect("set study_design on xy-sd");
+    session
+        .execute("table.importCsv", json!({ "sheet_id": "xy-sd", "replace": true, "csv": "X,Y\n1,2\n3,4\n" }))
+        .expect("importCsv replace on xy-sd");
+    if session.document().data_sheet(&SheetId::new("xy-sd")).and_then(|d| d.study_design.as_ref()).is_none() {
+        failures.push(String::from("table.importCsv (replace: true) silently dropped DataSheet.study_design"));
+    }
+    session.execute("table.simulateXy", json!({ "sheet_id": "xy-sd", "row_count": 5, "replicates": 2 })).expect("simulateXy overwrite on xy-sd");
+    if session.document().data_sheet(&SheetId::new("xy-sd")).and_then(|d| d.study_design.as_ref()).is_none() {
+        failures.push(String::from("table.simulateXy overwrite silently dropped DataSheet.study_design"));
+    }
+
     assert!(failures.is_empty(), "StudyDesign remap/poisoning failures:\n{}", failures.join("\n"));
 }
 
@@ -479,17 +413,11 @@ fn dp_guard_caption_group_binding_survives_column_insert_and_rename() {
     let gs_id = session.document().graph_sheets[0].id.as_str().to_owned();
     let mut failures = Vec::new();
 
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "init_auto" }))
-        .expect("init caption");
+    session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "init_auto" })).expect("init caption");
 
     // Rename column 0 ("Vehicle" -> "Control") and sync caption: group_count:0 must NOT be falsely poisoned to Broken.
-    session
-        .execute("table.setTitles", json!({ "sheet_id": "col-1", "col": 0, "title": "Control" }))
-        .expect("rename col 0");
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "sync" }))
-        .expect("sync caption after rename");
+    session.execute("table.setTitles", json!({ "sheet_id": "col-1", "col": 0, "title": "Control" })).expect("rename col 0");
+    session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "sync" })).expect("sync caption after rename");
 
     let cap_after_rename = session.document().graph_sheet(&SheetId::new(&gs_id)).unwrap().spec.caption.clone().unwrap();
     let g0_after_rename = cap_after_rename.spans.iter().find(|s| s.id == "group_count:0");
@@ -498,13 +426,11 @@ fn dp_guard_caption_group_binding_survives_column_insert_and_rename() {
         other => failures.push(format!("Renaming column 0 broke/corrupted caption group binding: {other:?}")),
     }
 
-    // Insert a column at index 0 -> old col 0 ("Control") shifts to col 1; its caption binding must remap to group_index 1.
-    session
-        .execute("table.insertColumn", json!({ "sheet_id": "col-1", "at_col": 0, "title": "Inserted" }))
-        .expect("insert col at 0");
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "sync" }))
-        .expect("sync caption after insert");
+    // Insert a column at index 0 -> col 1 is now "Control" (plotted as group_index 0) and col 2 is "Treated" (group_index 1).
+    session.execute("table.insertColumn", json!({ "sheet_id": "col-1", "at_col": 0, "title": "Inserted" })).expect("insert col at 0");
+    // Now rename col 1 ("Control" -> "Ctrl") and sync: must update group_index 0, NOT group_index 1 ("Treated").
+    session.execute("table.setTitles", json!({ "sheet_id": "col-1", "col": 1, "title": "Ctrl" })).expect("rename shifted col 1");
+    session.execute("graph.editCaption", json!({ "sheet_id": gs_id, "action": "sync" })).expect("sync caption after insert + rename");
 
     let cap_after_insert = session.document().graph_sheet(&SheetId::new(&gs_id)).unwrap().spec.caption.clone().unwrap();
     let has_broken = cap_after_insert.spans.iter().any(|s| {
@@ -516,7 +442,7 @@ fn dp_guard_caption_group_binding_survives_column_insert_and_rename() {
     });
     if has_broken {
         failures.push(format!(
-            "Inserting a column at index 0 falsely poisoned intact caption group bindings: {:?}",
+            "Inserting a column at index 0 + renaming shifted col 1 falsely poisoned intact caption group bindings: {:?}",
             cap_after_insert.spans
         ));
     }
@@ -531,9 +457,8 @@ fn dp_guard_new_schemas_are_typed_closed_and_non_negative() {
 
     // 1. GraphSpec.caption must be a typed schema (not bare {"type": ["object", "null"]}).
     let caption_prop = doc_schema.pointer("/$defs/GraphSpec/properties/caption");
-    let is_opaque_caption = caption_prop.is_none_or(|v| {
-        v.get("properties").is_none() && v.get("$ref").is_none() && v.get("anyOf").is_none() && v.get("oneOf").is_none()
-    });
+    let is_opaque_caption =
+        caption_prop.is_none_or(|v| v.get("properties").is_none() && v.get("$ref").is_none() && v.get("anyOf").is_none() && v.get("oneOf").is_none());
     if is_opaque_caption {
         failures.push(format!("GraphSpec.caption schema is untyped/opaque: {caption_prop:?}"));
     }
@@ -542,10 +467,7 @@ fn dp_guard_new_schemas_are_typed_closed_and_non_negative() {
     for (name, ptr) in [
         ("fit_precision_classes", "/$defs/ResultSheet/properties/fit_precision_classes/items"),
         ("fitted_curve_support", "/$defs/ResultSheet/properties/fitted_curve_support/items"),
-        (
-            "extrapolated_midpoints",
-            "/$defs/ResultSheet/properties/fitted_curve_support/items/properties/extrapolated_midpoints/items",
-        ),
+        ("extrapolated_midpoints", "/$defs/ResultSheet/properties/fitted_curve_support/items/properties/extrapolated_midpoints/items"),
     ] {
         match doc_schema.pointer(ptr) {
             None => failures.push(format!("missing schema node at {ptr}")),

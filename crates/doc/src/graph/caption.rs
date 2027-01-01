@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{DocError, validate_title};
 use crate::ids::SheetId;
 use crate::result::CountingUnit;
-use crate::schema::{SchemaNode, array_schema, bool_schema, enum_schema, integer_schema, nullable_schema, object_schema, one_of_schema, ref_schema, string_schema};
+use crate::schema::{
+    SchemaNode, array_schema, bool_schema, enum_schema, integer_schema, nullable_schema, object_schema, one_of_schema, ref_schema, string_schema,
+};
 
 /// Bounded maximum number of spans inside a single [`FigureCaptionSpec`].
 pub const MAX_CAPTION_SPANS: usize = 128;
@@ -661,11 +663,7 @@ impl FigureCaptionSpec {
 fn caption_binding_target_schema() -> SchemaNode {
     one_of_schema(vec![
         object_schema(vec![("kind", enum_schema(&["graph"])), ("sheet_id", ref_schema("SheetId"))], &["kind", "sheet_id"], false),
-        object_schema(
-            vec![("kind", enum_schema(&["result"])), ("result_sheet_id", ref_schema("SheetId"))],
-            &["kind", "result_sheet_id"],
-            false,
-        ),
+        object_schema(vec![("kind", enum_schema(&["result"])), ("result_sheet_id", ref_schema("SheetId"))], &["kind", "result_sheet_id"], false),
         object_schema(
             vec![
                 ("kind", enum_schema(&["comparison"])),
@@ -780,8 +778,7 @@ fn caption_span_kind_schema() -> SchemaNode {
 
 /// Draft 2020-12 JSON Schema for [`FigureCaptionSpec`].
 pub(crate) fn figure_caption_spec_schema() -> SchemaNode {
-    let span_schema = object_schema(vec![("id", string_schema()), ("kind", caption_span_kind_schema())], &["id", "kind"], false)
-        .with_title("CaptionSpan");
-    object_schema(vec![("spans", array_schema(span_schema)), ("auto_generated", bool_schema())], &["spans"], false)
-        .with_title("FigureCaptionSpec")
+    let span_schema =
+        object_schema(vec![("id", string_schema()), ("kind", caption_span_kind_schema())], &["id", "kind"], false).with_title("CaptionSpan");
+    object_schema(vec![("spans", array_schema(span_schema)), ("auto_generated", bool_schema())], &[], false).with_title("FigureCaptionSpec")
 }
