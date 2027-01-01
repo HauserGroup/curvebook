@@ -1,7 +1,7 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 2 of 6, recording F1 during guard validation · updated 18:26:23 CET · deadline 22:08:12 CET  
-**So far:** baseline 00356144e · 1 found, 0 fixed  
+**Now:** step 2 of 6, recording F2 during guard validation · updated 18:27:48 CET · deadline 22:08:12 CET  
+**So far:** baseline 00356144e · 2 found, 0 fixed  
 **Decisions for you:** none
 
 ## Log
@@ -20,11 +20,17 @@
 
 - 18:26:23 `cargo test --offline --locked -p curvebook-engine --test core_suite export_fidelity_ -- --nocapture` ran 15 tests: 12 passed, 3 failed in 0.64s. F1 actual PNG pHYs: (360, 11811, 11811, 1); expected (360, 3543, 3543, 1).
 
+- 18:26:23 F2 confirmed in the same 15-test run. The first field remains result_id with include_column_titles false. The third failure was a fixture error (DPI is inapplicable to Office EMF); corrected the test input.
+
 ## Findings
 
 ### F1: Width-only raster export opens at the wrong print size
 
 P2. The public raster commands synthesize a physical width at the default 300 DPI before the shared resolution calculation. Export a 288 pt-wide layout with `export.png`, `width_px: 360` and no DPI. The PNG opens at 1.2 in wide in place of its 4 in source width. Open.
 
+
+### F2: Result CSV still starts with a header after disabling column titles
+
+P2. Run `table.exportCsv` on a result sheet with `include_column_titles: false`. The response echoes false, but the file starts with `result_id,analysis_title,record_type,…`. The same formatter serves CLI result exports. Open.
 
 ## Final report
