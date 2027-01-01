@@ -16,7 +16,9 @@
 //!   *SIAM Journal on Mathematical Analysis*, 10(4), 757-766.
 //! - DiDonato, A. R., & Morris, A. H. (1986). Computation of the incomplete gamma function ratios
 //!   and their inverse. *ACM TOMS*, 12(4), 377-393.
-//! - NIST DLMF §8.7, §8.9, §8.11.
+//! - Olver, F. W. J. et al. (Eds.). (2010). *NIST Handbook of Mathematical Functions* (NIST Digital
+//!   Library of Mathematical Functions): §8.7 (<https://dlmf.nist.gov/8.7>), §8.9
+//!   (<https://dlmf.nist.gov/8.9>), and §8.11 (<https://dlmf.nist.gov/8.11>).
 
 use crate::SafeClamp;
 use crate::error::MathError;

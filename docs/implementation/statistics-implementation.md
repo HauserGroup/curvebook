@@ -45,6 +45,20 @@ Never compute small upper-tail probabilities via `1.0 - cdf(x)` (which loses all
 - Sample variance, covariance, and ANOVA sums of squares use two-pass mean-centered Neumaier compensated summation (`curvebook_math::sum`) so NIST StRD stiffness benchmarks (`NumAcc1`–`NumAcc4`) match an exact-arithmetic `f64` oracle to LRE $\ge 14.5$ even when $\bar{x} / s > 10^8$; against the certified decimal values the SD LRE floor is relaxed to $\ge 9.2$ (`NumAcc3`) and $\ge 8.0$ (`NumAcc4`) because those inputs are not exactly representable in `f64` (tolerances documented in `crates/stats/tests/nist_strd.rs`).
 - Design matrices $X \in \mathbb{R}^{n \times p}$ use column-pivoted Householder QR (`qr_col_pivoted`) with explicit rank-deficiency detection (`|R_{kk}| \le \epsilon \cdot \max(n, p) \cdot |R_{00}|`), falling back cleanly to SVD pseudoinverse or reporting aliased/collinear predictors rather than dividing by zero.
 
+### 1.4 Special Functions Library (`crates/math/src/special/`)
+
+Pure-Rust, OS-free implementations of NIST Digital Library of Mathematical Functions (DLMF, <https://dlmf.nist.gov/>) special functions validated against independent high-precision `mpmath` oracles and cross-function mathematical identities (`crates/math/tests/math_suite/d1_dlmf_identities.rs`):
+
+- **Extended-precision arithmetic (`dd`):** Internal double-double (`Dd`) primitives shared across cancellation-sensitive special-function kernels.
+- **Gamma, beta, and polygamma (`gamma`, `inc_gamma`, `inc_beta`):** `ln_gamma`, `ln_gamma_sign`, `gamma`, `factorial`, `pochhammer`, `ln_factorial`, `ln_choose`, `ln_beta`, `beta`, `digamma`, `trigamma`, `polygamma`, and regularized incomplete gamma/beta functions and inverses (DLMF Ch. 5 & Ch. 8).
+- **Lambert *W* (`lambert_w`):** Real branches `lambert_w0` and `lambert_wm1` plus singularity-safe branch-offset evaluators `lambert_w0_branch_offset` and `lambert_wm1_branch_offset` near $-1/e$ (DLMF §4.13).
+- **Error, Faddeeva, Voigt, and Dawson functions (`erf`, `faddeeva`):** `erf`, `erfc`, `erfcx`, `erf_inv`, `erfc_inv`, complex Faddeeva `faddeeva_w`, normalized `voigt_profile`, Dawson's integral `dawson`, and imaginary error function `erfi` (DLMF Ch. 7).
+- **Exponential, sine, and cosine integrals (`expint`):** `expint_e1`, `expint_e1_scaled`, `expint_ei`, `expint_en`, `expint_en_scaled`, `sine_integral`, and `cosine_integral` (DLMF Ch. 6 & §8.19).
+- **Bessel functions (`bessel/`):** Integer-order (`integer`), exponentially scaled (`bessel_i_scaled`, `bessel_k_scaled`), arbitrary real-order (`real_order`: `bessel_j_nu`, `bessel_y_nu`, `bessel_i_nu`, `bessel_k_nu`, and scaled variants), and spherical Bessel functions (`spherical`: `spherical_bessel_j`, `spherical_bessel_y`, `spherical_bessel_i`, `spherical_bessel_k`) (DLMF Ch. 10).
+- **Classical orthogonal polynomials (`orthogonal`):** Legendre (`legendre_p`, `legendre_p_and_deriv`), Chebyshev (`chebyshev_t`, `chebyshev_u`, and Clenshaw evaluator `clenshaw_chebyshev`), generalized Laguerre (`laguerre_l`), and physicist/probabilist Hermite (`hermite_h`, `hermite_he`) (DLMF Ch. 18 & §3.11).
+- **Hypergeometric functions (`hypergeom`):** Confluent `hyp1f1` / `confluent_u` and Gauss `hyp2f1` (DLMF Ch. 13 & Ch. 15).
+- **Scoped work metering (`work_budget`):** Thread-local `with_math_work_budget` iteration metering across iterative kernels so untrusted DSL/formula inputs abort cleanly with `MathError::NotConverged` under tight budgets while leaving normal evaluations bit-identical.
+
 ---
 
 ## 2. Descriptive Statistics, Normality & Outlier Detection

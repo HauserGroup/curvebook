@@ -1,12 +1,12 @@
 //! Integer-order, exponentially scaled, real/fractional-order, and spherical Bessel functions in
 //! pure IEEE-754 `f64` (NIST DLMF Chapter 10).
 //!
-//! - [`integer`]: integer-order `J_n`, `Y_n`, `I_n`, `K_n` plus exponentially scaled
+//! - `integer`: integer-order `J_n`, `Y_n`, `I_n`, `K_n` plus exponentially scaled
 //!   `e^{-|x|} I_n(x)` ([`bessel_i_scaled`]) and `e^x K_n(x)` ([`bessel_k_scaled`]).
-//! - [`real_order`]: real/fractional-order `J_nu`, `Y_nu`, `I_nu`, `K_nu`, `e^{-|x|} I_nu(x)`,
+//! - `real_order`: real/fractional-order `J_nu`, `Y_nu`, `I_nu`, `K_nu`, `e^{-|x|} I_nu(x)`,
 //!   and `e^x K_nu(x)` via Steed's CF1/CF2, Temme's small-argument series, exact Wronskian
 //!   normalization, negative-order reflection, and Hankel large-argument asymptotics.
-//! - [`spherical`]: spherical Bessel functions `j_n`, `y_n`, `i_n`, `k_n` (DLMF §10.47, §10.49,
+//! - `spherical`: spherical Bessel functions `j_n`, `y_n`, `i_n`, `k_n` (DLMF §10.47, §10.49,
 //!   §10.51, §10.53).
 //!
 //! References:

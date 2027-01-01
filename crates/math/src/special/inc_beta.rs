@@ -6,7 +6,9 @@
 //! `nu = 10^8` in Student `t` or Snedecor `F`) suffer zero subtraction cancellation.
 //!
 //! References:
-//! - NIST DLMF §8.17 (Incomplete Beta Functions), 8.17.4 (symmetry), 8.17.22 (continued fraction).
+//! - Olver, F. W. J. et al. (Eds.). (2010). *NIST Handbook of Mathematical Functions* (NIST Digital
+//!   Library of Mathematical Functions): §8.17 Incomplete Beta Functions
+//!   (<https://dlmf.nist.gov/8.17>), §8.17.E4 (symmetry), §8.17.E22 (continued fraction).
 //! - DiDonato, A. R., & Morris, A. H. (1992). Algorithm 708: Significant digit computation of the
 //!   incomplete beta function ratios. *ACM TOMS*, 18(3), 360-373.
 //! - Cran, G. W., Martin, K. J., & Thomas, G. E. (1977). Algorithm AS 109: Inverse of the
