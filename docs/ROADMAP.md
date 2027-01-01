@@ -27,6 +27,8 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Scientific figures and comparisons** | [R38](#scientific-figures-and-comparisons-r38) | R38.1–2 and R38.43–44 alongside R39 | R38.1–17 and R38.35–44 before 1.0, R38.18–34 in 1.x |
 | **Scientific and everyday foundations** | [R39](#scientific-and-desktop-foundations-r39) | Independent entry points and shared R38 contracts | R39.27 before 1.0 |
 | **Additive capabilities** | [R40](#additive-capabilities-r40) and [R26.12](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Named producers per item | 1.x |
+| **Publication typography & micro-craft** | [R41](#publication-typography-and-rendering-micro-craft-r41) (`R41.1`–`R41.9`) | Independent (`R41.1` soft-precedes `R41.6`; `R41.5` coordinates with `R38.5`/`R38.9`) | R41.1–5 before 1.0, R41.6–9 in 1.x |
+| **Performance & responsiveness micro-craft** | [R42](#performance-and-responsiveness-micro-craft-r42) (`R42.1`–`R42.7`) | Independent (`R42.3` coordinates with `R38.5`/`R38.6`) | R42.1–4 before 1.0, R42.5–7 in 1.x |
 | **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | R38.17 and R39.27 | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
@@ -1011,6 +1013,121 @@ Owner: open · Status: todo · Depends on: R39.2 · Gate: 1.x · Owns: CE-B24
 Owner: open · Status: todo · Depends on: R39.3 · Gate: 1.x · Owns: EW-B57, EW-B58, EW-B59
 
 - [ ] Check range and subset selection, headers and multi-file provenance against individual exports. Keep aggregation headless.
+
+---
+
+## Publication typography and rendering micro-craft (R41)
+
+Small, self-contained publication-craft PRs (~100–350 LOC each) that build on CurveBook's existing `EqualArea` markers, OpenType `tnum`/kerning shaping, `kurbo::fit_to_bezpath` cubic curve fitting, and vector export backends with zero new UI knobs and zero `.curvebook` schema bumps. Gate visual and metric refinements on `FigureStyleProfile::UnifiedV1` so `LegacyV1` scene equivalence remains intact.
+
+### Before 1.0 (obvious wins)
+
+### R41.1 Wire tabular numerals (`tnum`) across numeric figure surfaces and exports
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Add `#[serde(default)] pub tabular_nums: bool` to `PositionedText` (`crates/chart-core/src/scene.rs`) and replace hardcoded `tabular_nums: false` in `crates/text/src/glyph_paths/mod.rs` (`ExportTypographyResolver::shape_export_run`) and `crates/text/src/shaping/ot_shape.rs` measurement so measured width and outlined glyphs match.
+- [ ] Thread `tabular_nums` into embedded-font PDF shaping (`crates/pdf/src/writer/fonts.rs`, currently limited to `FontFamilyKind::GridTabular`), SVG live-text (`font-variant-numeric="tabular-nums"`), and the Vello rasterizer.
+- [ ] Enable `tabular_nums = true` under `UnifiedV1` for Y-axis ticks, colorbar ticks, survival number-at-risk rows, and embedded result/summary tables, preserving `LegacyV1` byte-for-byte.
+
+### R41.2 Axis spine corner crispness at meeting origins and frame corners
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Extend spine endpoints by `+0.5 * perpendicular_stroke_w` in `crates/chart-core/src/xy/chrome.rs` (`emit_frame_spines` / `draw_segmented_spine`) only at true meeting corners (`OpenL` origin, `PlainBoxed` all 4 corners, `DualYSecondaryRight` bottom corners) so `LineCap::Butt` spines form crisp square corners at high PDF/SVG zoom.
+- [ ] Leave free outer ends, `OffsetRangeTufte` range-frame endpoints, `OriginCrossing` ends, and interior `AxisBreakGap` endpoints untouched; gate under `UnifiedV1` and add scene-geometry regression tests.
+
+### R41.3 Optical stroke and radius compensation for open/hollow markers
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] In `crates/chart-core/src/markers.rs` (`emit_marker_with_mode`), under `MarkerSizingMode::EqualArea` (`UnifiedV1`), inset `MarkerFillMode::Open` centerline radii by `0.5 * stroke_w` (clamped so the inner hole stays open, ≥ `0.35 * base_r`) and apply a modest optical stroke boost at small sizes (`3–5 pt`) so hollow markers match the visual weight and outer envelope of filled `EqualArea` markers in print.
+- [ ] Preserve `MarkerSizingMode::LegacyInscribed` and add unit tests across all closed marker shapes and small sizes (`2–6 pt`).
+
+### R41.4 Optical legend swatch spacing and column alignment
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Refine swatch slot sizing and placement in `crates/chart-core/src/scales/annotations.rs` (`render_legend_with_placement` and `emit_legend_swatch`) so marker-only and box-only legends tighten their swatch slot rather than leaving an oversized line-width void, while mixed legends keep label X-columns razor-aligned with uniform perceived swatch-to-label spacing.
+- [ ] Keep `auto_legend_box_width_pt`, `auto_legend_reserve`, and `right_gutter_for_guides` in sync so wrapped labels never clip against the legend frame.
+
+### R41.5 True thin spaces (`U+2009`), en-dashes (`U+2013`), and italic statistical symbols
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Switch `EngineeringSiOptions::chart_ticks()` (`crates/text/src/number.rs`) and figure number-unit pairs (`−1 k`, `10 µM`, `89 mm`) from ASCII spaces to `U+2009` thin space, verifying non-tofu glyph advance across Vello, outlined SVG/PDF, and embedded-font PDF (with scaled-space fallback when a user font lacks `U+2009`).
+- [ ] Standardize numeric range labels on `U+2013` en-dashes (`1.2–3.4`) and apply `SpanSlope::Italic` consistently to single-letter statistical symbols (*n*, *p*/*P*, *t*, *F*, *R*²) across brackets (`brackets_cld.rs`), fit summaries (`fit_summary.rs`), and auto-generated captions/axis titles (coordinating prose spans with `R38.5`/`R38.9`) while keeping `RichText::plain_text()` intact.
+
+### 1.x
+
+### R41.6 Optical alignment for horizontal minus signs and vertical log superscripts
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: R41.1 · Gate: 1.x
+
+- [ ] For unrotated (`rotation_deg == 0.0`) centered horizontal axis ticks starting with `U+2212` (`−`), shift `anchor_pt.x` left by `0.5 * width_pt("−")` so ticks sit visually centered under the digit rather than the combined sign+digit width (`crates/chart-core/src/xy/chrome.rs`, `cartesian.rs`).
+- [ ] On vertical `PowerOfTenSuperscript` log axes (`10⁻⁶`, `10⁰`, `10³`), measure the segment's maximum superscript width and align all `10` bases vertically rather than letting varying superscript widths shift `10` horizontally, updating `cartesian.rs` left-margin reservation accordingly.
+
+### R41.7 Curvature-adaptive fit sampling, asymptote breaks, and cubic band edges
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Augment `build_curve_overlay_x_grid` (`crates/fit/src/solver/curves.rs`) with bounded recursive midpoint refinement near high-curvature regions (steep Hill/IC₅₀ inflections, rapid exponential decay) under a strict per-curve evaluation budget, feeding the existing `fit_polyline_to_cubics` (`crates/chart-core/src/xy/fit_overlay.rs`).
+- [ ] Emit explicit discontinuity/asymptote breaks when `eval` returns `None`/non-finite or crosses a sign-flipping vertical pole so `fit_overlay.rs` flushes runs cleanly instead of bridging across asymptotes, and upgrade `emit_band_geometry` to emit cubic-fitted CI/prediction band boundaries under `UnifiedV1`.
+
+### R41.8 Hairline background halo / knockout strokes on dense overlays
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Pass resolved opaque plot background color (`Option<Rgba8>`, `None` on transparent exports) into `xy/fit_overlay.rs`, `column_grouped/summary_bars.rs`, and `column_grouped/items.rs`, emitting a subtle background-colored knockout stroke (`stroke_w + 1.5 pt`, round cap/join, clipped to plot rect) beneath fitted curves, summary crossbars, and median bars over dense scatter/beeswarm clouds under `UnifiedV1`.
+- [ ] Suppress knockout halos automatically whenever the plot background is transparent (`alpha < 255`) so dark-slide exports never show white ghost outlines.
+
+### R41.9 Dash-pattern phase and endpoint symmetry for reference lines and gridlines
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Add `#[serde(default)] pub dash_offset_pt: f64` to `StrokePaint` (`crates/chart-core/src/scene.rs`) and thread it through SVG (`stroke-dashoffset`), PDF (`[...] phase d`, including quantized phase in `path_state.dash`), and Vello (`kurbo::Stroke::with_dashes`), documenting the GDI `ExtCreatePen` fallback in EMF.
+- [ ] Center dash phase on straight reference lines, threshold lines, and gridlines (`xy/chrome.rs`, `scales/ticks.rs`) so dashes terminate symmetrically at axis spines without awkward 1 pt stubs.
+
+---
+
+## Performance and responsiveness micro-craft (R42)
+
+Subtle, zero-UI-knob performance refinements that build on CurveBook's existing `Arc<UndoEntryInner>` deltas, `TrLoopScratch` solver buffers, `CB-1159` XY polyline decimator, and `PdfPathGraphicsState`/`PdfNum` PDF stream optimization (already shipped). Each item is self-contained, preserves exact numerical/export semantics, and targets instant responsiveness on large datasets (10k–100k points).
+
+### Before 1.0 (obvious wins)
+
+### R42.1 Subnormal and asymptotic early-outs across special functions (`crates/math`)
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Audit `crates/math/src/special/{bessel,erf,gamma,inc_beta,inc_gamma,hypergeom}` for extreme subnormal, near-zero, and large-argument series/continued-fraction cliffs (mirroring the `#818` `confluent_u(1e-308, ...)` fix) and add analytically justified early-outs with documented tolerances (`D1`).
+- [ ] Add bounded-latency regression tests exercising subnormal (`f64::MIN_POSITIVE`, `1e-308`), huge (`1e100`, `1e308`), and boundary inputs across all audited special functions without altering valid finite results.
+
+### R42.2 Fast spatial hit-testing for dense scatter and beeswarm hover
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Replace the linear `O(N)` scan in `ChartScene::hit_test_point` (`crates/chart-core/src/scene.rs`) with a lazy compact spatial index (uniform grid or X-sorted binary search) for large point clouds (`plotted_points.len() >= 256`) so pointer hover over 50,000+ points completes in microseconds with identical tie-breaking semantics.
+- [ ] Keep `HoverMetaMode::Disabled` export compiles zero-overhead and add parity + 50k-point benchmark/regression tests.
+
+### R42.3 Revision-gated `FigureCaptionFacts` and `FigureDescription` caching
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Cache resolved `FigureCaptionFacts` and `FigureDescription` keyed by source `DataSheet` / `ResultSheet` / `GraphSpec` revision (and scene/style fingerprint) across `crates/ui-egui/src/egui_shell/inspect_bridge/snapshot.rs` and `crates/engine/src/services/inspect.rs` so plain repaints, hover moves, and focus changes never recompute captions or AccessKit figure descriptions.
+- [ ] Verify cache invalidation on data edits, analysis recomputes, and graph style/axis mutations with unit tests.
+
+### R42.4 SVG `<defs>` marker symbols and grouped `<g>` paint styles
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Deduplicate repeated scatter/beeswarm marker shapes in `crates/svg/src/writer/` (mirroring `GlyphDefRegistry`) by emitting each canonical marker geometry once in `<defs>` and stamping `<use href="#m…" x="…" y="…"/>` inside a single styled `<g>` per shared paint state.
+- [ ] Verify 5–10× SVG size reduction on 10,000-point scatter plots and pixel-identical rasterization parity in SVG validation tests.
+
+### 1.x
+
+### R42.5 Scratch-buffer reuse in bootstrap loops and remaining solver outer loops
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Hoist and reuse resample, sorted-copy, and quantile scratch buffers across the 10,000-draw inner loops in `crates/stats/src/bootstrap.rs` (percentile, BCa, and Harrell–Davis bootstrap CIs).
+- [ ] Audit remaining outer-loop Jacobian/QR allocations in `crates/fit/src/solver/lm.rs` (complementing existing `TrLoopScratch` and `DeltaMeanSeScratch`) to eliminate per-iteration heap churn when fitting batch curves.
+
+### R42.6 Frame-reused `ChartScene` and `Path2D` buffers during interactive drags
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Add reusable `ChartScene` / `Path2D` buffer clearing and capacity retention across frames in `crates/chart-core` and `crates/render` during continuous inspector slider scrubs and axis-bound drags so interactive 120 Hz redraws avoid allocator jitter while preserving exact output equality with fresh compiles.
+
+### R42.7 Preview-only sub-pixel LOD for dense scatter, area, and step series
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Extend the existing `CB-1159` XY connecting-line decimator (`crates/chart-core/src/xy/series_paths.rs`) with explicit preview-only sub-pixel LOD for dense scatter clouds, area/band fills, and survival step polylines during desktop raster preview, while guaranteeing full exact coordinates for vector SVG/PDF export.
 
 ---
 
