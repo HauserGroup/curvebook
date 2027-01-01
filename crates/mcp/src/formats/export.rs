@@ -658,6 +658,12 @@ fn build_live_doc_export_params(
     if let Some(sheet_id) = spec.sheet_id.as_ref() {
         obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
     }
+    if matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        let dpi = spec.dpi.or_else(|| (spec.width_px.is_none() && spec.height_px.is_none()).then_some(DEFAULT_EXPORT_DPI));
+        if let Some(dpi) = dpi {
+            obj.insert(String::from("dpi"), json!(dpi));
+        }
+    }
     match format {
         DocumentExportFormat::Svg => {
             obj.insert(String::from("pretty"), json!(spec.pretty));
@@ -678,7 +684,6 @@ fn build_live_doc_export_params(
         }
         DocumentExportFormat::Emf => {}
         DocumentExportFormat::Png => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
             if let Some(w) = spec.width_px {
                 obj.insert(String::from("width_px"), json!(w));
             }
@@ -689,7 +694,6 @@ fn build_live_doc_export_params(
             obj.insert(String::from("grayscale"), json!(spec.grayscale));
         }
         DocumentExportFormat::Tiff => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
             if let Some(w) = spec.width_px {
                 obj.insert(String::from("width_px"), json!(w));
             }
@@ -701,7 +705,6 @@ fn build_live_doc_export_params(
             obj.insert(String::from("grayscale"), json!(spec.grayscale));
         }
         DocumentExportFormat::Jpg => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
             if let Some(w) = spec.width_px {
                 obj.insert(String::from("width_px"), json!(w));
             }
@@ -818,7 +821,7 @@ fn parse_mcp_export_spec(
     spec.pdf_version = pdf_version_opt.unwrap_or(PdfVersion::Pdf17);
     spec.pdf_outline_text = pdf_outline_text;
     spec.all_graphs = all_graphs;
-    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_EXPORT_DPI));
+    spec.dpi = dpi_opt;
     spec.width_px = width_px;
     spec.height_px = height_px;
     spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Deflate);
@@ -833,7 +836,21 @@ fn parse_mcp_export_spec(
 mod tests {
     use serde_json::{Value, json};
 
-    use super::format_inline_export_result;
+    use super::{DocumentExportFormat, ExportOptionsSpec, build_live_doc_export_params, format_inline_export_result};
+
+    #[test]
+    fn width_only_raster_export_omits_unspecified_dpi_for_live_control() {
+        for format in [DocumentExportFormat::Png, DocumentExportFormat::Tiff, DocumentExportFormat::Jpg] {
+            let mut spec = ExportOptionsSpec::new(format);
+            spec.width_px = Some(360);
+            for dpi in [None, Some(120)] {
+                spec.dpi = dpi;
+                let params = build_live_doc_export_params(format, &spec, None, None);
+                assert_eq!(params["width_px"], json!(360));
+                assert_eq!(params.get("dpi"), dpi.map(|dpi| json!(dpi)).as_ref(), "{format:?}");
+            }
+        }
+    }
 
     #[test]
     fn cb_609_inline_text_and_json_exports_enforce_wire_budget() {

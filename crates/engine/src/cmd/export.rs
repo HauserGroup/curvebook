@@ -649,7 +649,8 @@ fn raster_target_width_pt(width_px: Option<u32>, height_px: Option<u32>, dpi: Op
         return None;
     }
     let w_px = f64::from(width_px?);
-    let eff_dpi = f64::from(dpi.unwrap_or(300).max(1));
+    // Only an explicit DPI makes a pixel width a request for a new physical figure size.
+    let eff_dpi = f64::from(dpi?.max(1));
     let w_pt = (w_px / eff_dpi) * 72.0;
     (w_pt.is_finite() && (crate::services::MIN_EXPORT_TARGET_WIDTH_PT..=crate::services::MAX_EXPORT_TARGET_WIDTH_PT).contains(&w_pt)).then_some(w_pt)
 }
