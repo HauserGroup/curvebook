@@ -511,6 +511,47 @@ fn append_linear_oos_predictions(
     Ok(())
 }
 
+fn build_linear_residuals_tab(design: &GlmDesignMatrix, res: &crate::regression::MultipleLinearResult) -> curvebook_doc::ResultTab {
+    let mut resid_tab = TabBuilder::new("glm-linear-residuals", "Linear regression residuals and influence", ResultTabKind::Residuals).headers([
+        "Observed Y",
+        "Predicted Y",
+        "Residual",
+        "Leverage",
+        "Cook's D",
+        "X",
+        "Weight",
+        "Weighted Residual",
+    ]);
+    let single_x_col = match design.x_mat.ncols() {
+        1 => Some(0),
+        2 if design.has_intercept => Some(1),
+        _ => None,
+    };
+    let has_nonunit_weights = design.weights.as_ref().is_some_and(|ws| ws.iter().any(|&w| w.is_finite() && (w - 1.0).abs() > 1e-12));
+    for (i, (lbl, &yi)) in design.row_labels.iter().zip(design.y_vec.iter()).take(res.n).enumerate() {
+        let xv = single_x_col.and_then(|c| design.x_mat.get(i, c)).unwrap_or(f64::NAN);
+        let wi = design.weights.as_ref().and_then(|ws| ws.get(i).copied()).unwrap_or(1.0);
+        let w_res = if wi.is_finite() && wi >= 0.0 && res.residuals[i].is_finite() { res.residuals[i] * wi.sqrt() } else { f64::NAN };
+        resid_tab.push_row(
+            lbl.clone(),
+            [
+                num_cell(yi),
+                num_cell(res.fitted[i]),
+                num_cell(res.residuals[i]),
+                num_cell(res.leverage[i]),
+                num_cell(res.cooks_distance[i]),
+                if single_x_col.is_some() { num_cell(xv) } else { ResultCell::Empty },
+                num_cell(wi),
+                num_cell(w_res),
+            ],
+        );
+    }
+    if has_nonunit_weights {
+        resid_tab.push_footnote("Weighted Residual = sqrt(Weight) * (Observed Y - Predicted Y).");
+    }
+    resid_tab.build()
+}
+
 fn populate_linear_glm_sheet(
     out: &mut ResultSheet,
     design: GlmDesignMatrix,
@@ -627,20 +668,7 @@ fn populate_linear_glm_sheet(
     out.tabs.push(cov_tab.build());
     append_correlation_matrix_tab(out, "glm-linear-correlation", "Parameter correlation matrix", &labels, &ext.correlation_matrix);
 
-    let mut resid_tab = TabBuilder::new("glm-linear-residuals", "Linear regression residuals and influence", ResultTabKind::Residuals).headers([
-        "Observed Y",
-        "Predicted Y",
-        "Residual",
-        "Leverage",
-        "Cook's D",
-    ]);
-    for (i, (lbl, &yi)) in design.row_labels.iter().zip(design.y_vec.iter()).take(res.n).enumerate() {
-        resid_tab.push_row(
-            lbl.clone(),
-            [num_cell(yi), num_cell(res.fitted[i]), num_cell(res.residuals[i]), num_cell(res.leverage[i]), num_cell(res.cooks_distance[i])],
-        );
-    }
-    out.tabs.push(resid_tab.build());
+    out.tabs.push(build_linear_residuals_tab(&design, res));
 
     if glm_spec.emit_influence_diagnostics {
         let mut diag_headers = vec![

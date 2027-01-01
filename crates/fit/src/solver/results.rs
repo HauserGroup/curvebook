@@ -511,6 +511,15 @@ pub struct FittedDatasetResult {
     pub observed_x_range: Option<(f64, f64)>,
     /// Fitted model predictions $\hat{y}_i$ at each included point in this dataset.
     pub y_hat: Vec<f64>,
+    /// Scalar predictor values $x_i$ aligned 1-to-1 with [`Self::y_hat`] (`NaN` for multivariate fits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x_values: Vec<f64>,
+    /// Observed response values $y_i$ aligned 1-to-1 with [`Self::y_hat`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed_y: Vec<f64>,
+    /// Effective observation weights $w_i = (\sqrt{w_i})^2$ aligned 1-to-1 with [`Self::y_hat`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f64>,
     /// Unweighted residuals $y_i - \hat{y}_i$ in original $Y$ units.
     pub residuals: Vec<f64>,
     /// Objective-weighted residuals $\sqrt{w_i}(y_i - \hat{y}_i)$ (or Pearson residuals $(y_i - \mu_i) / \sqrt{\mu_i}$ for `PoissonDeviance`).

@@ -373,6 +373,13 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
     if !kind_named || effective_preset_and_kind.is_some() {
         apply_graph_create_preset_or_frequency(&mut graph, effective_preset_and_kind, freq_source_spec.as_ref(), option_id.is_some());
     }
+    if graph.spec.kind == GraphKind::Diagnostic(curvebook_doc::DiagnosticPlotKind::ResidualPlot) {
+        graph.spec.residual_x_axis = Some(curvebook_doc::ResidualPlotXAxis::Predictor);
+        if doc.result_sheet(&data_id).is_some_and(|r| r.residual_definition.as_ref().is_some_and(|d| d.kind == curvebook_doc::ResidualKind::Weighted))
+        {
+            graph.spec.residual_y_kind = Some(curvebook_doc::ResidualPlotKind::Weighted);
+        }
+    }
     if let Some(mode) = estimation_source_mode {
         graph.spec.estimation.comparison_mode = mode;
         graph.initialized = params.initialized.unwrap_or(true);
