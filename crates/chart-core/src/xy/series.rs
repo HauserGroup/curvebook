@@ -1119,13 +1119,14 @@ fn render_xy_series(
 
     // 1. Fitted regression curve overlay & bands (always rendered even when `show_raw_data == false`)
     if let Some(ov) = &data.fitted_overlay {
+        let series_count = graph_spec.series.len().max(1);
         render_fitted_curve_overlay(
             &mut scene.primitives,
             &mut scene.warnings,
             ov,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt, slot_idx, series_count },
         );
         if ov.distribution.is_some() && ov.spec.result_sheet_id == spec.source_sheet_id {
             return;
@@ -1134,6 +1135,7 @@ fn render_xy_series(
 
     // 1b. Direct §6.2 theoretical distribution `ResultSheet` sourced via `analyzable_data`.
     if let Some((dist_meta, dist_pts)) = &data.direct_distribution {
+        let series_count = graph_spec.series.len().max(1);
         render_distribution_overlay(
             &mut scene.primitives,
             &mut scene.warnings,
@@ -1141,7 +1143,7 @@ fn render_xy_series(
             dist_meta,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt, slot_idx, series_count },
         );
         return;
     }

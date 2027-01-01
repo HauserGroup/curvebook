@@ -2582,6 +2582,73 @@
           },
           "type": "array"
         },
+        "fitted_curve_support": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "band_kind": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "PointwiseConfidence",
+                      "PointwisePrediction",
+                      "PointwiseConfidenceAndPrediction",
+                      "SimultaneousWorkingHotelling"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "data_set_index": {
+                "type": "integer"
+              },
+              "extrapolated_midpoints": {
+                "items": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "x"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "observed_x_range": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "data_set_index"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "fitted_curves": {
           "items": {
             "$ref": "#/$defs/FittedCurveOverlay"

@@ -592,10 +592,13 @@ fn populate_nonlinear_result_sheet(
     }
     append_nonlinear_interpolated_tab(result, fit, source_row_titles);
 
-    // Curve overlays + derived scalars.
+    // Curve overlays + derived scalars + fitted predictor support / extrapolated midpoints (`R38.11`, `VPD5`).
     for (idx, ds_res) in fit.datasets.iter().enumerate() {
         if let Some(overlay) = &ds_res.curve_overlay {
             result.fitted_curves.push(overlay.clone());
+            if !is_plot_only {
+                result.fitted_curve_support.push(build_fitted_curve_support(fit, ds_res, overlay));
+            }
         }
         if (ds_res.is_converged_or_ambiguous() || ds_res.status == FitStatus::NotFitted)
             && let Some(derived) = fit.derived_scalars.get(idx)
@@ -699,5 +702,56 @@ fn populate_nonlinear_result_sheet(
         append_midpoint_extrapolation_checks(result, fit);
         append_sebaugh_plateau_checks(result, fit, datasets, nl_spec);
         append_effective_dose_definition_check(result, fit);
+    }
+}
+
+fn interpolate_overlay_y(points: &[curvebook_doc::CurveSamplePoint], target_x: f64) -> Option<f64> {
+    points.windows(2).find_map(|w| match w {
+        [a, b] if (a.x <= target_x && target_x <= b.x) || (b.x <= target_x && target_x <= a.x) => {
+            let span = b.x - a.x;
+            if span.abs() > 0.0 {
+                let y = a.y + ((target_x - a.x) / span) * (b.y - a.y);
+                y.is_finite().then_some(y)
+            } else {
+                a.y.is_finite().then_some(a.y)
+            }
+        }
+        _ => None,
+    })
+}
+
+fn build_fitted_curve_support(
+    fit: &NonlinearFitResult,
+    ds_res: &crate::solver::FittedDatasetResult,
+    overlay: &curvebook_doc::FittedCurveOverlay,
+) -> curvebook_doc::FittedCurveSupport {
+    let has_ci = overlay.points.iter().any(|p| p.ci_lower.is_some() && p.ci_upper.is_some());
+    let has_pred = overlay.points.iter().any(|p| p.pred_lower.is_some() && p.pred_upper.is_some());
+    let band_kind = match (has_ci, has_pred) {
+        (true, true) => Some(curvebook_doc::FitBandKind::PointwiseConfidenceAndPrediction),
+        (true, false) => Some(curvebook_doc::FitBandKind::PointwiseConfidence),
+        (false, true) => Some(curvebook_doc::FitBandKind::PointwisePrediction),
+        (false, false) => None,
+    };
+    let mut extrapolated_midpoints = Vec::new();
+    if let Some((min_x, max_x)) = ds_res.observed_x_range
+        && ds_res.is_converged_or_ambiguous()
+    {
+        for param in &fit.parameters {
+            if matches!(param.name.as_str(), "EC50" | "IC50" | "LogEC50" | "LogIC50")
+                && param.estimate.is_finite()
+                && param.dataset_index.is_none_or(|di| di == ds_res.data_set_index)
+                && !(min_x..=max_x).contains(&param.estimate)
+            {
+                let y = interpolate_overlay_y(&overlay.points, param.estimate);
+                extrapolated_midpoints.push(curvebook_doc::ExtrapolatedMidpoint { name: param.name.clone(), x: param.estimate, y });
+            }
+        }
+    }
+    curvebook_doc::FittedCurveSupport {
+        data_set_index: ds_res.data_set_index,
+        observed_x_range: ds_res.observed_x_range,
+        band_kind,
+        extrapolated_midpoints,
     }
 }

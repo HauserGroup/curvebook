@@ -264,6 +264,16 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             lin_spec.effective_fixed_point().is_some(),
             &mut overlay_points,
         );
+        let obs_x_range = linear_observed_x_range(&ds.points);
+        let has_ci = overlay_points.iter().any(|p| p.ci_lower.is_some() && p.ci_upper.is_some());
+        let has_pred = overlay_points.iter().any(|p| p.pred_lower.is_some() && p.pred_upper.is_some());
+        let band_kind = match (has_ci, has_pred) {
+            (true, _) if lin_spec.working_hotelling_bands => Some(curvebook_doc::FitBandKind::SimultaneousWorkingHotelling),
+            (true, true) => Some(curvebook_doc::FitBandKind::PointwiseConfidenceAndPrediction),
+            (true, false) => Some(curvebook_doc::FitBandKind::PointwiseConfidence),
+            (false, true) => Some(curvebook_doc::FitBandKind::PointwisePrediction),
+            (false, false) => None,
+        };
         result.fitted_curves.push(FittedCurveOverlay {
             data_set_index: ds.data_set_index,
             equation_id: if lin_spec.effective_fixed_point() == Some((0.0, 0.0)) {
@@ -274,6 +284,12 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             converged: true,
             ambiguous: false,
             points: overlay_points,
+        });
+        result.fitted_curve_support.push(curvebook_doc::FittedCurveSupport {
+            data_set_index: ds.data_set_index,
+            observed_x_range: obs_x_range,
+            band_kind,
+            extrapolated_midpoints: Vec::new(),
         });
         record_linear_fit_scalars_and_checklist(&mut result, ds.data_set_index, &ds.label, &fit);
         fits.push((ds.data_set_index, ds.label.clone(), fit, x_meta, y_meta));
@@ -770,12 +786,19 @@ fn build_deming_result_sheet(
         for ds in dup_sets {
             let res = deming_regression_from_duplicate_pairs(&ds.x_pairs, &ds.y_pairs, options.confidence_level)?;
             let extend_x = if lin_spec.extend_line_to_x_intercept { res.deming.x_intercept } else { None };
+            let obs_x_range = linear_observed_x_range(&ds.mean_points);
             result.fitted_curves.push(FittedCurveOverlay {
                 data_set_index: ds.data_set_index,
                 equation_id: "straight_line".to_owned(),
                 converged: true,
                 ambiguous: false,
                 points: build_linear_overlay_points(&ds.mean_points, res.deming.slope, res.deming.intercept, options, extend_x)?,
+            });
+            result.fitted_curve_support.push(curvebook_doc::FittedCurveSupport {
+                data_set_index: ds.data_set_index,
+                observed_x_range: obs_x_range,
+                band_kind: None,
+                extrapolated_midpoints: Vec::new(),
             });
             fitted_dup_datasets.push(DatasetSeries {
                 data_set_index: ds.data_set_index,
@@ -857,12 +880,19 @@ fn build_deming_result_sheet(
             }
             let dem = deming_regression(&ds.points, &opts)?;
             let extend_x = if lin_spec.extend_line_to_x_intercept { dem.x_intercept } else { None };
+            let obs_x_range = linear_observed_x_range(&ds.points);
             result.fitted_curves.push(FittedCurveOverlay {
                 data_set_index: ds.data_set_index,
                 equation_id: "straight_line".to_owned(),
                 converged: true,
                 ambiguous: false,
                 points: build_linear_overlay_points(&ds.points, dem.slope, dem.intercept, options, extend_x)?,
+            });
+            result.fitted_curve_support.push(curvebook_doc::FittedCurveSupport {
+                data_set_index: ds.data_set_index,
+                observed_x_range: obs_x_range,
+                band_kind: None,
+                extrapolated_midpoints: Vec::new(),
             });
             result.scalars.push(ResultScalarEntry {
                 key: "Slope".to_owned(),
@@ -937,6 +967,19 @@ fn build_deming_result_sheet(
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
+}
+
+fn linear_observed_x_range(points: &[DataPoint]) -> Option<(f64, f64)> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in points {
+        let x = p.x0();
+        if x.is_finite() {
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+    }
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
 fn build_linear_overlay_points(

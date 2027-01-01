@@ -40,6 +40,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                 let mut fitted_curves: Option<Vec<FittedCurveOverlay>> = None;
                 let mut eliminated_outliers: Option<Vec<SourceCellId>> = None;
                 let mut fit_precision_classes: Option<Vec<curvebook_doc::DatasetFitPrecision>> = None;
+                let mut fitted_curve_support: Option<Vec<curvebook_doc::FittedCurveSupport>> = None;
                 let mut checklist: Option<Vec<ChecklistItem>> = None;
                 let mut cell_details: Option<Vec<ResultCellDetail>> = None;
                 let mut observation_accounting: Option<Option<ObservationAccounting>> = None;
@@ -86,6 +87,10 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                         "fit_precision_classes" => {
                             fit_precision_classes =
                                 Some(map.next_value_seed(BoundedTypedSeed::<Vec<curvebook_doc::DatasetFitPrecision>>::new(self.0, 10_000, 100_000))?);
+                        }
+                        "fitted_curve_support" => {
+                            fitted_curve_support =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Vec<curvebook_doc::FittedCurveSupport>>::new(self.0, 10_000, 100_000))?);
                         }
                         "checklist" => {
                             checklist = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ChecklistItem>>::new(self.0, 100_000, 200_000))?);
@@ -144,6 +149,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?.into(),
                     eliminated_outliers: eliminated_outliers.unwrap_or_default(),
                     fit_precision_classes: fit_precision_classes.unwrap_or_default(),
+                    fitted_curve_support: fitted_curve_support.unwrap_or_default(),
                     checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,
                     cell_details: cell_details.unwrap_or_default(),
                     observation_accounting: observation_accounting.unwrap_or(None),
