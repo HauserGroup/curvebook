@@ -1,7 +1,7 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 6 of 6, handing over · updated 20:39 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 38 found, 35 fixed
+**Now:** finished, waiting for review of the draft pull request · updated 20:43 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 38 found, 35 fixed, 3 left
 **Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may names be left out when there is no room for all (F23, F38)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper? · is it right that cropped figures in the old style are corrected too? · is it right that a strict export stops when text overlaps?
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
@@ -34,6 +34,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 20:29 Proof repeated with the final guard (38 tests, about 7 s): all tests that catch the 18 known bugs still fail on the old commits. The class entry is written, with the state `partial`, because names of very many rows or groups still overlap. `cargo xtask ci quick` is running on `eab49eaa9`.
 - 20:30 Ran the final guard on untouched `main` (`aff264d12`): 25 of 38 tests fail there, and all 38 pass on this branch.
 - 20:39 `cargo xtask ci quick` passes on `eab49eaa9` in 641 s: policy, clippy, and 8745 + 208 tests, 0 failures, 12 skipped by their own settings. Merging `origin/main` (`e3d8eb90c`, one commit to the build tools) and handing over.
+- 20:43 Draft pull request opened: https://github.com/HauserGroup/curvebook/pull/876. On the merged code `cargo xtask ci policy`, the guard and 191 `xtask` tests pass. Removed the proof and review worktrees and the build folders of this run. Run ended.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -247,4 +248,24 @@ P3, left. 24 columns at the standard page size print their names over each other
 
 ## Final report
 
-Not written: the run was stopped before step 4.
+```text
+IMPROVEMENT RUN 2027-01-01 · class honest-figures
+Started / deadline / ended: 18:06, stopped 18:45; taken over 18:46 / 22:46 / 20:46
+Result: Cropped figures are now drawn correctly and say what they leave out, and group names and axis numbers stay readable, except in figures with very many names.
+Guard: core_suite::honest_figures · 38 tests, 4194 cases per run · 7 s
+Proof on old code: 18 of 18 known bugs caught · missed: none. On untouched main, 25 of the 38 tests fail; on the branch all pass.
+Found today: 38 (15 P2, 23 P3) · fixed 35 · left 3 (F23, F34, F38)
+Blind search: a real fault within its first 9 minutes, and F25 to F34 in all: cut-off data and overlapping text that the guard did not look for. The guard now does. All are fixed except F34. It also raised black text on dark paper, see decision 5.
+Checks: cargo xtask ci quick passed (policy, clippy, 8745 + 208 tests, 0 failures). After merging one newer main commit: policy, the guard, and 191 xtask tests passed. Not run: the desktop app by hand, the full cargo xtask ci (GitHub skips it for drafts, and runs it once the pull request is marked ready).
+Pull request: https://github.com/HauserGroup/curvebook/pull/876 (draft)
+Decisions for you:
+ 1. Should a two-panel estimation plot follow typed axis limits? Today it only warns. (F13)
+ 2. Should the visible part of an error bar be drawn when its mean is off the axis? Today it is left out, with a warning. (F7)
+ 3. May a figure leave out names when there is no room for all? Today they overlap, and the check before export says so. (F23, F38)
+ 4. Should a forest plot use the ratio scale by itself when the column is called "Hazard ratio"? Today it only warns. (F34)
+ 5. Should the check before export warn about black text on dark paper?
+ 6. Saved old-style figures with typed limits or axis breaks can now look different, because they are cropped correctly. OK?
+ 7. An export with strict turned on now stops when text overlaps. OK?
+Not done: F23, F34 and F38 wait for decisions 3 and 4. Axis titles typed longer than the page are only reported. Two small points from the reviewer are listed in the run file. Random combinations of settings are not tested.
+Next class: fresh-recalc
+```
