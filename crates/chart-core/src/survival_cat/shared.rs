@@ -105,6 +105,40 @@ pub fn text_metrics(text: &str, font_size_pt: f64, typography: &ExportTypography
     measure_text_pt_with_typography(&rich, font_size_pt, typography, None)
 }
 
+/// Enlarge the margins of `scene.plot_rect_pt` until the names under the axis fit on the page at the
+/// places they get. `names` holds them with the range of the axis.
+#[doc(hidden)]
+pub fn fit_names_under_axis(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    names: (&[(f64, String)], (f64, f64)),
+    y_ticks: &[(f64, String)],
+    mut margins: PlotMarginConfig,
+    typography: &ExportTypography,
+) {
+    // Slanted names narrow the plot, and a narrower plot may turn them further.
+    for _ in 0..5 {
+        let plot = scene.plot_rect_pt;
+        let axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            0.0,
+            plot.width,
+            names.1,
+            false,
+        );
+        let mapped: Vec<(f64, &str)> = names.0.iter().filter_map(|(v, name)| Some((axis.map_value(*v)?.1, name.as_str()))).collect();
+        let need = crate::cartesian::mapped_categorical_x_margins_pt(graph, doc, plot.width, &mapped, typography);
+        if need.extra_bottom_pt <= margins.extra_bottom_pt + 0.1 && need.min_left_pt <= plot.x + 0.1 {
+            return;
+        }
+        margins.extra_bottom_pt = margins.extra_bottom_pt.max(need.extra_bottom_pt);
+        margins.min_left_pt = margins.min_left_pt.max(need.min_left_pt);
+        let _ = update_plot_rect_for_labels(scene, &graph.spec, y_ticks, margins, typography);
+    }
+}
+
 /// Resolve segmented X/Y(/Y2) axes, adjust `scene.plot_rect_pt`, and emit full cartesian chrome.
 #[doc(hidden)]
 pub fn layout_and_render_segmented_chrome(
@@ -187,6 +221,9 @@ pub fn layout_and_render_segmented_chrome(
         }
     }
     let _ = update_plot_rect_for_labels(scene, &graph.spec, &y_preview_ticks, margins, typography);
+    if let Some(cat_x) = frame.cat_x.filter(|_| !legacy_v1) {
+        fit_names_under_axis(scene, graph, doc, (cat_x, frame.x_bounds), &y_preview_ticks, margins, typography);
+    }
 
     let x_span_axis = x_preview_for_ticks.unwrap_or_else(|| {
         SegmentedAxis::build_exact_with_legacy_v1_mode(

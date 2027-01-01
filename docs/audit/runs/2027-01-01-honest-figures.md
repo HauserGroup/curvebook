@@ -1,8 +1,8 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 5 of 6, checking the last reviewer points · updated 20:16 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 36 found, 34 fixed
-**Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may a heatmap leave out row names that have no room (F23)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper?
+**Now:** step 5 of 6, `cargo xtask ci quick` · updated 20:28 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 38 found, 35 fixed
+**Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may names be left out when there is no room for all (F23, F38)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper? · is it right that cropped figures in the old style are corrected too? · is it right that a strict export stops when text overlaps?
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
 
@@ -30,6 +30,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 20:07 The blind searcher found a violation in its first 9 minutes, and 10 in all (F25 to F34, plus dark paper, which is a decision). The guard had a gap: it looked for lost points and means, not for cut bars, error bars and curves. Closed with a new rule over all families (`cut_data.rs`).
 - 20:07 My own search added F22 to F24: graph families that the guard had not covered with incomplete rows, many rows or negative values. Suites pass: engine 849, chart 392 + 45, chart-core 232, text 145. First `cargo xtask ci quick` stopped because `shellcheck` and `actionlint` are not installed here; it runs again with both in a temporary folder.
 - 20:16 The reviewer found four faults that this branch had introduced, all reproduced and fixed: (1) a grouped figure lost its legend when rows and columns have the same names, so nothing explained the colours; (2) numbers on wide Log2 and Ln axes got 8 or 9 decimals; (3) messages about stacked bars gave the height of the stack as the value of the group; (4) broken plurals. Thinning could also drop the "0" on an axis. Four new guard tests fail without these fixes. Two older faults became F35 and F36.
+- 20:28 Two more faults from the review are reproduced: names run off the page in contingency and estimation plots (F37, fixed) and the names of very many groups overlap (F38, left for a decision). The first fix for F37 cut off axis titles, which was visible only in the drawn figures, and broke four older tests. The second one keeps every word, and no older test was changed. Suites pass: engine 855, chart 392 + 45, chart-core 232, text 145.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -228,6 +229,12 @@ P3, fixed. Found by the reviewer. Values 5, 10, 30, 60, 70 with a break from 20 
 
 ### F36: the numbers under a gap statistic plot overlap
 P3, fixed. Found by the reviewer. With 15 cluster counts on a small page the plot forced a number at every count.
+
+### F37: group names of 20 letters run off the page in contingency and estimation plots
+P2, fixed. Found by the reviewer. Smallest case: two groups called "Untreated control mice" and "High dose treated mice" at the standard page size. The left name was cut off at the edge of the page, and in a two-group estimation plot both names were printed over the line "Δ = 0.5 (...)". The room for names was estimated for a much wider plot. Axis titles that are too long now get smaller type or a second line.
+
+### F38: the names of very many groups overlap
+P3, left. 24 columns at the standard page size print their names over each other. The check before export says so, and the guard tests that it does. Fixing it means leaving out names, see F23. Needs the same decision.
 
 ## Final report
 

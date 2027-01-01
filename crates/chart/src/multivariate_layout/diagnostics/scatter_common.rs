@@ -126,9 +126,18 @@ pub(super) fn emit_overridden_diag_point_lazy(
 }
 
 /// False for a point that the user has hidden.
-pub(super) fn is_kept(override_idx: &crate::PointOverrideIndex<'_>, pt: &DiagPoint) -> bool {
+fn is_kept(override_idx: &crate::PointOverrideIndex<'_>, pt: &DiagPoint) -> bool {
     let src = &pt.source;
     override_idx.resolve_marker_for_col(&src.sheet_id, src.col, src.row, Some(src.subcol), MarkerStyle::default()).is_some()
+}
+
+/// Say how many points have no place on the axes; `points` holds each with whether it has one.
+pub(super) fn warn_hidden_diag_points<'a>(
+    scene: &mut ChartScene,
+    override_idx: &crate::PointOverrideIndex<'_>,
+    points: impl Iterator<Item = (&'a DiagPoint, bool)>,
+) {
+    warn_hidden_marks(scene, points.filter(|(p, on_axis)| !on_axis && is_kept(override_idx, p)).count(), "point");
 }
 
 /// Say how many marks have no place on the axes. `noun` is the singular name of the mark.

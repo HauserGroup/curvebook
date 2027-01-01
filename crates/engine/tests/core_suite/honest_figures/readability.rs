@@ -190,7 +190,7 @@ fn long_names_fit_on_a_page_of_the_usual_size() {
 #[test]
 fn the_figure_check_reports_text_that_cannot_be_read() {
     let mut r = Report::default();
-    for n in [4, 12] {
+    for n in [4, 12, 24] {
         for option in PRESETS {
             for page in [(252.0, 180.0), (150.0, 110.0)] {
                 let case = format!("{option}, {n} long names, {page:?}");
@@ -427,4 +427,64 @@ fn names_of_horizontal_groups_do_not_overlap() {
         }
     }
     r.finish("horizontal names", &[]);
+}
+
+/// Two or three groups with long names, compared in a contingency or an estimation plot.
+#[test]
+fn names_of_compared_groups_fit_on_the_page() {
+    let mut r = Report::default();
+    for names in [["WT", "KO", "Het"], ["Untreated control mice", "High dose treated mice", "Low dose treated mice"]] {
+        for orientation in ["vertical", "horizontal"] {
+            for (w, h) in [(252.0, 180.0), (360.0, 260.0)] {
+                for n in [0, 2, 3] {
+                    let mut s = Session::new();
+                    if n == 0 {
+                        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d", "kind": "contingency", "cols": 2, "rows": 3 }));
+                        fill_cells(&mut s, "d", &[vec![some(&[12.0, 30.0, 4.0])], vec![some(&[25.0, 8.0, 17.0])]]);
+                        ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": names }));
+                        graph(&mut s, "g", "d", Some("contingency"), None);
+                    } else {
+                        column_table(&mut s, "d", &(0..n).map(|k| some(&[3.0 + k as f64, 5.0, 6.0, 8.0 + k as f64])).collect::<Vec<_>>());
+                        ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": names[..n] }));
+                        graph(&mut s, "g", "d", None, None);
+                        ok_cmd(
+                            &mut s,
+                            "graph.setKind",
+                            json!({ "sheet_id": "g", "option_id": "diag.estimation_plot", "kind": { "Diagnostic": "EstimationPlot" } }),
+                        );
+                    }
+                    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "orientation": orientation }));
+                    spec(&mut s, "g", json!({ "canvas_size_pt": { "width": w, "height": h } }));
+                    r.cases += 1;
+                    let kind = if n == 0 { "contingency" } else { "estimation" };
+                    let case = format!("{kind}, {n} groups, {orientation}, {w} x {h}, {names:?}");
+                    let sc = scene(&s, "g");
+                    check_text(&mut r, &case, &sc);
+                    for t in texts(&sc).iter().map(|t| t.rich.plain_text()).filter(|t| t.contains('\u{2026}')) {
+                        r.push("TEXT_CUT", case.clone(), format!("{t:?} has lost a part"));
+                    }
+                }
+            }
+        }
+    }
+    r.finish("names of compared groups", &[]);
+}
+
+/// A gap statistic plot numbers as many cluster counts as have room.
+#[test]
+fn cluster_counts_under_a_gap_plot_do_not_overlap() {
+    let mut r = Report::default();
+    for k_max in [5, 10, 15] {
+        for (w, h) in [(252.0, 180.0), (150.0, 110.0)] {
+            let mut s = Session::new();
+            let col = |f: &dyn Fn(f64) -> f64| (1..=k_max).map(|k| json!(f(f64::from(k)))).collect::<Vec<_>>();
+            let cols = [("k", "Continuous", col(&|k| k)), ("Gap", "Continuous", col(&|k| 0.3 + 0.1 * k.ln())), ("SE", "Continuous", col(&|_| 0.02))];
+            super::mv_table(&mut s, "d", &cols);
+            graph(&mut s, "g", "d", None, Some("diag.gap_statistic"));
+            spec(&mut s, "g", json!({ "canvas_size_pt": { "width": w, "height": h } }));
+            r.cases += 1;
+            check_text(&mut r, &format!("{k_max} counts, {w} x {h}"), &scene(&s, "g"));
+        }
+    }
+    r.finish("cluster counts", &[]);
 }

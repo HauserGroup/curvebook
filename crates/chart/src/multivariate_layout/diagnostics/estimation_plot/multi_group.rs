@@ -8,7 +8,7 @@ use super::cumming_data::{CummingData, CummingGroup, extract_cumming_data};
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
-use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics, update_plot_rect_for_labels};
+use crate::survival_cat::{PlotMarginConfig, fit_names_under_axis, solid_stroke, text_metrics, update_plot_rect_for_labels};
 use crate::xy::{ChromeAxes, SegmentedAxis, render_cartesian_chrome_full};
 
 // ============================================================================
@@ -83,7 +83,7 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
 
 /// Break `title` into two lines before one of its bracketed parts, when it is longer than the
 /// `length_pt` of the panel it belongs to.
-fn break_title_to_panel(title: &str, length_pt: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
+pub(super) fn break_title_to_panel(title: &str, length_pt: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
     let width = |s: &str| text_metrics(s, font_pt, typography).width_pt;
     if width(title) <= length_pt || title.contains('\n') {
         return title.to_owned();
@@ -95,6 +95,26 @@ fn break_title_to_panel(title: &str, length_pt: f64, font_pt: f64, typography: &
         .map(|(a, b)| (width(a).max(width(b)), format!("{a}\n{b}")))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map_or_else(|| title.to_owned(), |(_, broken)| broken)
+}
+
+/// Smallest type for an axis title, before it is broken between any two words.
+pub(super) const MIN_TITLE_PT: f64 = 6.5;
+
+/// Fit `title` into `room_pt` without losing a word, and return it with its type size. It is broken
+/// before its bracketed parts where that allows larger type.
+fn fit_title(title: &str, room_pt: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> (String, f64) {
+    let smallest = font_pt.min(MIN_TITLE_PT);
+    let room_pt = room_pt.max(30.0);
+    let size_of = |t: &str| {
+        let widest = t.lines().map(|l| text_metrics(l, font_pt, typography).width_pt).fold(0.0_f64, f64::max);
+        if widest > room_pt { font_pt * room_pt / widest } else { font_pt }
+    };
+    let candidates = [title.to_owned(), break_title_to_panel(title, room_pt, font_pt, typography), title.replace(" (", "\n(").replace(" [", "\n[")];
+    let best = candidates.into_iter().map(|t| (size_of(&t), t)).reduce(|a, b| if b.0 > a.0 + 1e-9 { b } else { a });
+    match best {
+        Some((pt, broken)) if pt >= smallest => (broken, pt),
+        _ => (crate::scales::wrap_plain_lines_bounded(title, room_pt, 4, smallest, typography).join("\n"), smallest),
+    }
 }
 
 fn cumming_effect_title(data: &CummingData) -> String {
@@ -245,6 +265,39 @@ fn emit_cumming_contrasts(
     }
 }
 
+/// Split the plot into the panel of the values and, to its right, the panel of the differences.
+fn split_side_by_side(union_r: RectPt) -> (RectPt, RectPt) {
+    let gap_pt = 16.0_f64.min((union_r.width * 0.16).max(2.0));
+    let usable_w = (union_r.width - gap_pt).max(2.0);
+    let min_raw = 40.0_f64.min(usable_w * 0.57);
+    let min_eff = 36.0_f64.min(usable_w * 0.43);
+    let raw_w = (usable_w * 0.57).clamp_or_lo(min_raw, (usable_w - min_eff).max(min_raw));
+    let eff_w = (usable_w - raw_w).max(1.0);
+    let raw_rect = RectPt::new(union_r.x, union_r.y, raw_w, union_r.height);
+    (raw_rect, RectPt::new(raw_rect.right() + gap_pt, union_r.y, eff_w, union_r.height))
+}
+
+/// Place both panels together, with room for the group names under the lower one. Returns `true` when
+/// those names are slanted, so that they also take the corner below the axis title.
+fn layout_vertical_panels(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    (spec, data): (&curvebook_doc::GraphSpec, &CummingData),
+    y_ticks: &[(f64, String)],
+    typography: &curvebook_text::ExportTypography,
+) -> bool {
+    let _ = update_plot_rect_for_labels(scene, spec, y_ticks, PlotMarginConfig::default(), typography);
+    let foot = scene.plot_rect_pt.bottom();
+    if !matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+        let mut preview = graph.clone();
+        preview.spec = spec.clone();
+        preview.spec.x_axis.segments = vec![AxisSegment::default()];
+        fit_names_under_axis(scene, &preview, doc, (&data.cat_coords, data.x_bounds), y_ticks, PlotMarginConfig::default(), typography);
+    }
+    scene.plot_rect_pt.bottom() < foot - 1.0
+}
+
 fn compile_cumming_horizontal(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -259,17 +312,30 @@ fn compile_cumming_horizontal(
     frame_cfg.spec.y_axis.title.clear();
     frame_cfg.spec.x_axis.title = raw_y_title.to_owned();
     let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
-    let union_r = scene.plot_rect_pt;
-    let gap_pt = 16.0_f64.min((union_r.width * 0.16).max(2.0));
-    let usable_w = (union_r.width - gap_pt).max(2.0);
-    let min_raw = 40.0_f64.min(usable_w * 0.57);
-    let min_eff = 36.0_f64.min(usable_w * 0.43);
-    let raw_w = (usable_w * 0.57).clamp_or_lo(min_raw, (usable_w - min_eff).max(min_raw));
-    let eff_w = (usable_w - raw_w).max(1.0);
-    let raw_rect = RectPt::new(union_r.x, union_r.y, raw_w, union_r.height);
-    let eff_rect = RectPt::new(raw_rect.right() + gap_pt, union_r.y, eff_w, union_r.height);
-
+    let (mut raw_rect, mut eff_rect) = split_side_by_side(scene.plot_rect_pt);
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let mut contrast_title = contrast_title.to_owned();
+    let mut contrast_title_pt = crate::resolve_figure_style(doc, &graph.spec).axis_title_pt;
+    if !legacy_v1 {
+        // Each title stands under its own panel; break them where they would meet or leave the page.
+        let font_pt = contrast_title_pt;
+        let centre = |r: RectPt| r.x + 0.5 * r.width;
+        let room_right = 2.0 * (scene.width_pt - 2.0 - centre(eff_rect));
+        let between = centre(eff_rect) - centre(raw_rect) - 4.0;
+        let widest = |title: &str| title.lines().map(|l| text_metrics(l, font_pt, typography).width_pt).fold(0.0_f64, f64::max);
+        let (raw_title, _) = fit_title(raw_y_title, raw_rect.width, font_pt, typography);
+        (contrast_title, contrast_title_pt) = fit_title(&contrast_title, room_right.min(2.0 * between - widest(&raw_title)), font_pt, typography);
+        frame_cfg.spec.x_axis.title = raw_title.clone();
+        if contrast_title.lines().count() > raw_title.lines().count() {
+            let mut taller = frame_cfg.spec.clone();
+            taller.x_axis.title = contrast_title.clone();
+            let _ = update_plot_rect_for_labels(scene, &taller, &data.cat_coords, PlotMarginConfig::default(), typography);
+        } else {
+            let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
+        }
+        (raw_rect, eff_rect) = split_side_by_side(scene.plot_rect_pt);
+    }
+    let union_r = scene.plot_rect_pt;
     let mut left_graph = frame_cfg.clone();
     left_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     left_graph.spec.y_axis.segments = vec![AxisSegment::default()];
@@ -300,7 +366,10 @@ fn compile_cumming_horizontal(
 
     let mut right_graph = frame_cfg;
     right_graph.spec.title.clear();
-    right_graph.spec.x_axis.title = contrast_title.to_owned();
+    right_graph.spec.x_axis.title = contrast_title;
+    if !legacy_v1 {
+        right_graph.spec.figure_style.type_roles.axis_title_pt = Some(contrast_title_pt);
+    }
     right_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.show_tick_labels = false;
@@ -421,7 +490,7 @@ pub(super) fn compile_cumming_estimation(
         .chain(y_eff_preview.preview_tick_labels(&policy, typography))
         .map(|lbl| (0.0, lbl))
         .collect();
-    let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default(), typography);
+    let slanted = layout_vertical_panels(scene, graph, doc, (&preview_spec, &data), &y_preview_ticks, typography);
     let mut union_r = scene.plot_rect_pt;
 
     let panel_gap = 16.0_f64.min((union_r.height * 0.16).max(2.0));
@@ -432,11 +501,16 @@ pub(super) fn compile_cumming_estimation(
     let eff_h = (usable_h - raw_h).max(1.0);
     let mut raw_rect = RectPt::new(union_r.x, union_r.y, union_r.width, raw_h);
     let axis_title_pt = crate::resolve_figure_style(doc, &graph.spec).axis_title_pt;
-    let contrast_title = if legacy_v1 { contrast_title } else { break_title_to_panel(&contrast_title, eff_h, axis_title_pt, typography) };
+    let mut contrast_title = if legacy_v1 { contrast_title } else { break_title_to_panel(&contrast_title, eff_h, axis_title_pt, typography) };
+    let mut contrast_title_pt = axis_title_pt;
+    if slanted {
+        // The names take the corner below, so the title has the height of its own panel only.
+        (contrast_title, contrast_title_pt) = fit_title(&contrast_title.replace('\n', " "), eff_h + 6.0, axis_title_pt, typography);
+    }
     if contrast_title.contains('\n') {
         // Make room for the second line to the left of both panels.
         preview_spec.y_axis.title = contrast_title.clone();
-        let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default(), typography);
+        let _ = layout_vertical_panels(scene, graph, doc, (&preview_spec, &data), &y_preview_ticks, typography);
         let wide = scene.plot_rect_pt;
         (raw_rect.x, raw_rect.width) = (wide.x, wide.width);
         (union_r.x, union_r.width) = (wide.x, wide.width);
@@ -480,10 +554,13 @@ pub(super) fn compile_cumming_estimation(
     bot_graph.spec.y2_axis = None;
     if !legacy_v1 {
         // The title is centred on the lower panel; keep its longer line on the page.
-        let longest = contrast_title.lines().map(|l| text_metrics(l, axis_title_pt, typography).width_pt).fold(0.0_f64, f64::max);
+        let longest = contrast_title.lines().map(|l| text_metrics(l, contrast_title_pt, typography).width_pt).fold(0.0_f64, f64::max);
         let room = 2.0 * (scene.height_pt - 2.0 - (eff_rect.y + 0.5 * eff_rect.height));
         if longest > room && room > 0.0 {
-            bot_graph.spec.figure_style.type_roles.axis_title_pt = Some((axis_title_pt * room / longest).max(7.0));
+            contrast_title_pt = (contrast_title_pt * room / longest).max(contrast_title_pt.min(7.0));
+        }
+        if contrast_title_pt < axis_title_pt {
+            bot_graph.spec.figure_style.type_roles.axis_title_pt = Some(contrast_title_pt);
         }
     }
     bot_graph.spec.y_axis.title = contrast_title;
