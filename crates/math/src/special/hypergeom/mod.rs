@@ -474,6 +474,29 @@ mod tests {
     }
 
     #[test]
+    fn hyp2f1_a1_gauss_cf_matches_mpmath_oracle() {
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/special_asymptotics.json",
+            include_str!("../../../tests/oracles/special_asymptotics.json"),
+        )
+        .unwrap();
+        let mut checked = 0_usize;
+        for case in cf.cases.iter().filter(|c| c.id.starts_with("hyp2f1_cf_")) {
+            let a = case.input_f64(&cf.file, "a").unwrap();
+            let b = case.input_f64(&cf.file, "b").unwrap();
+            let c = case.input_f64(&cf.file, "c").unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            let val_ab = hyp2f1(a, b, c, x).unwrap();
+            let val_ba = hyp2f1(b, a, c, x).unwrap();
+            cf.assert_single(&case.id, val_ab);
+            cf.assert_single(&case.id, val_ba);
+            assert_eq!(val_ab, val_ba, "{}: hyp2f1(a, b; c; x) must match hyp2f1(b, a; c; x)", case.id);
+            checked += 1;
+        }
+        assert!(checked >= 6, "expected at least 6 hyp2f1_cf_* cases in special_asymptotics.json, checked {checked}");
+    }
+
+    #[test]
     fn ln_gamma_sign_and_hypergeom_preserve_precision_for_tiny_negative_arguments() {
         // oracle: analytical DLMF §5.5.3 (Gamma(x) ~ 1/x as x -> 0-) and DLMF §15.2.3
         // (lim_{c -> 0} c * 2F1(a, b; c; z) = a * b * z * 2F1(a + 1, b + 1; 2; z)).
