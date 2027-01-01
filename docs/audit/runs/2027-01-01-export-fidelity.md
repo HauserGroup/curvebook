@@ -1,8 +1,8 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 5 of 6, checking the fixes independently · updated 18:36:48 CET · deadline 22:08:12 CET\
-**So far:** guard proven on 12 of 19 known bugs · 3 found, 3 fixed\
-**Decisions for you:** none
+**Now:** step 5 of 6, closing the cross-surface gap · updated 18:43:18 CET · deadline 22:08:12 CET\
+**So far:** guard proven on 12 of 19 known bugs · 4 found, 3 fixed\
+**Decisions for you:** 1. Authorize sending the production-source snapshot to a named Codex model service for independent review?
 
 ## Log
 
@@ -42,6 +42,18 @@
 - 18:36:22 The built engine integration binary filtered to `export_fidelity_` reported `16 passed; 0 failed; finished in 0.16s`.
 - 18:36:48 F3 fixed. `cargo test --offline --locked -p curvebook-ui-egui --lib app_modals::export_figure::tests -- --nocapture` reported `8 passed; 0 failed; finished in 0.07s`. The two widths exercise an absent and a present small-text warning. Step 4 complete. Step 5 begins with a diff review and a blind search of production source.
 
+- 18:39:00 Both fresh-agent launch attempts exited 1 before returning results.
+- 18:39:36 Diagnosed the launch as a model catalog rejection for the CLI's configured model. Relaunched both roles with an explicit current model. `cargo test --offline --locked -p curvebook-cli --bin curvebook-cli cmd_convert::tests::export_ -- --nocapture` reported `3 passed; 1 failed; finished in 0.28s`. The new test's tidy CSV case passed before it hit unsupported --tab-index. Changed the fixture to use the CLI's --no-tidy and queued the rerun.
+
+- 18:40:09 The account rejected the second requested model for both independent roles. No reviewer or blind search ran.
+- 18:40:34 Automatic approval review rejected the default-model blind launch because the production snapshot would be sent to a model service without specific authorization for that payload and destination. Stopped the external review attempts. Continuing with local inspection and `cargo xtask ci quick`.
+
+- 18:41:35 The local review found a separate defaulting path to probe: CLI, batch, MCP and live control substitute 300 DPI before the renderer sees a width-only request. Added a public-entry-point probe for those surfaces.
+- 18:42:05 The CLI `cmd_convert::tests::export_` rerun reported `4 passed; 0 failed; finished in 0.22s`. `cargo test --offline --locked -p curvebook-engine --lib publication -- --nocapture` reported `2 passed; 0 failed; finished in 0.15s`. `cargo test --offline --locked -p curvebook-ui-os --lib os_integration::tests -- --nocapture` reported `18 passed; 0 failed; finished in 0.40s`. The quick gate reached policy.
+
+- 18:42:51 First cross-entry-point test build stopped with E0277 before execution. Corrected the test suite's error conversions.
+- 18:43:18 F4 verified. `cargo test --offline --locked --no-fail-fast -p curvebook-cli -p curvebook-ui-egui --test cli_suite --lib width_only_raster_export_ -- --nocapture` ran two tests, both failed. CLI suite: 1.19s, Engine 3543 pixels/metre, CLI/batch/MCP 11811. Live control: 0.04s, actual (360, 180, 300) vs expected (360, 180, 90). Returning to the fix step for this gap before final verification.
+
 ## Findings
 
 ### F1: Width-only raster export opens at the wrong print size
@@ -56,5 +68,9 @@ P2. Run `table.exportCsv` on a result sheet with `include_column_titles: false`.
 ### F3: Cropped raster preflight warns about text size that will not appear in the export
 
 P2. Place two 14 pt callouts vertically apart on a wide layout and choose PNG with Crop to content at 140 px wide and 144 DPI. Preflight uses the original aspect ratio's short height even though the command omits height and derives it from the tall crop. The dialog reports 2.26 pt text while the actual file clears the 5 pt threshold. Fixed. Desktop preflight now derives height from the same cropped aspect ratio as export.
+
+### F4: Export entry points disagree on the print size of the same width-only PNG
+
+P2. Export a four-inch canvas at 360 px wide without specifying DPI. CLI, batch, MCP and live control substitute 300 DPI before the renderer can infer 90 DPI, although the Engine returns the correct print density after F1. Open.
 
 ## Final report
