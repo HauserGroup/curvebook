@@ -16,7 +16,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [fresh-recalc](#fresh-recalc) | `open` | Every live dependent result, graph, hook, and link matches a fresh recalculation from scratch, while frozen results stay untouched and visibly marked stale |
 | [undo-and-rollback](#undo-and-rollback) | `open` | Undoing any edit or rolling back a failed operation restores the exact prior document, formatting, selection, and dirty state, and frozen sheets refuse mutating edits |
 | [honest-figures](#honest-figures) | `open` | Every plotted mark, axis tick, break, legend entry, and omission warning in a figure faithfully reflects the data and axis limits, without overlapping or unreadable labels |
-| [export-fidelity](#export-fidelity) | `open` | Every exported file preserves the source's values, styling, text, and physical size — or warns what it dropped — and every interchange export reopens intact |
+| [export-fidelity](#export-fidelity) | `partial` | Every exported file preserves the source's values, styling, text, and physical size — or warns what it dropped — and every interchange export reopens intact |
 | [save-and-reopen](#save-and-reopen) | `open` | Anything CurveBook saves reopens with the same data, links, and figures, older versions migrate without changing meaning, and saves never misreport disk state or resurrect discarded edits |
 | [locale-fidelity](#locale-fidelity) | `open` | Under every locale and script, entering, pasting, replacing, converting, and reading numbers or Unicode/RTL text preserves exact values and characters without 1,000× corruption or split graphemes |
 
@@ -148,7 +148,9 @@ Every figure, layout, table, or result exported to SVG, PDF, PNG, TIFF, EMF, `.d
 | `CB-1688` `.docx` export drops result footnotes · `CB-1694` CSV/TSV/JSON export omits stale-result warning · `CB-1757` exported large `.pzfx` fails to reopen · `CB-1758` `.pzfx` notice omits dropped styling/constants · `CB-1761` `.prism` writes wrong X replicates/errors · `CB-1762` `.prism` rewrites elapsed units as hours · `CB-1770` excluded text reactivates across CSV round-trip · `CB-1771` `.docx` export rounds results to 4 sig figs · `CB-1779` `width_px` raster embeds wrong DPI · `CB-1780` inline `<font>` ignored in PDF/PNG silently · `CB-1781` EMF draws transparent strokes solid silently · `CB-1783` miter limit differs across SVG/PNG vs PDF/EMF | `2b4a344b1` |
 | `CB-2023` SVG groups numbered per cell · `CB-2024` raster hairlines blurred · `CB-2026` hairlines vanish at low DPI · `CB-2027` exported SVG element IDs collide | `ce0a6c415` |
 
-**Extend:** `crates/engine/tests/core_suite/export_parity_tests.rs`, `figure_and_data_export.rs`, and `crates/format/tests/format_suite/interop_and_export.rs`. Sweep all 24 graph families, multi-panel layouts, and rich result/data tables across every export backend, validating emitted bytes, metadata, warnings, `--strict`, and interchange reopen round-trips.
+**Guard (partial):** `crates/engine/tests/core_suite/figure_and_data_export/fidelity.rs` and `fidelity_strokes.rs`, with companion tests in the existing format, CLI, MCP, and desktop suites. Generated cases check publication crop and physical size, raster DPI across entry points, SVG groups and IDs, vector and raster strokes, result CSV/TSV headers and exclusions, and Word values, footnotes, and strict warnings. The [2027-01-01 run](runs/2027-01-01-export-fidelity.md) proved 12 of 19 known issues and fixed four current regressions.
+
+**Remaining coverage:** The run prioritized changes since v0.5.0. Extend the guard to the older interchange export matrix, font layout and inline font fallback, all graph families, and native OS export and print paths. Continue to extend `export_parity_tests.rs` and `interop_and_export.rs` as those checks are added.
 
 ## save-and-reopen
 
