@@ -19,6 +19,7 @@ mod dag_reactivity;
 mod data_ingestion_locale_matrix;
 mod data_qol_workflows;
 mod degenerate_data_guard;
+mod design_principles_guard;
 mod e2e_workflows;
 mod engine_v9_provenance_dag;
 mod export_parity_tests;
