@@ -261,7 +261,12 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             && let Some((pts, omitted)) = extract_scaled_residuals_from_tab(res, tab, graph, doc, scale)
         {
             emit_omitted_diagnostic_rows_warning(omitted, warnings);
-            return ExtractedResiduals { points: pts, x_label: String::from("Fitted Value"), y_label: scale.y_axis_title(), x_summary_label: "Fitted" };
+            return ExtractedResiduals {
+                points: pts,
+                x_label: String::from("Fitted Value"),
+                y_label: scale.y_axis_title(),
+                x_summary_label: "Fitted",
+            };
         }
         if !want_custom_axes
             && let Some((coords, pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| Some((r.predicted?, r.residual?)))
