@@ -90,6 +90,11 @@ fn ln_factorial_table() -> &'static [f64; 171] {
 /// catastrophic cancellation when forming ratios of large gamma functions.
 #[must_use]
 pub fn stirling_err(z: f64) -> f64 {
+    // DLMF §5.11.1: delta(z) = 1/(12z) - 1/(360z^3) + ...; for z > 1e8, the relative error of
+    // keeping only 1/(12z) is 1/(30z^2) < 3.4e-18 << f64::EPSILON.
+    if z > 1e8 {
+        return (1.0 / 12.0) / z;
+    }
     if z >= STIRLING_CUTOFF {
         let inv_z = 1.0 / z;
         let inv_z2 = inv_z * inv_z;
@@ -142,7 +147,8 @@ pub fn deviance_bd0(x: f64, np: f64) -> f64 {
     if val.is_nan() { f64::NAN } else { val.max(0.0) }
 }
 
-/// Evaluates `a * ln(1 + b / a) - b` without cancellation when `|b / a|` is small.
+/// Evaluates `a * ln(1 + b / a) - b` without cancellation when `|b / a|` is small, and without
+/// `b / a` overflow when `a` is subnormal or tiny relative to `b`.
 #[must_use]
 pub fn aln1p_minus_arg(a: f64, b: f64) -> f64 {
     let u = b / a;
@@ -159,6 +165,11 @@ pub fn aln1p_minus_arg(a: f64, b: f64) -> f64 {
             pow *= -u;
         }
         return sum;
+    }
+    if a.is_finite() && b.is_finite() && a != 0.0 && b != 0.0 && u.is_infinite() && u.is_sign_positive() {
+        // When `b / a > f64::MAX`, `1 + b / a == b / a` to full f64 precision, so
+        // `ln(1 + b / a) = ln(|b|) - ln(|a|)`.
+        return a * (b.abs().ln() - a.abs().ln()) - b;
     }
     a * u.ln_1p() - b
 }
@@ -195,6 +206,11 @@ pub fn ln_gamma(x: f64) -> Result<f64, MathError> {
     if x <= 0.0 {
         return Err(MathError::DomainError { name: "x", value: x });
     }
+    // DLMF §5.7.1: ln Gamma(x) = -ln(x) - gamma * x + O(x^2); for 0 < x < 1e-16,
+    // |gamma * x / ln(x)| < 1.6e-18 << f64::EPSILON.
+    if x < 1e-16 {
+        return Ok(-x.ln());
+    }
     if x < 0.5 {
         // Gamma(x) = Gamma(2 + x) / (x * (1 + x)); all log terms avoid cancellation.
         return Ok(ln_gamma_two_plus_u(x) - x.ln_1p() - x.ln());
@@ -228,6 +244,18 @@ pub fn ln_gamma(x: f64) -> Result<f64, MathError> {
 pub fn gamma(x: f64) -> Result<f64, MathError> {
     if x.is_nan() || (!x.is_finite() && x < 0.0) {
         return Err(MathError::DomainError { name: "x", value: x });
+    }
+    if x == 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    // DLMF §5.7.1: Gamma(x) = 1/x - gamma + O(x); for 0 < |x| < 1e-16, relative error
+    // gamma * |x| < 5.8e-17 <= 0.26 * f64::EPSILON (accurate to 53 bits, avoids reflection underflow).
+    if x.abs() < 1e-16 {
+        return Ok(1.0 / x);
+    }
+    // DLMF §5.11.3: Gamma(x) > f64::MAX for x > 171.6243769563027.
+    if x > 171.624_376_956_302_7 {
+        return Ok(f64::INFINITY);
     }
     if x <= 0.0 {
         if x.fract() == 0.0 {
@@ -301,6 +329,19 @@ pub fn beta(a: f64, b: f64) -> Result<f64, MathError> {
 pub fn digamma(x: f64) -> Result<f64, MathError> {
     if !x.is_finite() {
         return Err(MathError::DomainError { name: "x", value: x });
+    }
+    if x == 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    // DLMF §5.7.6: psi(x) = -1/x - gamma + O(x); for 0 < |x| < 1e-17, relative error
+    // gamma * |x| < 5.8e-18 < 0.03 * f64::EPSILON.
+    if x.abs() < 1e-17 {
+        return Ok(-1.0 / x);
+    }
+    // DLMF §5.11.2: psi(x) = ln(x) - 1/(2x) - O(x^{-2}); for x > 1e16, relative error
+    // 1/(2 * x * ln(x)) < 1.4e-18 << f64::EPSILON.
+    if x > 1e16 {
+        return Ok(x.ln());
     }
     if x <= 0.0 {
         if x.fract() == 0.0 {

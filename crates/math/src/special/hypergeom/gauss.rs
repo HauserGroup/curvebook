@@ -86,6 +86,24 @@ pub fn hyp2f1(a: f64, b: f64, c: f64, x: f64) -> Result<f64, MathError> {
     if b == c {
         return Ok(signed_exp(-a * (-x).ln_1p(), 1.0));
     }
+    // DLMF §15.2.1: small-|a| / small-|b| early-out on |x| < 1 with c > 0.
+    // For |tiny| <= 0.5, |2F1(tiny, other; c; x) - 1| <= |tiny * other / c| * |x| * (1 - |x|)^{-(1 + max(|other| - c, 0))}.
+    let (tiny, other) = if a.abs() <= b.abs() { (a, b) } else { (b, a) };
+    if c > 0.0 && x.abs() < 1.0 && tiny.abs() <= 0.5 {
+        let ax = x.abs();
+        let one_minus_ax = if x > 0.0 { 1.0 - x } else { 1.0 + x };
+        if other.abs() <= c {
+            let bound = tiny.abs() * (other.abs() / c) * (ax / one_minus_ax);
+            if bound <= 0.25 * f64::EPSILON {
+                return Ok(1.0);
+            }
+        } else {
+            let ln_bound = tiny.abs().ln() + other.abs().ln() - c.ln() + ax.ln() - (1.0 + (other.abs() - c)) * one_minus_ax.ln();
+            if ln_bound < -40.0 {
+                return Ok(1.0);
+            }
+        }
+    }
     if x.abs() <= 0.5 || (x > 0.5 && x <= 0.85 && a > 0.0 && b > 0.0 && c > 0.0) {
         return hyp2f1_series_scaled(a, b, c, x, 0.0);
     }
@@ -141,7 +159,17 @@ fn hyp2f1_polynomial_scaled(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64)
         let a_k = a + kf;
         let b_k = other + kf;
         let (big, small) = if a_k.abs() >= b_k.abs() { (a_k, b_k) } else { (b_k, a_k) };
-        term *= (big / c_k) * (small * (x / kp1));
+        let r_bc = big / c_k;
+        let step = if big == 0.0 || small == 0.0 || x == 0.0 {
+            0.0
+        } else if c_k.abs() < f64::MIN_POSITIVE {
+            if x.abs() <= small.abs() { (x / c_k) * (small * (big / kp1)) } else { (small / c_k) * (x * (big / kp1)) }
+        } else if !r_bc.is_normal() {
+            if (x / c_k).is_normal() { (x / c_k) * ((big / kp1) * small) } else { (small / c_k) * ((big / kp1) * x) }
+        } else {
+            r_bc * (small * (x / kp1))
+        };
+        term *= step;
         if !term.is_finite() {
             return Err(MathError::DomainError { name: "x", value: x });
         }
@@ -240,7 +268,17 @@ fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f
         let a_k = a + kf;
         let b_k = b + kf;
         let (big, small) = if a_k.abs() >= b_k.abs() { (a_k, b_k) } else { (b_k, a_k) };
-        term *= (big / c_k) * (small * (x / kp1));
+        let r_bc = big / c_k;
+        let step = if big == 0.0 || small == 0.0 || x == 0.0 {
+            0.0
+        } else if c_k.abs() < f64::MIN_POSITIVE {
+            if ax <= small.abs() { (x / c_k) * (small * (big / kp1)) } else { (small / c_k) * (x * (big / kp1)) }
+        } else if !r_bc.is_normal() {
+            if (x / c_k).is_normal() { (x / c_k) * ((big / kp1) * small) } else { (small / c_k) * ((big / kp1) * x) }
+        } else {
+            r_bc * (small * (x / kp1))
+        };
+        term *= step;
         if !term.is_finite() {
             return Ok(term);
         }
@@ -522,7 +560,11 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
         for k in 1..mu {
             charge_math_work_step()?;
             let kf = k as f64;
-            t *= -((a + kf - 1.0) * (b + kf - 1.0) * w) / (kf * (mf - kf));
+            // Factor large-parameter products against > 1e154 overflow before multiplying by w in (0, 0.5].
+            let f1 = (a + kf - 1.0) / kf;
+            let f2 = (b + kf - 1.0) / (mf - kf);
+            let (big, small) = if f1.abs() >= f2.abs() { (f1, f2) } else { (f2, f1) };
+            t *= -(big * w) * small;
             if t == 0.0 {
                 break;
             }
@@ -554,7 +596,11 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
             let jf = j as f64;
             let amj = a + mf + jf - 1.0;
             let bmj = b + mf + jf - 1.0;
-            coeff *= (amj * bmj * w) / (jf * (mf + jf));
+            // Factor large-parameter products against > 1e154 overflow before multiplying by w in (0, 0.5].
+            let f1 = amj / jf;
+            let f2 = bmj / (mf + jf);
+            let (big, small) = if f1.abs() >= f2.abs() { (f1, f2) } else { (f2, f1) };
+            coeff *= (big * w) * small;
             h += 1.0 / jf + 1.0 / (mf + jf) - 1.0 / amj - 1.0 / bmj;
             let term = coeff * h;
             if !term.is_finite() {
@@ -625,7 +671,10 @@ fn hyp2f1_near_one_euler_or_shift(a: f64, b: f64, c: f64, x: f64, one_minus_x: f
     if c <= 0.0 || (b > 0.0 && c - b <= 0.0) || (a > 0.0 && c - a <= 0.0) {
         let t1 = hyp2f1_near_one_euler_or_shift(a, b, c + 1.0, x, one_minus_x, ln_pre, depth + 1)?;
         let t2 = hyp2f1_near_one_euler_or_shift(a + 1.0, b + 1.0, c + 2.0, x, one_minus_x, ln_pre, depth + 1)?;
-        return Ok(t1 + (a * b / (c * (c + 1.0))) * x * t2);
+        // Factor (a * b) / (c * (c + 1)) against > 1e154 intermediate overflow.
+        let (num_hi, num_lo) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+        let (den_hi, den_lo) = if c.abs() >= (c + 1.0).abs() { (c, c + 1.0) } else { (c + 1.0, c) };
+        return Ok(t1 + ((num_hi / den_hi) * (num_lo / den_lo)) * x * t2);
     }
     // 2) `c > 0` with both `a <= 0, b <= 0`: lift `b` upward:
     //    F(a, b; c; x) = (1 - x) * F(a, b + 1; c; x) + ((c - a) / c) * x * F(a, b + 1; c + 1; x).
@@ -644,6 +693,34 @@ fn hyp2f1_near_one_euler_or_shift(a: f64, b: f64, c: f64, x: f64, one_minus_x: f
 /// (`1e-8` and smaller).
 fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_pre: f64) -> Result<f64, MathError> {
     let cb = c - b;
+    // DLMF §15.2.1 & §15.6.1: endpoint-concentration early-outs for tiny/subnormal b or c - b
+    // (prevents |s| > 700.0 clipping in tanh-sinh quadrature).
+    // 1) As b -> 0+, Beta(b, c - b) concentrates at t = 0 where (1 - x t)^{-a} = 1:
+    //    relative deviation <= |a| * |x| * (b / c) * max(1, (1 - x)^{-a - 1}).
+    if b < 1e-12 * c {
+        let ln_err = if a == 0.0 || x == 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            let base = a.abs().ln() + x.abs().ln() + (b / c).ln();
+            if a > 0.0 { base - (a + 1.0) * one_minus_x.ln() } else { base }
+        };
+        if ln_err < -40.0 {
+            return Ok(signed_exp(ln_pre, 1.0));
+        }
+    }
+    // 2) As cb = c - b -> 0+, Beta(b, cb) concentrates at t = 1 where (1 - x t)^{-a} = (1 - x)^{-a}:
+    //    relative deviation <= |a| * (|x| / (1 - x)) * (cb / c) * max(1, (1 - x)^a).
+    if cb < 1e-12 * c {
+        let ln_err = if a == 0.0 || x == 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            let base = a.abs().ln() + x.abs().ln() + (cb / c).ln() - one_minus_x.ln();
+            if a < 0.0 { base + a * one_minus_x.ln() } else { base }
+        };
+        if ln_err < -40.0 {
+            return Ok(signed_exp(ln_pre - a * one_minus_x.ln(), 1.0));
+        }
+    }
     let ln_b_inv = -(ln_beta(b, cb)?);
     let ln_pi_half = (0.5 * std::f64::consts::PI).ln();
 

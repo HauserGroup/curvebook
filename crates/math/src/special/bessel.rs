@@ -128,11 +128,21 @@ fn bessel_j_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
 
 fn bessel_j_series(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
-    let half_x = 0.5 * x;
-    let ln_pref = if m == 0 { 0.0 } else { mf * half_x.ln() - ln_factorial(u64::from(m)) };
+    // Compute `ln(x/2) = ln(x) - ln(2)` so subnormal `x` (e.g. `5e-324`) never underflows `0.5 * x`.
+    let ln_pref = if m == 0 { 0.0 } else { mf * (x.ln() - core::f64::consts::LN_2) - ln_factorial(u64::from(m)) };
     if ln_pref < -750.0 {
         return Ok(0.0);
     }
+    // DLMF §10.7.3: J_m(x) = ((x/2)^m / m!) * (1 - x^2 / (4(m+1)) + ...); when
+    // x^2 <= eps * (m + 1), the first correction is <= 0.25 * eps, so the sum equals 1.0 in f64.
+    if x * x <= f64::EPSILON * (mf + 1.0) {
+        return Ok(match m {
+            0 => 1.0,
+            1 => 0.5 * x,
+            _ => ln_pref.exp(),
+        });
+    }
+    let half_x = 0.5 * x;
     let neg_q = -(half_x * half_x);
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
@@ -188,29 +198,33 @@ fn hankel_phase_nu0(x: f64) -> (f64, f64) {
 fn hankel_j_y(m: u32, x: f64) -> (f64, f64) {
     let mf = f64::from(m);
     let mu = 4.0 * mf * mf;
-    let inv_8x = 1.0 / (8.0 * x);
+    // Use `0.125 / x` rather than `1.0 / (8.0 * x)` to avoid `8.0 * x` overflow past `2.24e307`.
+    let inv_8x = 0.125 / x;
     let mut p_sum = 1.0_f64;
     let mut q_sum = 0.0_f64;
-    let mut a_k = 1.0_f64;
-    let mut prev_abs = f64::INFINITY;
-    for k in 1..=36_u32 {
-        let odd = f64::from(2 * k - 1);
-        let next_a = a_k * (mu - odd * odd) * inv_8x / f64::from(k);
-        let next_abs = next_a.abs();
-        if !next_a.is_finite() || (k > 2 && next_abs > prev_abs) {
-            break;
-        }
-        a_k = next_a;
-        prev_abs = next_abs;
-        if (k & 1) == 0 {
-            let sign = if ((k / 2) & 1) == 0 { 1.0 } else { -1.0 };
-            p_sum += sign * a_k;
-        } else {
-            let sign = if (((k - 1) / 2) & 1) == 0 { 1.0 } else { -1.0 };
-            q_sum += sign * a_k;
-        }
-        if next_abs <= 0.25 * f64::EPSILON * p_sum.abs().max(q_sum.abs()) {
-            break;
+    // DLMF §10.17.3–4: skip the asymptotic loop when the k=1 term |mu - 1| / (8x) <= 0.25 * eps.
+    if (mu + 1.0) * inv_8x > 0.25 * f64::EPSILON {
+        let mut a_k = 1.0_f64;
+        let mut prev_abs = f64::INFINITY;
+        for k in 1..=36_u32 {
+            let odd = f64::from(2 * k - 1);
+            let next_a = a_k * (mu - odd * odd) * inv_8x / f64::from(k);
+            let next_abs = next_a.abs();
+            if !next_a.is_finite() || (k > 2 && next_abs > prev_abs) {
+                break;
+            }
+            a_k = next_a;
+            prev_abs = next_abs;
+            if (k & 1) == 0 {
+                let sign = if ((k / 2) & 1) == 0 { 1.0 } else { -1.0 };
+                p_sum += sign * a_k;
+            } else {
+                let sign = if (((k - 1) / 2) & 1) == 0 { 1.0 } else { -1.0 };
+                q_sum += sign * a_k;
+            }
+            if next_abs <= 0.25 * f64::EPSILON * p_sum.abs().max(q_sum.abs()) {
+                break;
+            }
         }
     }
     let (cos0, sin0) = hankel_phase_nu0(x);
@@ -221,7 +235,7 @@ fn hankel_j_y(m: u32, x: f64) -> (f64, f64) {
         2 => (-cos0, -sin0),
         _ => (-sin0, cos0),
     };
-    let amp = (FRAC_2_PI / x).sqrt();
+    let amp = FRAC_2_PI.sqrt() / x.sqrt();
     (amp * (p_sum * c - q_sum * s), amp * (p_sum * s + q_sum * c))
 }
 
@@ -298,6 +312,11 @@ fn bessel_y_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     if m > MAX_RECURRENCE_ORDER {
         return Err(MathError::NotConverged { algorithm: "bessel_y_upward", iterations: MAX_RECURRENCE_ORDER as usize });
     }
+    // DLMF §10.7.4: Y_m(x) ~ -(1/pi) * (m - 1)! * (2/x)^m as x -> 0+; for m >= 2 and x < 1e-160,
+    // |Y_m(x)| >= (4/pi) / x^2 > 1.2e320 > f64::MAX, so Y_m(x) overflows to -Inf directly.
+    if m >= 2 && x < 1e-160 {
+        return Ok(f64::NEG_INFINITY);
+    }
     let (y0, y1) = if x >= 35.0 {
         (hankel_j_y(0, x).1, hankel_j_y(1, x).1)
     } else if x <= 4.0 {
@@ -332,6 +351,11 @@ fn bessel_y_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
 }
 
 fn bessel_y0_series(x: f64) -> Result<f64, MathError> {
+    // DLMF §10.8.1: Y_0(x) = (2/pi) * ((ln(x/2) + gamma) * J_0(x) + O(x^2)); for x < 1e-9,
+    // relative error is (x/2)^2 < 2.5e-19 << f64::EPSILON.
+    if x < 1e-9 {
+        return Ok(FRAC_2_PI * (x.ln() - core::f64::consts::LN_2 + EULER_GAMMA));
+    }
     let half_x = 0.5 * x;
     let q = half_x * half_x;
     let j0 = bessel_j_series(0, x)?;
@@ -357,6 +381,11 @@ fn bessel_y0_series(x: f64) -> Result<f64, MathError> {
 }
 
 fn bessel_y1_series(x: f64) -> Result<f64, MathError> {
+    // DLMF §10.8.1: Y_1(x) = -(2/pi)/x + O(x * |ln x|); for x < 1e-9, relative error is
+    // |(ln(x/2) + gamma) * x^2 / 2| < 1.1e-17 < 0.05 * f64::EPSILON.
+    if x < 1e-9 {
+        return Ok(-FRAC_2_PI / x);
+    }
     let half_x = 0.5 * x;
     let q = half_x * half_x;
     let j1 = bessel_j_series(1, x)?;
@@ -385,6 +414,11 @@ fn bessel_y1_series(x: f64) -> Result<f64, MathError> {
 fn bessel_i_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
     if x >= 40.0 && mf * mf <= 0.5 * x {
+        // DLMF §10.40.1: I_m(x) ~ e^x / sqrt(2 pi x) * (1 - O(m^2 / x)); under m^2 <= 0.5*x and
+        // x > 715.0, ln I_m(x) > 710.1 > ln(f64::MAX), so I_m(x) overflows to +Inf directly.
+        if x > 715.0 {
+            return Ok(f64::INFINITY);
+        }
         return Ok(bessel_i_asymptotic(m, x));
     }
     bessel_i_series(m, x)
@@ -393,22 +427,26 @@ fn bessel_i_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
 fn bessel_i_asymptotic(m: u32, x: f64) -> f64 {
     let mf = f64::from(m);
     let mu = 4.0 * mf * mf;
-    let inv_8x = 1.0 / (8.0 * x);
+    // Use `0.125 / x` rather than `1.0 / (8.0 * x)` to avoid `8.0 * x` overflow past `2.24e307`.
+    let inv_8x = 0.125 / x;
     let mut sum = 1.0_f64;
-    let mut term = 1.0_f64;
-    let mut prev_abs = f64::INFINITY;
-    for k in 1..=36_u32 {
-        let odd = f64::from(2 * k - 1);
-        let next = -term * (mu - odd * odd) * inv_8x / f64::from(k);
-        let next_abs = next.abs();
-        if !next.is_finite() || (k > 2 && next_abs > prev_abs) {
-            break;
-        }
-        term = next;
-        prev_abs = next_abs;
-        sum += term;
-        if next_abs <= 0.25 * f64::EPSILON * sum.abs() {
-            break;
+    // DLMF §10.40.1: skip the asymptotic loop when |mu - 1| / (8x) <= 0.25 * eps.
+    if (mu + 1.0) * inv_8x > 0.25 * f64::EPSILON {
+        let mut term = 1.0_f64;
+        let mut prev_abs = f64::INFINITY;
+        for k in 1..=36_u32 {
+            let odd = f64::from(2 * k - 1);
+            let next = -term * (mu - odd * odd) * inv_8x / f64::from(k);
+            let next_abs = next.abs();
+            if !next.is_finite() || (k > 2 && next_abs > prev_abs) {
+                break;
+            }
+            term = next;
+            prev_abs = next_abs;
+            sum += term;
+            if next_abs <= 0.25 * f64::EPSILON * sum.abs() {
+                break;
+            }
         }
     }
     let ln_val = x - 0.5 * (TAU.ln() + x.ln()) + sum.ln();
@@ -418,11 +456,24 @@ fn bessel_i_asymptotic(m: u32, x: f64) -> f64 {
 /// Strictly positive power series for `I_m(x)` with dynamic log-rescaling (zero cancellation).
 fn bessel_i_series(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
-    let half_x = 0.5 * x;
-    let ln_pref = if m == 0 { 0.0 } else { mf * half_x.ln() - ln_factorial(u64::from(m)) };
+    // Compute `ln(x/2) = ln(x) - ln(2)` so subnormal `x` (e.g. `5e-324`) never underflows `0.5 * x`.
+    let ln_pref = if m == 0 { 0.0 } else { mf * (x.ln() - core::f64::consts::LN_2) - ln_factorial(u64::from(m)) };
     if ln_pref > 715.0 {
         return Ok(f64::INFINITY);
     }
+    // DLMF §10.30.1: I_m(x) = ((x/2)^m / m!) * (1 + x^2 / (4(m+1)) + ...); when
+    // x^2 <= eps * (m + 1), the first correction is <= 0.25 * eps, so the sum equals 1.0 in f64.
+    if x * x <= f64::EPSILON * (mf + 1.0) {
+        if ln_pref < -750.0 {
+            return Ok(0.0);
+        }
+        return Ok(match m {
+            0 => 1.0,
+            1 => 0.5 * x,
+            _ => ln_pref.exp(),
+        });
+    }
+    let half_x = 0.5 * x;
     // Since `prod_{j=1}^k (m + j) >= (m + 1)^k`, `I_m(x) <= exp(ln_pref + (x/2)^2 / (m + 1))`.
     if ln_pref + (half_x / (mf + 1.0)) * half_x < -750.0 {
         return Ok(0.0);
@@ -457,6 +508,11 @@ fn bessel_i_series(m: u32, x: f64) -> Result<f64, MathError> {
 fn bessel_k_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
     if x >= 40.0 && mf * mf <= 0.5 * x {
+        // DLMF §10.40.2: K_m(x) ~ sqrt(pi/(2x)) * e^{-x} * (1 + O(m^2 / x)); under m^2 <= 0.5*x
+        // and x > 746.0, K_m(x) < 1e-325 < 0.5 * f64::MIN_SUBNORMAL, so it underflows to 0.0.
+        if x > 746.0 {
+            return Ok(0.0);
+        }
         let scaled = bessel_k_scaled_asymptotic(m, x);
         if !scaled.is_finite() || scaled <= 0.0 {
             return Ok(0.0);
@@ -469,6 +525,11 @@ fn bessel_k_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     }
     if m > MAX_RECURRENCE_ORDER {
         return Err(MathError::NotConverged { algorithm: "bessel_k_upward", iterations: MAX_RECURRENCE_ORDER as usize });
+    }
+    // DLMF §10.30.2: K_m(x) ~ 0.5 * (m - 1)! * (2/x)^m as x -> 0+; for m >= 2 and x < 1e-160,
+    // K_m(x) >= 2 / x^2 > 2e320 > f64::MAX, so K_m(x) overflows to +Inf directly.
+    if m >= 2 && x < 1e-160 {
+        return Ok(f64::INFINITY);
     }
     if x <= 2.0 {
         let k0 = bessel_k0_small(x)?;
@@ -492,6 +553,11 @@ fn bessel_k_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
 }
 
 fn bessel_k0_small(x: f64) -> Result<f64, MathError> {
+    // DLMF §10.31.2: K_0(x) = -(ln(x/2) + gamma) * I_0(x) + O(x^2); for x < 1e-9, relative error
+    // is (x/2)^2 < 2.5e-19 << f64::EPSILON.
+    if x < 1e-9 {
+        return Ok(-((x.ln() - core::f64::consts::LN_2) + EULER_GAMMA));
+    }
     let half_x = 0.5 * x;
     let q = half_x * half_x;
     let i0 = bessel_i_series(0, x)?;
@@ -514,6 +580,11 @@ fn bessel_k0_small(x: f64) -> Result<f64, MathError> {
 }
 
 fn bessel_k1_small(x: f64) -> Result<f64, MathError> {
+    // DLMF §10.31.1: K_1(x) = 1/x + O(x * |ln x|); for x < 1e-9, relative error is
+    // |(ln(x/2) + gamma) * x^2 / 2| < 1.1e-17 < 0.05 * f64::EPSILON.
+    if x < 1e-9 {
+        return Ok(1.0 / x);
+    }
     let half_x = 0.5 * x;
     let q = half_x * half_x;
     let i1 = bessel_i_series(1, x)?;
@@ -562,25 +633,29 @@ fn bessel_k0_k1_scaled_large(x: f64) -> Result<(f64, f64), MathError> {
 fn bessel_k_scaled_asymptotic(m: u32, x: f64) -> f64 {
     let mf = f64::from(m);
     let mu = 4.0 * mf * mf;
-    let inv_8x = 1.0 / (8.0 * x);
+    // Use `0.125 / x` rather than `1.0 / (8.0 * x)` to avoid `8.0 * x` overflow past `2.24e307`.
+    let inv_8x = 0.125 / x;
     let mut sum = 1.0_f64;
-    let mut term = 1.0_f64;
-    let mut prev_abs = f64::INFINITY;
-    for k in 1..=36_u32 {
-        let odd = f64::from(2 * k - 1);
-        let next = term * (mu - odd * odd) * inv_8x / f64::from(k);
-        let next_abs = next.abs();
-        if !next.is_finite() || (k > 2 && next_abs > prev_abs) {
-            break;
-        }
-        term = next;
-        prev_abs = next_abs;
-        sum += term;
-        if next_abs <= 0.25 * f64::EPSILON * sum.abs() {
-            break;
+    // DLMF §10.40.2: skip the asymptotic loop when |mu - 1| / (8x) <= 0.25 * eps.
+    if (mu + 1.0) * inv_8x > 0.25 * f64::EPSILON {
+        let mut term = 1.0_f64;
+        let mut prev_abs = f64::INFINITY;
+        for k in 1..=36_u32 {
+            let odd = f64::from(2 * k - 1);
+            let next = term * (mu - odd * odd) * inv_8x / f64::from(k);
+            let next_abs = next.abs();
+            if !next.is_finite() || (k > 2 && next_abs > prev_abs) {
+                break;
+            }
+            term = next;
+            prev_abs = next_abs;
+            sum += term;
+            if next_abs <= 0.25 * f64::EPSILON * sum.abs() {
+                break;
+            }
         }
     }
-    (0.5 * PI / x).sqrt() * sum
+    ((0.5 * PI).sqrt() / x.sqrt()) * sum
 }
 
 /// Strictly positive upward recurrence for `K_m(x)` carrying an explicit `log_scale` offset.
