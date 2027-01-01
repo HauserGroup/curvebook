@@ -2537,6 +2537,51 @@
           },
           "type": "array"
         },
+        "fit_precision_classes": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "data_set_index": {
+                "type": "integer"
+              },
+              "precision_class": {
+                "enum": [
+                  "PositiveDf",
+                  "ExactZeroResidual",
+                  "SaturatedZeroDf",
+                  "NearExactNoisy",
+                  "Underdetermined",
+                  "BoundActive",
+                  "Ambiguous",
+                  "Robust"
+                ],
+                "type": "string"
+              },
+              "secondary_classes": {
+                "items": {
+                  "enum": [
+                    "PositiveDf",
+                    "ExactZeroResidual",
+                    "SaturatedZeroDf",
+                    "NearExactNoisy",
+                    "Underdetermined",
+                    "BoundActive",
+                    "Ambiguous",
+                    "Robust"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "data_set_index",
+              "precision_class"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "fitted_curves": {
           "items": {
             "$ref": "#/$defs/FittedCurveOverlay"

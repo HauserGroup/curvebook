@@ -1462,7 +1462,7 @@ fn nonlinear_parameter_footnotes_split_key_metrics_from_se_omission_note() {
     let spec_profile = make_4pl_spec("fit-fn-profile", false);
     let res_profile = execute_analysis(&spec_profile, &sheet, &HookContext::default()).unwrap();
     let ptab = res_profile.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
-    assert_eq!(ptab.footnotes.len(), 2, "expected split metrics + SE omission footnotes: {:?}", ptab.footnotes);
+    assert_eq!(ptab.footnotes.len(), 3, "expected metrics + SE omission + exact-fit precision footnotes: {:?}", ptab.footnotes);
 
     let metrics_line = &ptab.footnotes[0];
     let expected_order = ["Status: ", "R\u{00b2} = ", "DF = ", "Sy.x = ", "RSS = ", "Iterations = "];
@@ -1479,11 +1479,18 @@ fn nonlinear_parameter_footnotes_split_key_metrics_from_se_omission_note() {
         "Asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" under Output \u{203a} Advanced in Parameters or switch to Wald CIs to display)."
     );
 
-    // 2. Wald CIs (or explicit show_standard_errors) omit the second SE-omission footnote.
+    assert!(
+        ptab.footnotes[2].starts_with("Fit precision classification: A: exact zero-residual fit (df > 0)"),
+        "expected exact-fit precision footnote, got: {:?}",
+        ptab.footnotes[2]
+    );
+
+    // 2. Wald CIs (or explicit show_standard_errors) omit the SE-omission footnote while retaining exact-fit precision note.
     let mut nl_wald = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     nl_wald.profile_likelihood_ci = false;
     let spec_wald = AnalysisSpec::new("fit-fn-wald", "dose-4pl", AnalysisKind::NonlinearRegression(Box::new(nl_wald))).unwrap();
     let res_wald = execute_analysis(&spec_wald, &sheet, &HookContext::default()).unwrap();
     let wtab = res_wald.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
-    assert_eq!(wtab.footnotes.len(), 1, "Wald CI fit must not emit SE-omission footnote: {:?}", wtab.footnotes);
+    assert_eq!(wtab.footnotes.len(), 2, "Wald CI fit must omit SE-omission footnote while keeping exact-fit note: {:?}", wtab.footnotes);
+    assert!(wtab.footnotes[1].starts_with("Fit precision classification: A: exact zero-residual fit (df > 0)"));
 }

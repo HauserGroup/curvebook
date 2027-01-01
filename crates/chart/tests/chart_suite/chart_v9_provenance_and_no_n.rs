@@ -729,3 +729,76 @@ fn figure_description_verifies_vpd7_linear_log_restyling_example_c_and_empty_vie
     let d_rep = FigureDescription::from_graph(&rep_gs, &compile_graph(&rep_gs, &rep_doc).unwrap(), &rep_doc);
     assert_eq!(d_rep.exact_values.len(), 4, "all replicate subcolumns must be exposed: {:?}", d_rep.exact_values);
 }
+
+#[test]
+fn chart_suppresses_bands_for_persisted_unsupported_fit_precision_classes() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DatasetFitPrecision, FitPrecisionClass, FittedCurveOverlay, NonlinearFitSpec, RegressionOverlaySpec,
+        ResultStatus, XyTable,
+    };
+
+    for (class, expected_code) in [
+        (FitPrecisionClass::ExactZeroResidual, Some("exact_zero_residual_bands_suppressed")),
+        (FitPrecisionClass::SaturatedZeroDf, Some("saturated_zero_df_bands_suppressed")),
+        (FitPrecisionClass::Underdetermined, Some("underdetermined_bands_suppressed")),
+        (FitPrecisionClass::BoundActive, Some("bound_active_bands_suppressed")),
+        (FitPrecisionClass::Ambiguous, Some("ambiguous_bands_suppressed")),
+        (FitPrecisionClass::Robust, Some("robust_bands_suppressed")),
+        (FitPrecisionClass::NearExactNoisy, None),
+        (FitPrecisionClass::PositiveDf, None),
+    ] {
+        let mut doc = ProjectDocument::new("Precision Bands").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+        for (r, (x, y)) in [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)].into_iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(x)).unwrap();
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        doc.add_data_sheet(DataSheet::new("xy-pb", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+        let an = AnalysisSpec::new("res-pb", "xy-pb", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
+        let mut rs = ResultSheet::new(an).unwrap();
+        rs.status = ResultStatus::UpToDate;
+        rs.fit_precision_classes = vec![DatasetFitPrecision::new(0, class)];
+        rs.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: 0,
+            equation_id: String::from("straight_line"),
+            converged: true,
+            ambiguous: class == FitPrecisionClass::Ambiguous,
+            points: vec![
+                CurveSamplePoint { x: 0.0, y: 1.0, ci_lower: Some(0.5), ci_upper: Some(1.5), pred_lower: Some(0.0), pred_upper: Some(2.0) },
+                CurveSamplePoint { x: 2.0, y: 3.0, ci_lower: Some(2.5), ci_upper: Some(3.5), pred_lower: Some(2.0), pred_upper: Some(4.0) },
+            ],
+        });
+        doc.add_result_sheet(rs).unwrap();
+        let mut gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        gspec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: SheetId::new("res-pb"),
+            sample_segments: 256,
+            show_confidence_band: true,
+            show_prediction_band: true,
+            shaded_ribbon: true,
+        });
+        let gs = GraphSheet {
+            id: SheetId::new("g-pb"),
+            title: String::from("PB"),
+            initialized: true,
+            spec: gspec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        let scene = compile_graph(&gs, &doc).unwrap();
+        if let Some(code) = expected_code {
+            assert!(
+                scene.warnings.iter().any(|w| w.code == code),
+                "expected warning `{code}` for {class:?}, got {:?}",
+                scene.warnings.iter().map(|w| &w.code).collect::<Vec<_>>()
+            );
+        } else {
+            assert!(
+                scene.warnings.iter().all(|w| !w.code.ends_with("_bands_suppressed")),
+                "did not expect band suppression for {class:?}, got {:?}",
+                scene.warnings.iter().map(|w| &w.code).collect::<Vec<_>>()
+            );
+        }
+    }
+}

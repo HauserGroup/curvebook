@@ -81,14 +81,19 @@ pub(super) fn resolve_fitted_overlay<'a>(
     }
     let mut effective_spec = spec.clone();
     let mut effective_curve = curve.clone();
-    if matches!(&res.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(nl) if nl.method == curvebook_doc::FitMethod::RobustCauchy) {
+    let suppressed_class = if matches!(&res.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(nl) if nl.method == curvebook_doc::FitMethod::RobustCauchy)
+    {
+        Some(curvebook_doc::FitPrecisionClass::Robust)
+    } else {
+        res.fit_precision_for_dataset(series.data_set_index).filter(|c| !c.supports_bands())
+    };
+    if let Some(class) = suppressed_class {
         if effective_spec.show_confidence_band || effective_spec.show_prediction_band {
+            let code = class.chart_warning_code().unwrap_or("fit_bands_suppressed");
+            let reason = class.band_suppression_reason().unwrap_or("bands are unavailable for this fit");
             warnings.push(ChartWarning::new(
-                "robust_bands_suppressed",
-                format!(
-                    "confidence and prediction bands suppressed for Robust (Cauchy) regression result '{}' (NotApplicableInRobustMode)",
-                    spec.result_sheet_id
-                ),
+                code,
+                format!("confidence and prediction bands suppressed for regression result '{}': {reason}", spec.result_sheet_id),
             ));
         }
         effective_spec.show_confidence_band = false;

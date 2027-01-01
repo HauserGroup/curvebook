@@ -25,6 +25,8 @@ pub struct ResultSheetExportJson<'a> {
     pub pairwise_comparisons: &'a [PairwiseComparisonRecord],
     pub fitted_curves: &'a [FittedCurveOverlay],
     pub eliminated_outliers: &'a [SourceCellId],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub fit_precision_classes: &'a [curvebook_doc::DatasetFitPrecision],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analyzable_data: Option<&'a DataSheet>,
     pub checklist: &'a [ChecklistItem],
@@ -214,6 +216,7 @@ pub fn export_result_sheet_json(sheet: &ResultSheet, pretty: bool) -> Result<Str
         pairwise_comparisons: &sheet.pairwise_comparisons,
         fitted_curves: &sheet.fitted_curves,
         eliminated_outliers: &sheet.eliminated_outliers,
+        fit_precision_classes: &sheet.fit_precision_classes,
         analyzable_data: sheet.analyzable_data.as_ref(),
         checklist: &sheet.checklist,
         cell_details: &sheet.cell_details,

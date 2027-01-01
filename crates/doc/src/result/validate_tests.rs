@@ -339,3 +339,115 @@ fn diagnostic_coordinates_bind_by_result_identity_and_track_edges() {
     });
     assert!(cal.diagnostic_coordinates().is_none());
 }
+
+#[test]
+fn fit_precision_classes_roundtrip_and_default_absent_on_legacy_json() {
+    let mut sheet = base_computed_sheet();
+    let legacy_json = serde_json::to_string(&sheet).expect("serialize legacy sheet");
+    assert!(!legacy_json.contains("fit_precision_classes"), "empty fit_precision_classes must be skipped on serialization");
+    let legacy_decoded: ResultSheet = serde_json::from_str(&legacy_json).expect("deserialize legacy sheet");
+    assert!(legacy_decoded.fit_precision_classes.is_empty());
+    assert_eq!(legacy_decoded.fit_precision_for_dataset(0), None, "legacy absent classification must never be synthesized");
+
+    sheet.fit_precision_classes = vec![
+        super::DatasetFitPrecision::new(0, super::FitPrecisionClass::ExactZeroResidual),
+        super::DatasetFitPrecision::new(1, super::FitPrecisionClass::SaturatedZeroDf),
+        super::DatasetFitPrecision::new(2, super::FitPrecisionClass::NearExactNoisy),
+    ];
+    let encoded = serde_json::to_string(&sheet).expect("serialize classified sheet");
+    let decoded: ResultSheet = serde_json::from_str(&encoded).expect("deserialize classified sheet");
+    assert_eq!(decoded.fit_precision_for_dataset(0), Some(super::FitPrecisionClass::ExactZeroResidual));
+    assert_eq!(decoded.fit_precision_for_dataset(1), Some(super::FitPrecisionClass::SaturatedZeroDf));
+    assert_eq!(decoded.fit_precision_for_dataset(2), Some(super::FitPrecisionClass::NearExactNoisy));
+    assert!(!super::FitPrecisionClass::SaturatedZeroDf.is_exact_positive_df());
+    assert!(!super::FitPrecisionClass::SaturatedZeroDf.supports_bands());
+    assert!(!super::FitPrecisionClass::ExactZeroResidual.supports_bands());
+    assert!(super::FitPrecisionClass::NearExactNoisy.supports_bands());
+    assert!(super::FitPrecisionClass::PositiveDf.supports_bands());
+}
+
+#[test]
+fn ci_bound_unavailable_serde_roundtrip_is_backwards_compatible() {
+    let cell = ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable };
+    let encoded = serde_json::to_string(&cell).unwrap();
+    let decoded: ResultCell = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, cell);
+
+    let open_cell: ResultCell = serde_json::from_str(r#"{"ConfidenceInterval":{"lower":"Open","upper":{"Finite":2.5}}}"#).unwrap();
+    assert_eq!(open_cell, ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.5) });
+}
+
+#[test]
+fn integer_cell_serde_roundtrip_and_accessors() {
+    let cell = ResultCell::Integer(1234);
+    assert_eq!(cell.as_i64(), Some(1234));
+    assert_eq!(cell.as_f64(), Some(1234.0));
+
+    let encoded = serde_json::to_string(&cell).unwrap();
+    let decoded: ResultCell = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, cell);
+
+    let num = ResultCell::Number { value: 12.0, prefix: None, units: None };
+    assert_eq!(num.as_i64(), None);
+    assert_eq!(num.as_f64(), Some(12.0));
+}
+
+#[test]
+fn observation_accounting_serde_roundtrip_and_backward_compatibility() {
+    let spec = AnalysisSpec::new("res-acc", "ds-1", AnalysisKind::DescriptiveStats(crate::DescriptiveSpec::default())).unwrap();
+    let mut sheet = ResultSheet::new(spec).unwrap();
+    sheet.status = ResultStatus::UpToDate;
+
+    // Omitted field in legacy JSON deserializes cleanly as `None`.
+    let legacy_json = serde_json::to_string(&sheet).unwrap();
+    assert!(!legacy_json.contains("observation_accounting"), "None accounting must be skipped on serialization: {legacy_json}");
+    let decoded_legacy: ResultSheet = serde_json::from_str(&legacy_json).unwrap();
+    assert_eq!(decoded_legacy.observation_accounting(), None);
+
+    // Populated accounting round-trips losslessly and is gated on UpToDate.
+    let mut acc = ObservationAccounting::survival(12, 7, 5);
+    acc.omitted_excluded = 1;
+    acc.omitted_non_numeric = 2;
+    acc.omitted_invalid = 1;
+    acc.omitted_missing = 3;
+    acc.omitted_out_of_range = 0;
+    acc.ignored_non_numeric_cells = 2;
+    acc.excluded_cells = 1;
+    assert_eq!(acc.rows_omitted(), 7);
+    sheet.observation_accounting = Some(acc);
+
+    let encoded = serde_json::to_string(&sheet).unwrap();
+    let mut decoded: ResultSheet = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.observation_accounting(), Some(&acc));
+
+    decoded.status = ResultStatus::Dirty;
+    assert_eq!(decoded.observation_accounting(), None);
+    decoded.status = ResultStatus::Imported;
+    assert_eq!(decoded.observation_accounting(), None);
+}
+
+#[test]
+fn runtime_p_value_method_serde_roundtrip_and_backward_compatibility() {
+    let spec = AnalysisSpec::new("res-p-method", "ds-1", AnalysisKind::DescriptiveStats(crate::DescriptiveSpec::default())).unwrap();
+    let mut sheet = ResultSheet::new(spec).unwrap();
+    sheet.status = ResultStatus::UpToDate;
+
+    // Omitted when None (backward-compatible and zero churn for fixed-method tests).
+    let legacy_json = serde_json::to_string(&sheet).unwrap();
+    assert!(!legacy_json.contains("p_value_method"), "None p_value_method must be skipped on serialization: {legacy_json}");
+    let decoded_legacy: ResultSheet = serde_json::from_str(&legacy_json).unwrap();
+    assert_eq!(decoded_legacy.runtime_p_value_method(), None);
+
+    // Populated method round-trips losslessly and is gated on UpToDate.
+    let method = RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: Some(42) };
+    sheet.p_value_method = Some(method.clone());
+
+    let encoded = serde_json::to_string(&sheet).unwrap();
+    let mut decoded: ResultSheet = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.runtime_p_value_method(), Some(&method));
+
+    decoded.status = ResultStatus::Dirty;
+    assert_eq!(decoded.runtime_p_value_method(), None);
+    decoded.status = ResultStatus::Imported;
+    assert_eq!(decoded.runtime_p_value_method(), None);
+}

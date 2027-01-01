@@ -547,6 +547,9 @@ pub struct FittedDatasetResult {
     /// Whether this dataset's covariance or parameter identifiability was flagged ambiguous.
     #[serde(default)]
     pub ambiguous: bool,
+    /// Whether this dataset passed the verified scale-invariant exact zero-residual check (`R39.30`).
+    #[serde(default)]
+    pub exact_zero_var: bool,
     /// Optimizer iterations executed for this dataset fit.
     #[serde(default)]
     pub iterations: usize,

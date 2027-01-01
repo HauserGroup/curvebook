@@ -612,6 +612,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         res.analysis.level_numbering.clear();
         res.fitted_curves.clear();
         res.eliminated_outliers.clear();
+        res.fit_precision_classes.clear();
         res.bootstrap_distributions.clear();
         res.checklist.clear();
         res.cell_details.clear();
