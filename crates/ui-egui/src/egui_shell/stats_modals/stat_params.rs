@@ -463,13 +463,17 @@ fn resolve_stat_params_banner_inner(
             format!("{}{}", contingency_method_label(c.method), if c.compute_odds_and_risk_ratios { " + OR/RR" } else { "" }),
         ),
         AnalysisKind::RocCurve(r) => {
-            let ci = match r.ci_method {
-                curvebook_doc::RocCiMethod::DeLong => "DeLong (1988)",
-                curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
-                curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
-            };
             let cut = r.prespecified_cutpoint.map_or(String::new(), |c| format!(", cutpoint {c}"));
-            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%){cut}"))
+            if matches!(r.evaluation_scope, Some(curvebook_doc::RocEvaluationScope::ApparentInSample)) {
+                (String::from("Parameters: ROC Curve Analysis"), format!("AUC only (apparent in-sample){cut}"))
+            } else {
+                let ci = match r.ci_method {
+                    curvebook_doc::RocCiMethod::DeLong => "DeLong (1988)",
+                    curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
+                    curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
+                };
+                (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%){cut}"))
+            }
         }
         AnalysisKind::Survival(surv) => resolve_survival_banner(surv),
         AnalysisKind::GeneralizedLinearModel(glm) => {

@@ -44,19 +44,19 @@ fn roc_and_brunner_munzel_methods_report_states_actual_method_and_falls_back_whe
         &mut session,
         "res-roc-hm-1",
         "ds-roc-1",
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None, ..RocSpec::default() }),
     )?;
     run(
         &mut session,
         "res-roc-delong-sm",
         "ds-roc-sep-sm",
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
     )?;
     run(
         &mut session,
         "res-roc-delong-lg",
         "ds-roc-sep-lg",
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
     )?;
     run(
         &mut session,
@@ -211,7 +211,12 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }),
     )?;
     run(&mut session, "res-kw", "ds-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..Default::default() }))?;
-    run(&mut session, "res-roc", "ds-col", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }))?;
+    run(
+        &mut session,
+        "res-roc",
+        "ds-col",
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
+    )?;
     run(
         &mut session,
         "res-f22",
@@ -595,4 +600,51 @@ fn mixed_series_dispersion_in_methods_report_and_legacy_preflight_notice() {
     session.execute("graph.dismissAdvisory", json!({ "sheet_id": "g-mix", "code": "legacy_missing_dispersion_label" })).expect("dismiss");
     let pf_after = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-mix" })).expect("preflight after");
     assert!(pf_after.payload["issues"].as_array().expect("issues").iter().all(|i| i["code"] != "legacy_missing_dispersion_label"), "{pf_after:?}");
+}
+
+#[test]
+fn roc_direction_scope_engine_and_apparent_logistic_report_wording() {
+    let mut session = Session::new();
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
+    for (c, (title, vals)) in [("Ctrl", [2.0, 4.0, 4.0, 6.0, 8.0]), ("Case", [1.0, 2.0, 4.0, 5.0, 7.0])].into_iter().enumerate() {
+        col.data_sets[c].title = String::from(title);
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let mut doc = session.document().clone();
+    doc.add_data_sheet(DataSheet::new("roc-ds", "Scores", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    xy.data_sets[0].title = String::from("Outcome");
+    for (r, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 1.0), (4.0, 0.0), (5.0, 1.0), (6.0, 0.0), (7.0, 1.0), (8.0, 1.0), (9.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("log-ds", "Logistic", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    session = Session::from_document(doc);
+
+    session
+        .execute(
+            "analysis.run",
+            json!({ "sheet_id": "roc-lo", "source_sheet_id": "roc-ds", "kind": "roc", "abnormal_direction": "lower_is_positive", "evaluation_scope": "apparent_in_sample", "prespecified_cutpoint": 4.0 }),
+        )
+        .unwrap();
+    let rs_lo = session.document().result_sheet(&SheetId::new("roc-lo")).unwrap();
+    assert!(rs_lo.lookup_scalar("AUC Std. Error", None).is_none() && rs_lo.lookup_scalar("P value (vs. 0.5)", None).is_none());
+    let md_roc = generate_methods_report(session.document(), &SheetId::new("roc-lo"), ReportFormat::Markdown).unwrap();
+    assert!(md_roc.contains("lower score values indicate the positive/abnormal group"), "got: {md_roc}");
+    assert!(md_roc.contains("apparent in-sample scores"), "got: {md_roc}");
+    assert!(md_roc.contains("cutpoint <= 4"), "got: {md_roc}");
+    assert!(
+        session
+            .execute("analysis.run", json!({ "sheet_id": "bad", "source_sheet_id": "roc-ds", "kind": "roc", "abnormal_direction": "sideways" }))
+            .is_err()
+    );
+
+    session.execute("analysis.run", json!({ "sheet_id": "log-res", "source_sheet_id": "log-ds", "kind": "simple_logistic" })).unwrap();
+    let md_log = generate_methods_report(session.document(), &SheetId::new("log-res"), ReportFormat::Markdown).unwrap();
+    assert!(md_log.contains("apparent in-sample ROC AUC (inferential DeLong CI and P omitted)"), "got: {md_log}");
 }

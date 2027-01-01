@@ -1103,13 +1103,43 @@ pub enum RocCiMethod {
     Newcombe,
 }
 
+/// Prespecified direction mapping test scores to the positive/abnormal class (`EW-A13`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum RocAbnormalDirection {
+    /// Higher score values indicate the positive / abnormal group (default).
+    #[default]
+    #[serde(alias = "higher", alias = "higher_is_positive")]
+    HigherIsPositive,
+    /// Lower score values indicate the positive / abnormal group.
+    #[serde(alias = "lower", alias = "lower_is_positive")]
+    LowerIsPositive,
+}
+
+/// Evaluation provenance distinguishing apparent training-set scores from external validation (`SC-A1.10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum RocEvaluationScope {
+    /// Apparent in-sample scores from a model fitted on the same data; inferential SE/CI/P are suppressed.
+    #[serde(alias = "apparent", alias = "apparent_in_sample", alias = "in_sample")]
+    ApparentInSample,
+    /// External / independent validation scores; inferential SE/CI/P are computed (default on standalone ROC tables).
+    #[default]
+    #[serde(alias = "external", alias = "external_validation", alias = "external_independent")]
+    ExternalValidation,
+}
+
 /// Receiver Operating Characteristic (ROC) curve analysis specification (`crates/stats::roc`).
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct RocSpec {
     /// Confidence-interval estimator (`DeLong`, `HanleyMcNeil`, or `Newcombe`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
     pub ci_method: RocCiMethod,
-    /// Optional user-supplied pre-specified classification cutpoint (`value >= cutpoint` classified as positive)
+    /// Optional user-supplied pre-specified classification cutpoint (`value >= cutpoint` for `HigherIsPositive`, `value <= cutpoint` for `LowerIsPositive`)
     /// evaluated with confirmatory sensitivity, specificity, and Wilson score CIs (`SP3.2`, `R33.16`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prespecified_cutpoint: Option<f64>,
+    /// Prespecified direction mapping test scores to the positive/abnormal class (`EW-A13`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub abnormal_direction: RocAbnormalDirection,
+    /// Optional explicit evaluation scope (`ApparentInSample` vs `ExternalValidation`); `None` preserves standalone external table default (`SC-A1.10`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_scope: Option<RocEvaluationScope>,
 }

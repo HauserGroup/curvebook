@@ -732,7 +732,7 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
     let mut roc_spec = AnalysisSpec::new(
         "res-roc-sing",
         "col-sing",
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
     )
     .unwrap();
     roc_spec.selected_data_sets = vec![0, 1];

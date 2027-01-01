@@ -459,7 +459,7 @@ pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec, res: &ResultSheet
         (None, Some(hi)) => format!(" The fitted sigmoid curve ended at X = {hi}."),
         (None, None) => String::new(),
     };
-    let roc_clause = if has_roc_auc { ", DeLong ROC AUC" } else { "" };
+    let roc_clause = if has_roc_auc { ", apparent in-sample ROC AUC (inferential DeLong CI and P omitted)" } else { "" };
     let partial_sep_note = if !separated_labels.is_empty() {
         format!(
             " Separation or collinearity ({}) was detected on one or more datasets, where unpenalized estimates, confidence intervals, and ROC AUC were omitted.",

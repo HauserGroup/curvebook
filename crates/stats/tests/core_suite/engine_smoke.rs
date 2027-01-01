@@ -333,7 +333,7 @@ fn categorical_survival_roc_glm_and_multivariate() {
     assert!(
         !run_kind(
             &col_sheet("s-roc", &[("Ctrl", &ctrl), ("Cases", &cases)]),
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() })
         )
         .unwrap()
         .fitted_curves

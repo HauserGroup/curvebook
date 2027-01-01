@@ -571,7 +571,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
         canonical_shorthand: "roc",
         shorthands: &["roc"],
         accepts_equation_id_shorthand: false,
-        canonical_param_keys: &["ci_method", "prespecified_cutpoint"],
+        canonical_param_keys: &["ci_method", "prespecified_cutpoint", "abnormal_direction", "evaluation_scope"],
         supports_multiplicity: false,
         supports_info_hooks: false,
         auto_selects_mv_numeric_columns: true,

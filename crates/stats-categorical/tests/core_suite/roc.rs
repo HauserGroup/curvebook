@@ -42,7 +42,11 @@ fn roc_single_subject_separation_and_paired_delong() {
     let hm_100_98 = roc_curve_analysis(&c100, &[97.5], RocCiMethod::HanleyMcNeil, conf).unwrap();
     assert_close(hm_100_98.p_value_vs_05, 8.0 / 101.0, 1e-12, "HM exact MW P (n0=100, n1=1, rank 98)");
     assert!(hm_100_98.p_value_vs_05 >= 0.05);
-    let hm_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None })).unwrap();
+    let hm_out = run_kind(
+        &roc_sh,
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None, ..RocSpec::default() }),
+    )
+    .unwrap();
     assert!(scalar(&hm_out, "P value (vs. 0.5)") >= 0.05);
     assert!(hm_out.checklist.iter().any(|c| c.assumption == "ROC small-sample inference" && c.status == ChecklistStatus::Warn));
 
@@ -123,7 +127,9 @@ fn roc_newcombe_degenerate_and_boundary_cases() {
     assert_close(nc_1ctrl.ci.1, nc_1case.ci.1, 1e-12, "Newcombe symmetry in (n0, n1) hi");
 
     let roc_sh = col_sheet("roc-nc-1", &[("Ctrl", &c10), ("Case", &[9.5])]);
-    let nc_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: None })).unwrap();
+    let nc_out =
+        run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: None, ..RocSpec::default() }))
+            .unwrap();
     assert!(
         nc_out
             .checklist
@@ -189,7 +195,7 @@ fn roc_newcombe_score_pvalue_method_label_and_exact_singleton_mw() {
         (RocCiMethod::HanleyMcNeil, RocPValueMethod::HanleyMcNeilZTest),
         (RocCiMethod::Newcombe, RocPValueMethod::NewcombeScoreTest),
     ] {
-        let rs = run_kind(&sh, AnalysisKind::RocCurve(RocSpec { ci_method, prespecified_cutpoint: None })).unwrap();
+        let rs = run_kind(&sh, AnalysisKind::RocCurve(RocSpec { ci_method, prespecified_cutpoint: None, ..RocSpec::default() })).unwrap();
         let tab = crate::common::tab_by_id(&rs, "roc-summary");
         assert_eq!(tab.column_headers.last().map(String::as_str), Some("P-value method"));
         assert_eq!(tab.rows[0].last(), Some(&ResultCell::Text(String::from(expected_method.label()))));
@@ -284,8 +290,11 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
 
     // 1. Single-observation Hanley-McNeil ROC -> Wilson score CI + Exact Mann-Whitney rank test.
     let sh_single_case = col_sheet("roc-hm-single-case", &[("Controls", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Cases", &[6.0])]);
-    let rs_single_case =
-        run_kind(&sh_single_case, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None })).unwrap();
+    let rs_single_case = run_kind(
+        &sh_single_case,
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None, ..RocSpec::default() }),
+    )
+    .unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_single_case);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Exact Mann-Whitney rank test");
@@ -293,8 +302,11 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
     assert!(foot.contains("Exact Mann-Whitney rank test"), "unexpected footnote: {foot}");
 
     let sh_single_ctrl = col_sheet("roc-hm-single-ctrl", &[("Controls", &[0.0]), ("Cases", &[1.0, 2.0, 3.0, 4.0, 5.0])]);
-    let rs_single_ctrl =
-        run_kind(&sh_single_ctrl, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None })).unwrap();
+    let rs_single_ctrl = run_kind(
+        &sh_single_ctrl,
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None, ..RocSpec::default() }),
+    )
+    .unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_single_ctrl);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Exact Mann-Whitney rank test");
@@ -302,8 +314,11 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
 
     // 2. Zero-SE complete-separation DeLong ROC (small N -> Exact Mann-Whitney rank test).
     let sh_sep_small = col_sheet("roc-dl-sep-small", &[("Controls", &[1.0, 2.0, 3.0, 4.0]), ("Cases", &[10.0, 11.0, 12.0, 13.0])]);
-    let rs_sep_small =
-        run_kind(&sh_sep_small, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })).unwrap();
+    let rs_sep_small = run_kind(
+        &sh_sep_small,
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
+    )
+    .unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_sep_small);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Exact Mann-Whitney rank test");
@@ -314,8 +329,11 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
     let ctrl_large: Vec<f64> = (0..150).map(f64::from).collect();
     let case_large: Vec<f64> = (1000..1150).map(f64::from).collect();
     let sh_sep_large = col_sheet("roc-dl-sep-large", &[("Controls", &ctrl_large), ("Cases", &case_large)]);
-    let rs_sep_large =
-        run_kind(&sh_sep_large, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })).unwrap();
+    let rs_sep_large = run_kind(
+        &sh_sep_large,
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
+    )
+    .unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_sep_large);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Asymptotic Mann-Whitney rank test");
@@ -329,7 +347,8 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
         (RocCiMethod::HanleyMcNeil, "Hanley-McNeil (1982)", "Hanley-McNeil z-test"),
         (RocCiMethod::Newcombe, "Newcombe (2006) score", "Newcombe score test at AUC = 0.5"),
     ] {
-        let rs = run_kind(&sh_normal, AnalysisKind::RocCurve(RocSpec { ci_method: method, prespecified_cutpoint: None })).unwrap();
+        let rs =
+            run_kind(&sh_normal, AnalysisKind::RocCurve(RocSpec { ci_method: method, prespecified_cutpoint: None, ..RocSpec::default() })).unwrap();
         let (ci_m, p_m, foot) = read_method_cells(&rs);
         assert_eq!(ci_m, expected_ci);
         assert_eq!(p_m, expected_p);
@@ -375,7 +394,11 @@ fn roc_prespecified_cutpoint_and_exploratory_youden_optimism_note() {
 
     // 2. ResultSheet surfaces confirmatory pre-specified tab, exploratory Youden labels, and Ewald (2006) optimism note at min(n) <= 50.
     let sh_small = col_sheet("roc-small", &[("Controls", &controls), ("Cases", &cases)]);
-    let rs_small = run_kind(&sh_small, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: Some(8.0) })).unwrap();
+    let rs_small = run_kind(
+        &sh_small,
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: Some(8.0), ..RocSpec::default() }),
+    )
+    .unwrap();
     assert_close(rs_small.lookup_scalar("Pre-specified cutpoint", None).unwrap(), 8.0, 1e-12, "scalar cutpoint");
     assert_close(rs_small.lookup_scalar("Pre-specified sensitivity", None).unwrap(), 0.8, 1e-12, "scalar sens");
     assert_close(rs_small.lookup_scalar("Pre-specified specificity", None).unwrap(), 0.7, 1e-12, "scalar spec");
@@ -758,4 +781,67 @@ fn roc_provenance_separates_apparent_external_missing_and_constant_scores() {
             .unwrap();
     assert_eq!((single.se, single.ci, single.p_value_vs_05), (None, None, None));
     assert_eq!(single.inference_omission, Some(RocInferenceOmissionReason::InsufficientGroupSize));
+}
+
+#[test]
+fn roc_prespecified_direction_reversal_ties_constant_and_apparent_scope() {
+    use crate::common::tab_by_id;
+    use curvebook_doc::{ChecklistStatus, CiBound, ResultCell, RocAbnormalDirection, RocEvaluationScope};
+    let sh = col_sheet("roc-dir", &[("Controls", &[2.0, 4.0, 4.0, 6.0, 8.0]), ("Cases", &[1.0, 2.0, 4.0, 5.0, 7.0])]);
+    let hi = run_kind(
+        &sh,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: Some(4.0),
+            abnormal_direction: RocAbnormalDirection::HigherIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        }),
+    )
+    .unwrap();
+    let lo = run_kind(
+        &sh,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: Some(4.0),
+            abnormal_direction: RocAbnormalDirection::LowerIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        }),
+    )
+    .unwrap();
+    let (auc_hi, auc_lo) = (scalar(&hi, "Area under ROC curve (AUC)"), scalar(&lo, "Area under ROC curve (AUC)"));
+    assert!(auc_hi < 0.5, "higher-is-positive must NOT auto-flip when AUC < 0.5, got {auc_hi}");
+    assert_close(auc_hi + auc_lo, 1.0, 1e-12, "direction symmetry AUC_hi + AUC_lo == 1");
+    assert_close(scalar(&hi, "AUC Std. Error"), scalar(&lo, "AUC Std. Error"), 1e-12, "symmetric SE");
+    assert_close(scalar(&hi, "P value (vs. 0.5)"), scalar(&lo, "P value (vs. 0.5)"), 1e-12, "symmetric P");
+    assert!(hi.checklist.iter().any(|c| c.assumption == "ROC discrimination direction" && c.status == ChecklistStatus::Warn));
+    let ci_hi = match &tab_by_id(&hi, "roc-summary").rows[0][2] {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l), upper: CiBound::Finite(u) } => (*l, *u),
+        other => panic!("expected CI hi, got {other:?}"),
+    };
+    let ci_lo = match &tab_by_id(&lo, "roc-summary").rows[0][2] {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l), upper: CiBound::Finite(u) } => (*l, *u),
+        other => panic!("expected CI lo, got {other:?}"),
+    };
+    assert_close(ci_hi.0 + ci_lo.1, 1.0, 1e-12, "CI lower/upper reflection");
+    assert_close(ci_hi.1 + ci_lo.0, 1.0, 1e-12, "CI upper/lower reflection");
+    assert_eq!(tab_by_id(&lo, "roc-prespecified-cutpoint").column_headers[0], "Cutpoint (<= positive)");
+
+    let app = run_kind(
+        &sh,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: None,
+            abnormal_direction: RocAbnormalDirection::HigherIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ApparentInSample),
+        }),
+    )
+    .unwrap();
+    assert!(app.lookup_scalar("AUC Std. Error", None).is_none() && app.lookup_scalar("P value (vs. 0.5)", None).is_none());
+    assert!(matches!(&tab_by_id(&app, "roc-summary").rows[0][2], ResultCell::Text(s) if s.contains("apparent in-sample ROC")));
+
+    let sh_const = col_sheet("roc-const", &[("Controls", &[5.0; 6]), ("Cases", &[5.0; 6])]);
+    let cst = run_kind(&sh_const, AnalysisKind::RocCurve(RocSpec::default())).unwrap();
+    assert_close(scalar(&cst, "Area under ROC curve (AUC)"), 0.5, 1e-12, "constant AUC == 0.5");
+    assert!(cst.lookup_scalar("AUC Std. Error", None).is_none() && cst.lookup_scalar("P value (vs. 0.5)", None).is_none());
+    assert!(matches!(&tab_by_id(&cst, "roc-summary").rows[0][2], ResultCell::Text(s) if s.contains("constant predictions")));
 }
