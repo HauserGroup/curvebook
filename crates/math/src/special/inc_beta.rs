@@ -81,6 +81,16 @@ fn ln_beta_continued_fraction(x: f64, y: f64, a: f64, b: f64) -> Result<f64, Mat
     let qam = a - 1.0;
     let tiny = 1e-300_f64;
 
+    // DLMF §8.17.22: near-zero x early-out. Let r = -d_1 = ((a + b) / (a + 1)) * x.
+    // When x <= 0.25 * eps and r <= 0.25 * eps, |d_k| <= r + x <= 0.5 * eps for all k >= 2,
+    // so the first convergent 1 / (1 - r) has log-error |r * d_2| <= 0.125 * eps^2 << eps.
+    if x <= 0.25 * f64::EPSILON {
+        let r = if qab.is_finite() { (qab / qap) * x } else { ((a / qap) + (b / qap)) * x };
+        if r <= 0.25 * f64::EPSILON {
+            return Ok(-(-r).ln_1p());
+        }
+    }
+
     let mut c = 1.0_f64;
     // Exact identity: 1 - (a + b) * x / (a + 1) = ((a + b) * y + (1 - b)) / (a + 1).
     let mut d = if x > 0.5 {
@@ -298,28 +308,47 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
     let (xn, yn) = normalize_xy_pair(x, y);
 
     if a >= 1e8 && b >= 1e8 {
-        let (dev, ..) = beta_deviance_temme(xn, yn, a, b);
+        let (dev, _, _, _, diff) = beta_deviance_temme(xn, yn, a, b);
         if dev < 200.0 {
             return Ok(temme_beta_lower(xn, yn, a, b));
         }
+        // DLMF §8.17 / Chernoff-deviance bound: for a, b >= 1e8 and dev > 760,
+        // the tail probability is <= exp(-dev) / sqrt(2 pi) < exp(-760) < 0.5 * f64::MIN_SUBNORMAL,
+        // avoiding a 20,000-iteration continued-fraction cliff in the deep tail.
+        if dev > 760.0 {
+            return Ok(if diff < 0.0 { 0.0 } else { 1.0 });
+        }
     }
-    if b >= 1e18 && a.max(1.0).powi(2) <= 1e-16 * b {
+    if b >= 1e18 && a.max(1.0) <= 1e-8 * b.sqrt() {
         let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
         return reg_gamma_p(a, (-b * ln_y).max(0.0));
     }
-    if a >= 1e18 && b.max(1.0).powi(2) <= 1e-16 * a {
+    if a >= 1e18 && b.max(1.0) <= 1e-8 * a.sqrt() {
         let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
         return reg_gamma_q(b, (-a * ln_x).max(0.0));
     }
 
     if xn * (b + 1.0) <= yn * (a + 1.0) {
         let kern = ln_beta_kernel(xn, yn, a, b)?;
+        // Exact integral bound on t in (0, x] when a*y - b*x > 0 (x < a/(a+b)):
+        // I_x(a, b) <= (x^a y^b / B(a, b)) / (a*y - b*x). When its log < -750,
+        // I_x(a, b) < 3e-326 < 0.5 * f64::MIN_SUBNORMAL -> 0.0 in f64.
+        let m = a.max(b);
+        let margin_scaled = (a / m) * yn - (b / m) * xn;
+        if margin_scaled > 0.0 && kern - m.ln() - margin_scaled.ln() < -750.0 {
+            return Ok(0.0);
+        }
         match ln_beta_continued_fraction(xn, yn, a, b) {
             Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).exp().clamp_or_lo(0.0, 1.0)),
             Err(e) => inc_beta_not_converged_fallback(e, xn, yn, a, b, false),
         }
     } else {
         let kern = ln_beta_kernel(yn, xn, b, a)?;
+        let m = a.max(b);
+        let margin_scaled = (b / m) * xn - (a / m) * yn;
+        if margin_scaled > 0.0 && kern - m.ln() - margin_scaled.ln() < -750.0 {
+            return Ok(1.0);
+        }
         match ln_beta_continued_fraction(yn, xn, b, a) {
             Ok(ln_cf) => Ok((-(kern - b.ln() + ln_cf).min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0)),
             Err(e) => inc_beta_not_converged_fallback(e, xn, yn, a, b, false),
@@ -354,11 +383,11 @@ pub fn ln_reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> 
             return Ok(temme_ln_beta_lower(xn, yn, a, b));
         }
     }
-    if b >= 1e18 && a.max(1.0).powi(2) <= 1e-16 * b {
+    if b >= 1e18 && a.max(1.0) <= 1e-8 * b.sqrt() {
         let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
         return ln_reg_gamma_p(a, (-b * ln_y).max(0.0));
     }
-    if a >= 1e18 && b.max(1.0).powi(2) <= 1e-16 * a {
+    if a >= 1e18 && b.max(1.0) <= 1e-8 * a.sqrt() {
         let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
         return ln_reg_gamma_q(b, (-a * ln_x).max(0.0));
     }

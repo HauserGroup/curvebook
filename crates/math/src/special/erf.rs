@@ -3,7 +3,8 @@
 //!
 //! References:
 //! - NIST Digital Library of Mathematical Functions, Ch. 7 (Error Functions, Dawson's and Fresnel
-//!   Integrals): 7.6.2 (Kummer positive series), 7.9.3 (Stieltjes/Laplace even continued fraction).
+//!   Integrals): 7.6.1 (power series), 7.6.2 (Kummer positive series), 7.9.3 (Stieltjes/Laplace
+//!   even continued fraction), 7.12.1 (large-argument asymptotic expansion).
 //! - Blair, J. M., Edwards, C. A., & Johnson, J. H. (1976). Rational Chebyshev approximations for
 //!   the inverse of the error function. *Mathematics of Computation*, 30(136), 827-830.
 
@@ -53,6 +54,11 @@ fn erf_kummer_positive(x: f64) -> f64 {
 /// on `x >= 0.85` using modified Lentz's method:
 /// `sqrt(pi) * erfcx(x) = x / (x^2 + 0.5 - (1 * 0.5) / (x^2 + 2.5 - (2 * 1.5) / (x^2 + 4.5 - ...)))`.
 fn erfcx_continued_fraction(x: f64) -> f64 {
+    // DLMF §7.12.1: erfcx(x) = (1 / (sqrt(pi) * x)) * (1 - 1/(2x^2) + ...).
+    // For x > 1e9, 1/(2x^2) < 5e-19 << f64::EPSILON, avoiding x * x overflow past 1.34e154.
+    if x > 1e9 {
+        return INV_SQRT_PI / x;
+    }
     if x > 1e8 {
         let inv_x2 = 1.0 / (x * x);
         return (INV_SQRT_PI / x) * (1.0 - 0.5 * inv_x2 * (1.0 - 1.5 * inv_x2));
@@ -115,7 +121,20 @@ pub fn erfc(x: f64) -> f64 {
     if x.is_infinite() {
         return if x.is_sign_positive() { 0.0 } else { 2.0 };
     }
+    // DLMF §7.12.1 & §7.6.1:
+    // - For x > 27.5, erfc(x) < exp(-x^2) / (sqrt(pi) * x) < 3e-331 < 0.5 * f64::MIN_SUBNORMAL -> 0.0.
+    // - For x < -6.2, erfc(|x|) < 1.9e-18 << 0.5 * f64::EPSILON -> 2.0 - erfc(|x|) rounds to 2.0.
+    // - For |x| < 1e-17, |erf(x)| < 1.13e-17 < 0.25 * f64::EPSILON -> 1.0 - erf(x) rounds to 1.0.
+    if x > 27.5 {
+        return 0.0;
+    }
+    if x < -6.2 {
+        return 2.0;
+    }
     let ax = x.abs();
+    if ax < 1e-17 {
+        return 1.0;
+    }
     if ax <= 0.85 {
         return if x >= 0.0 { 1.0 - erf_kummer_positive(ax) } else { 1.0 + erf_kummer_positive(ax) };
     }
@@ -132,6 +151,11 @@ pub fn erfcx(x: f64) -> f64 {
     }
     if x.is_infinite() {
         return if x.is_sign_positive() { 0.0 } else { f64::INFINITY };
+    }
+    // DLMF §7.2.7 & §7.6.1: erfcx(x) = 1 - (2/sqrt(pi)) * x + O(x^2); for |x| < 1e-17,
+    // |erfcx(x) - 1| < 1.13e-17 < 0.25 * f64::EPSILON, so it rounds to exact 1.0 in f64.
+    if x.abs() < 1e-17 {
+        return 1.0;
     }
     if x >= 0.85 {
         return erfcx_continued_fraction(x);

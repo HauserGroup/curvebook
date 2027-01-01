@@ -4,12 +4,12 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::special::gamma::{ln_beta, ln_gamma};
+use crate::special::gamma::{digamma, ln_beta, ln_gamma};
 use crate::special::work_budget::charge_math_work_step;
 
 use super::dd::{Dd, rescale_dd_pair};
 use super::{
-    CANC_DD_REJECT, CANC_F64_REJECT, CANC_F64_SWITCH, LogTrapConfig, MAX_CONTIGUOUS_STEPS, MAX_HYPER_ITERS, SCALE_DN, SCALE_UP,
+    CANC_DD_REJECT, CANC_F64_REJECT, CANC_F64_SWITCH, EXP_OVERFLOW_LN, LogTrapConfig, MAX_CONTIGUOUS_STEPS, MAX_HYPER_ITERS, SCALE_DN, SCALE_UP,
     integrate_log_sum_exp_trap, is_nonpos_int, ln_gamma_sign, rescale_pair, rescale_triple, signed_exp, try_nonpos_int_deg,
 };
 
@@ -69,11 +69,24 @@ pub fn hyp1f1(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 }
 
 fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
+    if deg == 0 {
+        return Ok(signed_exp(ln_pre, 1.0));
+    }
+    let a = -(deg as f64);
+    // DLMF §13.2.2: near-zero x early-out. Every step factor satisfies
+    // |((a + k) / (k + 1)) * (x / (b + k))| <= max(|a|, 1) * (|x| / b_floor).
+    let b_floor = if b > 0.0 { b } else { (b - b.round()).abs() };
+    if b_floor > 0.0 {
+        let a_max = a.abs().max(1.0);
+        let r_bound = if b_floor >= f64::MIN_POSITIVE { (a_max / b_floor) * x.abs() } else { a_max * (x.abs() / b_floor) };
+        if r_bound <= 0.125 * f64::EPSILON {
+            return Ok(signed_exp(ln_pre, 1.0));
+        }
+    }
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
     let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
-    let a = -(deg as f64);
     for k in 0..deg {
         charge_math_work_step()?;
         let kf = k as f64;
@@ -81,7 +94,17 @@ fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f
         if b_k == 0.0 {
             return Err(MathError::InvalidParameter { name: "b", value: b });
         }
-        term *= ((a + kf) / b_k) * (x / (kf + 1.0));
+        let a_k = a + kf;
+        let kp1 = kf + 1.0;
+        let r_ab = a_k / b_k;
+        let step = if a_k == 0.0 || x == 0.0 {
+            0.0
+        } else if (b_k.abs() < f64::MIN_POSITIVE || r_ab.is_infinite()) && x.abs() < a_k.abs() {
+            (x / b_k) * (a_k / kp1)
+        } else {
+            r_ab * (x / kp1)
+        };
+        term *= step;
         if !term.is_finite() {
             return Err(MathError::DomainError { name: "x", value: x });
         }
@@ -116,12 +139,24 @@ fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f
 }
 
 fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
+    // DLMF §13.2.2: near-zero x early-out. Since |a + k| / (k + 1) <= max(|a|, 1) for all k >= 0
+    // and |b + k| >= b_floor, every step ratio is bounded by r_bound; when r_bound <= 0.125 * eps,
+    // |M(a, b, x) - 1| <= 0.13 * eps, so the series equals 1.0 to full binary64 precision.
+    let ax = x.abs();
+    let b_floor = if b > 0.0 { b } else { (b - b.round()).abs() };
+    if b_floor > 0.0 {
+        let a_max = a.abs().max(1.0);
+        let r_bound = if b_floor >= f64::MIN_POSITIVE { (a_max / b_floor) * ax } else { a_max * (ax / b_floor) };
+        if r_bound <= 0.125 * f64::EPSILON {
+            return Ok(signed_exp(ln_pre, 1.0));
+        }
+    }
+    let all_positive = a > 0.0 && b > 0.0 && x > 0.0;
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
     let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(0.0);
-    let ax = x.abs();
     for k in 0..MAX_HYPER_ITERS {
         charge_math_work_step()?;
         let kf = k as f64;
@@ -139,12 +174,22 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
         } else {
             f64::INFINITY
         };
-        term *= ((a + kf) / b_k) * (x / (kf + 1.0));
+        let a_k = a + kf;
+        let kp1 = kf + 1.0;
+        let r_ab = a_k / b_k;
+        let step = if a_k == 0.0 || x == 0.0 {
+            0.0
+        } else if (b_k.abs() < f64::MIN_POSITIVE || r_ab.is_infinite()) && ax < a_k.abs() {
+            (x / b_k) * (a_k / kp1)
+        } else {
+            r_ab * (x / kp1)
+        };
+        term *= step;
         if !term.is_finite() {
             return Ok(term);
         }
         if term == 0.0 {
-            let exact_zero = (a + kf) == 0.0;
+            let exact_zero = a_k == 0.0;
             if !exact_zero && !(b_k > 0.0 && future_bound < 0.9) {
                 return Err(MathError::NotConverged { algorithm: "hyp1f1_series_underflow", iterations: k });
             }
@@ -180,6 +225,11 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
         }
         sum = next;
         rescale_triple(&mut term, &mut sum, &mut max_term, &mut ln_scale);
+        // DLMF §13.2.2: for strictly positive series (a > 0, b > 0, x > 0), partial sums are
+        // strictly increasing lower bounds, so exceeding EXP_OVERFLOW_LN + 1 guarantees +Inf.
+        if all_positive && ln_pre + ln_scale + sum.ln() > EXP_OVERFLOW_LN + 1.0 {
+            return Ok(f64::INFINITY);
+        }
     }
     Err(MathError::NotConverged { algorithm: "hyp1f1_series", iterations: MAX_HYPER_ITERS })
 }
@@ -383,13 +433,20 @@ fn hyp1f1_large_neg_x_asymp(a: f64, b: f64, z: f64) -> Result<Option<f64>, MathE
         return Ok(None);
     }
     let inv_z = 1.0 / z;
+    // DLMF §13.7.2: 1-term asymptotic early-out when |a * (1 + a - b)| / z <= 0.25 * eps and k=1
+    // contracts (factored to prevent > 1e308 intermediate product overflow).
+    let c0 = (a.abs() * inv_z) * (1.0 + a - b).abs();
+    if c0 == 0.0 || (c0 <= 0.25 * f64::EPSILON && ((a + 1.0).abs() * inv_z) * (2.0 + a - b).abs() <= 0.5) {
+        let ln_res = lg_b - lg_ba - a * ln_z;
+        return Ok(Some(signed_exp(ln_res, sg_b * sg_ba)));
+    }
     let mut sum = 1.0_f64;
     let mut term = 1.0_f64;
     let mut prev_abs = f64::INFINITY;
     for k in 0..64_u32 {
         charge_math_work_step()?;
         let kf = f64::from(k);
-        let next = term * (a + kf) * (1.0 + a - b + kf) * inv_z / (kf + 1.0);
+        let next = term * ((a + kf) * inv_z) * ((1.0 + a - b + kf) / (kf + 1.0));
         let next_abs = next.abs();
         if !next.is_finite() || (k > 1 && next_abs > prev_abs) {
             return Ok(None);
@@ -697,6 +754,67 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
     {
         return Ok(ln_val);
     }
+    let ln_x = x.ln();
+    // DLMF §13.2.42: tiny/subnormal a > 0 early-out (avoids s_left_peak = ln(a) < -700 clipping).
+    // U(a, b, x) = 1 + O(a * (1 + |ln x| + |b|)) + [b > 1: a * Gamma(b - 1) * x^{1 - b}].
+    if a * (1.0 + ln_x.abs() + b.abs()) <= 0.25 * f64::EPSILON {
+        if b <= 1.0 {
+            return Ok(0.0);
+        }
+        let ln_comp = a.ln() + ln_gamma(b - 1.0)? + (1.0 - b) * ln_x;
+        if ln_comp < -40.0 {
+            return Ok(0.0);
+        }
+        if ln_x < -40.0 && (b + 1.0) * x * (1.0 + ln_x.abs()) <= 0.25 * f64::EPSILON && ln_comp.is_finite() {
+            return Ok(if ln_comp > 40.0 {
+                ln_comp
+            } else if ln_comp > 0.0 {
+                ln_comp + (-ln_comp).exp().ln_1p()
+            } else {
+                ln_comp.exp().ln_1p()
+            });
+        }
+    }
+    // DLMF §13.2.16–§13.2.22: analytic small-x early-outs preventing t0 overflow (b > 1) and
+    // right-tail scan clipping at s = +700 (b <= 1) for tiny/subnormal x > 0.
+    if ln_x < -40.0 && (a + b.abs() + 1.0) * x * (1.0 + ln_x.abs() + a.ln_1p()) <= 0.25 * f64::EPSILON {
+        if b < 1.0 {
+            // DLMF §13.2.20–§13.2.22: U(a, b, x) -> Gamma(1 - b) / Gamma(a - b + 1) = B(1 - b, a) / Gamma(a).
+            let ln_u0 = ln_beta(1.0 - b, a)? - ln_gamma(a)?;
+            let branch_ok = if b <= 0.0 {
+                true
+            } else {
+                let ln_ratio = (1.0 - b) * ln_x + ln_gamma(b)? - (1.0 - b).ln() - ln_beta(1.0 - b, a)?;
+                ln_ratio < -40.0
+            };
+            if branch_ok {
+                return Ok(ln_u0);
+            }
+        } else if b == 1.0 {
+            // DLMF §13.2.19: U(a, 1, x) = -(ln(x) + psi(a) + 2*gamma) / Gamma(a) + O(a * x * |ln x|).
+            let lead = -(ln_x + digamma(a)? + 2.0 * std::f64::consts::EULER_GAMMA);
+            if lead.is_finite() && lead > 1.0 && a * x * (1.0 + ln_x.abs() + a.ln_1p()) <= 0.25 * f64::EPSILON * lead {
+                return Ok(lead.ln() - ln_gamma(a)?);
+            }
+        } else {
+            // DLMF §13.2.16–§13.2.18 (b > 1): U(a, b, x) = (Gamma(b - 1) / Gamma(a)) * x^{1 - b} * (1 + ...).
+            let ln_lead = ln_gamma(b - 1.0)? - ln_gamma(a)? + (1.0 - b) * ln_x;
+            let branch_ok = if b < 2.0 {
+                if is_nonpos_int(a - b + 1.0) {
+                    true
+                } else {
+                    let (lg_1mb, _) = ln_gamma_sign(1.0 - b)?;
+                    let (lg_ab1, _) = ln_gamma_sign(a - b + 1.0)?;
+                    (lg_1mb - lg_ab1) - ln_lead < -40.0
+                }
+            } else {
+                a >= 1.0 || ln_lead > 40.0
+            };
+            if branch_ok {
+                return Ok(ln_lead);
+            }
+        }
+    }
     // Center u0 at the unique positive mode of x * t^2 + (x + 1 - b) * t - max(a, 1) = 0 so
     // s = 0 sits at the main peak for a >= 1 and at the right-tail onset for small a < 1.
     let a_ref = a.max(1.0);
@@ -705,7 +823,6 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
     let t0 = if lin >= 0.0 { (2.0 * a_ref) / (lin + disc) } else { (-lin + disc) / (2.0 * x) };
     let u0 = t0.ln();
     let c = b - a - 1.0;
-    let ln_x = x.ln();
 
     // Log-integrand in s: Phi(s) = -x * e^{u(s)} + a * u(s) + c * ln(1 + e^{u(s)}) + ln(1 + e^{-s}).
     // Cut off only near IEEE-754 exp() overflow (`ln_xt > 709.0`), never at small fixed `ln_xt`,
@@ -763,13 +880,19 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 
 fn confluent_u_asymptotic_ln(a: f64, b: f64, x: f64) -> Result<Option<f64>, MathError> {
     let inv_x = 1.0 / x;
+    // DLMF §13.7.3: 1-term asymptotic early-out when |a * (a - b + 1)| / x <= 0.25 * eps and k=1
+    // contracts (factored to prevent > 1e308 intermediate product overflow).
+    let c0 = (a.abs() * inv_x) * (a - b + 1.0).abs();
+    if c0 == 0.0 || (c0 <= 0.25 * f64::EPSILON && ((a + 1.0).abs() * inv_x) * (a - b + 2.0).abs() <= 0.5) {
+        return Ok(Some(-a * x.ln()));
+    }
     let mut sum = 1.0_f64;
     let mut term = 1.0_f64;
     let mut prev_abs = f64::INFINITY;
     for k in 0..40_u32 {
         charge_math_work_step()?;
         let kf = f64::from(k);
-        let next = -term * (a + kf) * (a - b + 1.0 + kf) * inv_x / (kf + 1.0);
+        let next = -term * ((a + kf) * inv_x) * ((a - b + 1.0 + kf) / (kf + 1.0));
         let next_abs = next.abs();
         if !next.is_finite() || (k > 1 && next_abs > prev_abs) {
             return Ok(None);

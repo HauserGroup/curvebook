@@ -59,6 +59,11 @@ fn ln_gamma_kernel(a: f64, x: f64) -> Result<f64, MathError> {
 /// Cancellation-free `ln P(a, x)` for small `a <= 0.05` and `x < a + 1`:
 /// `P(a, x) = (x^a / Gamma(1 + a)) * (1 + a * sum_{k>=1} (-x)^k / (k! (a + k)))`.
 fn ln_p_small_a_series(a: f64, x: f64) -> Result<f64, MathError> {
+    // DLMF §8.7.1: for x <= 0.25 * eps * (a + 1), |a * x / (a + 1)| <= 0.25 * eps * a while
+    // |a * ln(x) - ln Gamma(1 + a)| > 36 * a, so ln(1 + delta) has relative error < 0.007 * eps.
+    if x <= 0.25 * f64::EPSILON * (a + 1.0) {
+        return Ok((a * x.ln() - ln_gamma_1p_small(a)).min(0.0));
+    }
     let mut sum = 0.0_f64;
     let mut pow_neg_x_over_fact = 1.0_f64;
     for k in 1..=MAX_GAMMA_ITERS {
@@ -83,6 +88,11 @@ fn ln_p_series(a: f64, x: f64) -> Result<f64, MathError> {
 /// Power series for `P(a, x) = (x^a e^{-x} / Gamma(a)) * sum_{k>=0} x^k / (a (a+1) ... (a+k))`
 /// returning `ln(sum_{k>=0} x^k / (a (a+1) ... (a+k)))`.
 fn ln_series_sum(a: f64, x: f64) -> Result<f64, MathError> {
+    // DLMF §8.7.1: first relative correction is x / (a + 1) <= 0.25 * eps, so the normalized sum
+    // rounds to 1.0 and ln(sum) = -ln(a) to full binary64 precision.
+    if x <= 0.25 * f64::EPSILON * (a + 1.0) {
+        return Ok(-a.ln());
+    }
     let mut ap = a;
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
@@ -102,6 +112,11 @@ fn ln_series_sum(a: f64, x: f64) -> Result<f64, MathError> {
 /// Legendre continued fraction for `Q(a, x) = (x^a e^{-x} / Gamma(a)) / CF(a, x)` on `x >= a + 1`,
 /// returning `ln(1 / CF(a, x)) = -ln(CF(a, x))`.
 fn ln_legendre_cf_reciprocal(a: f64, x: f64) -> Result<f64, MathError> {
+    // DLMF §8.9.2: CF(a, x) = x * (1 + (1 - a)/x + O(a / x^2)); for x > 1e16 * max(a, 1)
+    // (tested overflow-free as max(a, 1) < 1e-16 * x), |-ln(CF) - (-ln x)| / |-ln x| < 6e-18 << eps.
+    if a.max(1.0) < 1e-16 * x {
+        return Ok(-x.ln());
+    }
     let tiny = 1e-300_f64;
     if x > 1e100 {
         // Equivalence transformation dividing the CF by `x`: prevents `k * (k - a)` overflow and
@@ -285,10 +300,24 @@ pub fn reg_gamma_p(a: f64, x: f64) -> Result<f64, MathError> {
         return Ok(temme_uniform_pq(a, x).0);
     }
     if x < a + 1.0 {
+        // Exact integral/geometric upper bound (DLMF §8.7.1):
+        // - For a <= 0.05: P(a, x) <= x^a / Gamma(1 + a).
+        // - For a > 0.05: P(a, x) <= kernel(a, x) * (a + 1) / (a * (a + 1 - x)).
+        // When ln_upper < -750, P(a, x) < 3e-326 < 0.5 * f64::MIN_SUBNORMAL -> 0.0 in f64.
+        let ln_p_upper = if a <= 0.05 { a * x.ln() - ln_gamma_1p_small(a) } else { ln_gamma_kernel(a, x)? + a.ln_1p() - a.ln() - (a + 1.0 - x).ln() };
+        if ln_p_upper < -750.0 {
+            return Ok(0.0);
+        }
         let ln_p = ln_p_series(a, x)?;
         Ok(ln_p.exp().clamp_or_lo(0.0, 1.0))
     } else {
-        let ln_q = ln_gamma_kernel(a, x)? + ln_legendre_cf_reciprocal(a, x)?;
+        // Exact upper bound for x >= a + 1: Q(a, x) <= kernel(a, x) / min(x, x - a + 1).
+        // When ln_q_upper < -750, Q(a, x) < 3e-326, so 1 - Q(a, x) rounds to exact 1.0 in f64.
+        let kern = ln_gamma_kernel(a, x)?;
+        if kern - x.min(x - a + 1.0).ln() < -750.0 {
+            return Ok(1.0);
+        }
+        let ln_q = kern + ln_legendre_cf_reciprocal(a, x)?;
         Ok((-ln_q.min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0))
     }
 }
@@ -311,9 +340,17 @@ pub fn reg_gamma_q(a: f64, x: f64) -> Result<f64, MathError> {
         return Ok(temme_uniform_pq(a, x).1);
     }
     if x >= a + 1.0 {
-        let ln_q = ln_gamma_kernel(a, x)? + ln_legendre_cf_reciprocal(a, x)?;
+        let kern = ln_gamma_kernel(a, x)?;
+        if kern - x.min(x - a + 1.0).ln() < -750.0 {
+            return Ok(0.0);
+        }
+        let ln_q = kern + ln_legendre_cf_reciprocal(a, x)?;
         Ok(ln_q.exp().clamp_or_lo(0.0, 1.0))
     } else {
+        let ln_p_upper = if a <= 0.05 { a * x.ln() - ln_gamma_1p_small(a) } else { ln_gamma_kernel(a, x)? + a.ln_1p() - a.ln() - (a + 1.0 - x).ln() };
+        if ln_p_upper < -750.0 {
+            return Ok(1.0);
+        }
         let ln_p = ln_p_series(a, x)?;
         Ok((-ln_p.min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0))
     }

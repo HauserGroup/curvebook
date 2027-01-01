@@ -7,4 +7,5 @@ mod d1_distribution_tails;
 mod d1_hypergeom_and_survival_power;
 mod linalg_and_svd;
 mod seeded_distributions;
+mod special_early_outs;
 mod special_functions_and_distributions;
