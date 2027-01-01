@@ -6,6 +6,7 @@ mod d1_core_gap_oracles;
 mod d1_distribution_tails;
 mod d1_hypergeom_and_survival_power;
 mod dlmf_bessel;
+mod dlmf_expint;
 mod dlmf_faddeeva;
 mod dlmf_lambert_w;
 mod dlmf_orthogonal;
