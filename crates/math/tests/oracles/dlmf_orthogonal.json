@@ -1,0 +1,770 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/dlmf_orthogonal_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 120-dps mpmath reference oracles for NIST DLMF Ch. 18 classical orthogonal polynomials and §3.11 Clenshaw Chebyshev series evaluation (R43.6).",
+  "cases": [
+    {
+      "id": "legendre_5_neg0_73",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 5,
+        "x": -0.73
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.40260487051249999,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "dp",
+          "expected": -0.93181760624999999,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_10_0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 10,
+        "x": 0.25
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.22120021656155586,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "dp",
+          "expected": 1.2962599098682404,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_25_0_999999999999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 25,
+        "x": 0.999999999999
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.99999999967499997,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "dp",
+          "expected": 324.99999994734998,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_50_neg0_37",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 50,
+        "x": -0.37
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": -0.11157395981549595,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "dp",
+          "expected": -1.7951874667870287,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_100_0_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 100,
+        "x": 0.6
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": -0.023747023905133308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "dp",
+          "expected": -10.784429896303854,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_20_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 20,
+        "x": 1.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-15
+          }
+        },
+        {
+          "name": "dp",
+          "expected": 210,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-15
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_21_neg1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 21,
+        "x": -1.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": -1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-15
+          }
+        },
+        {
+          "name": "dp",
+          "expected": 231,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-15
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_15_1_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 15,
+        "x": 1.5
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 291696.50158600509,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "dp",
+          "expected": 3867104.6203677356,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "legendre_30_neg2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#legendre_p_and_deriv",
+      "inputs": {
+        "n": 30,
+        "x": -2.5
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 2.7193308461143695e+19,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "dp",
+          "expected": -3.554938434986098e+20,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "chebyshev_t_7_neg0_4",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 7,
+        "x": -0.4
+      },
+      "expected": 0.25802239999999999,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "chebyshev_t_64_0_73",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 64,
+        "x": 0.73
+      },
+      "expected": -0.51098135537521661,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "chebyshev_t_65_0_73",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 65,
+        "x": 0.73
+      },
+      "expected": 0.21446916889880957,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "chebyshev_t_250_neg0_85",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 250,
+        "x": -0.85
+      },
+      "expected": 0.89035067558131442,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    },
+    {
+      "id": "chebyshev_t_1000_0_3",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 1000,
+        "x": 0.3
+      },
+      "expected": -0.99912511164261164,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    },
+    {
+      "id": "chebyshev_t_20_1_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 20,
+        "x": 1.25
+      },
+      "expected": 524288.00000047684,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "chebyshev_t_100_neg1_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyt",
+      "inputs": {
+        "n": 100,
+        "x": -1.5
+      },
+      "expected": 3.1368810766905289e+41,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "chebyshev_u_7_0_4",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyu",
+      "inputs": {
+        "n": 7,
+        "x": 0.4
+      },
+      "expected": 0.16363520000000001,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "chebyshev_u_64_neg0_73",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyu",
+      "inputs": {
+        "n": 64,
+        "x": -0.73
+      },
+      "expected": -1.4291240605252571,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "chebyshev_u_65_neg0_73",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyu",
+      "inputs": {
+        "n": 65,
+        "x": -0.73
+      },
+      "expected": 0.82879139528462809,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "chebyshev_u_250_0_999999",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyu",
+      "inputs": {
+        "n": 250,
+        "x": 0.999999
+      },
+      "expected": 245.7621062882607,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    },
+    {
+      "id": "chebyshev_u_25_neg1_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyu",
+      "inputs": {
+        "n": 25,
+        "x": -1.25
+      },
+      "expected": -44739242.666666657,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "chebyshev_u_71_10000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#chebyu",
+      "inputs": {
+        "n": 71,
+        "x": 10000.0
+      },
+      "expected": 2.3611828282277902e+305,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    },
+    {
+      "id": "clenshaw_deg10_0_37",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#clenshaw",
+      "inputs": {
+        "coeffs": [
+          1.5,
+          -0.75,
+          0.35,
+          -0.2,
+          0.125,
+          -0.08,
+          0.05,
+          -0.03,
+          0.015,
+          -0.007,
+          0.003
+        ],
+        "x": 0.37
+      },
+      "expected": 1.1165776356454238,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_deg10_neg0_92",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#clenshaw",
+      "inputs": {
+        "coeffs": [
+          1.5,
+          -0.75,
+          0.35,
+          -0.2,
+          0.125,
+          -0.08,
+          0.05,
+          -0.03,
+          0.015,
+          -0.007,
+          0.003
+        ],
+        "x": -0.92
+      },
+      "expected": 2.3752290578675246,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_deg6_1_4",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#clenshaw",
+      "inputs": {
+        "coeffs": [
+          0.5,
+          1.0,
+          -0.25,
+          0.125,
+          -0.0625,
+          0.03125,
+          -0.015625
+        ],
+        "x": 1.4
+      },
+      "expected": 0.78737699999999999,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "laguerre_5_0_2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 5,
+        "alpha": 0.0,
+        "x": 2.5
+      },
+      "expected": 1.0325520833333333,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "laguerre_15_0_10_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 15,
+        "alpha": 0.0,
+        "x": 10.0
+      },
+      "expected": -3.3773001444959116,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "laguerre_40_0_neg3_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 40,
+        "alpha": 0.0,
+        "x": -3.0
+      },
+      "expected": 76227961.951381668,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "laguerre_10_0_5_1_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 10,
+        "alpha": 0.5,
+        "x": 1.5
+      },
+      "expected": 0.97541643415178569,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "laguerre_30_3_25_12_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 30,
+        "alpha": 3.25,
+        "x": 12.0
+      },
+      "expected": 26.893031794433337,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    },
+    {
+      "id": "laguerre_20_25_0_neg2_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 20,
+        "alpha": 25.0,
+        "x": -2.0
+      },
+      "expected": 13489056247605.332,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "laguerre_6_neg0_5_1_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 6,
+        "alpha": -0.5,
+        "x": 1.25
+      },
+      "expected": 0.31592644585503471,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "laguerre_12_neg5_0_neg1_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#laguerre",
+      "inputs": {
+        "n": 12,
+        "alpha": -5.0,
+        "x": -1.5
+      },
+      "expected": 0.27151919315387674,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hermite_h_5_1_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite",
+      "inputs": {
+        "n": 5,
+        "x": 1.25
+      },
+      "expected": -64.84375,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "hermite_h_10_neg2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite",
+      "inputs": {
+        "n": 10,
+        "x": -2.5
+      },
+      "expected": 94135,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "hermite_h_20_0_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite",
+      "inputs": {
+        "n": 20,
+        "x": 0.0
+      },
+      "expected": 670442572800,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "hermite_h_40_3_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite",
+      "inputs": {
+        "n": 40,
+        "x": 3.5
+      },
+      "expected": 1.1929040181125853e+32,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hermite_h_150_0_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite",
+      "inputs": {
+        "n": 150,
+        "x": 0.5
+      },
+      "expected": 1.9075105820375532e+153,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    },
+    {
+      "id": "hermite_he_5_neg1_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite_he",
+      "inputs": {
+        "n": 5,
+        "x": -1.25
+      },
+      "expected": -2.2705078125,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "hermite_he_10_2_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite_he",
+      "inputs": {
+        "n": 10,
+        "x": 2.5
+      },
+      "expected": 220.1611328125,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "hermite_he_20_0_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite_he",
+      "inputs": {
+        "n": 20,
+        "x": 0.0
+      },
+      "expected": 654729075,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-13
+      }
+    },
+    {
+      "id": "hermite_he_40_neg3_5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite_he",
+      "inputs": {
+        "n": 40,
+        "x": -3.5
+      },
+      "expected": -6.9739852921615233e+24,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hermite_he_200_1_0",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_orthogonal_oracles.py#hermite_he",
+      "inputs": {
+        "n": 200,
+        "x": 1.0
+      },
+      "expected": -1.6878966956058992e+185,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-11
+      }
+    }
+  ]
+}

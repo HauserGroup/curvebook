@@ -3,7 +3,9 @@
 //! `erfcx`, `erfc_inv`, regularized incomplete gamma (`igamma`/`P`, `igammac`/`Q`, `ln_P`, `ln_Q`,
 //! inverses), regularized incomplete beta (`ibeta`/`I_x(a, b)`, two-component `reg_beta_xy`,
 //! `ln_reg_beta_xy`, inverses), integer-order Bessel functions (`bessel_j`, `bessel_y`,
-//! `bessel_i`, `bessel_k`), and hypergeometric functions (`hyp1f1`, `confluent_u`, `hyp2f1`).
+//! `bessel_i`, `bessel_k`), hypergeometric functions (`hyp1f1`, `confluent_u`, `hyp2f1`), and
+//! classical orthogonal polynomials (`legendre_p`, `legendre_p_and_deriv`, `chebyshev_t`,
+//! `chebyshev_u`, `clenshaw_chebyshev`, `laguerre_l`, `hermite_h`, `hermite_he`).
 
 pub mod bessel;
 pub mod erf;
@@ -11,6 +13,7 @@ pub mod gamma;
 pub mod hypergeom;
 pub mod inc_beta;
 pub mod inc_gamma;
+pub mod orthogonal;
 pub mod work_budget;
 
 pub use bessel::{bessel_i, bessel_j, bessel_k, bessel_y};
@@ -19,4 +22,5 @@ pub use gamma::{aln1p_minus_arg, beta, deviance_bd0, digamma, gamma, ln_beta, ln
 pub use hypergeom::{confluent_u, hyp1f1, hyp2f1};
 pub use inc_beta::{ibeta, ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy};
 pub use inc_gamma::{igamma, igammac, ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv};
+pub use orthogonal::{chebyshev_t, chebyshev_u, clenshaw_chebyshev, hermite_h, hermite_he, laguerre_l, legendre_p, legendre_p_and_deriv};
 pub use work_budget::with_math_work_budget;

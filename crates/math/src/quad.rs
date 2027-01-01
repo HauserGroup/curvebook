@@ -10,6 +10,7 @@ use crate::SafeClamp;
 use std::sync::OnceLock;
 
 use crate::error::MathError;
+use crate::special::orthogonal::legendre_p_and_prev;
 use crate::sum::NeumaierSum;
 
 /// Symmetric positive abscissae (including `0.0` at index 7) of the 15-point Gauss-Kronrod rule.
@@ -58,7 +59,7 @@ fn build_even_gauss_legendre<const HALF: usize>() -> GlRule<HALF> {
         let mut x = theta.cos();
         let mut dp = 1.0_f64;
         for _ in 0..16 {
-            let (pn, pn_prev) = legendre_pn_and_prev(n, x);
+            let (pn, pn_prev) = legendre_p_and_prev(n, x);
             dp = nf * (x * pn - pn_prev) / (x * x - 1.0);
             let dx = pn / dp;
             x -= dx;
@@ -70,18 +71,6 @@ fn build_even_gauss_legendre<const HALF: usize>() -> GlRule<HALF> {
         *weight_slot = 2.0 / ((1.0 - x * x) * dp * dp);
     }
     GlRule { nodes, weights }
-}
-
-fn legendre_pn_and_prev(n: usize, x: f64) -> (f64, f64) {
-    let mut p_prev = 1.0_f64;
-    let mut p_curr = x;
-    for k in 2..=n {
-        let kf = k as f64;
-        let p_next = ((2.0 * kf - 1.0) * x * p_curr - (kf - 1.0) * p_prev) / kf;
-        p_prev = p_curr;
-        p_curr = p_next;
-    }
-    (p_curr, p_prev)
 }
 
 /// Integrate `f` over `[a, b]` using a 32-point Gauss-Legendre rule with compensated summation.
