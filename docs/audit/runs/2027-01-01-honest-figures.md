@@ -1,8 +1,8 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 5 of 6, two fresh reviewers and `cargo xtask ci quick` · updated 19:45 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 21 found, 21 fixed
-**Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)?
+**Now:** step 5 of 6, acting on the two reviews · updated 20:07 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 34 found, 32 fixed
+**Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may a heatmap leave out row names that have no room (F23)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper?
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
 
@@ -27,6 +27,8 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 19:21 Added six more axis scales to the crop check (756 cases, no fault) and a check of violin widths. Found and fixed F15: a cropped violin was drawn up to three times too wide. 
 - 19:41 A new check reads all text in 116 figures of every kind, and in figures with long names, small pages and short axes: on the page, not over other text, enough contrast. Found and fixed F16 to F21. The worst (F16): with default settings, three long group names were cut off or covered by the legend. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
 - 19:45 The guard is registered in `core_suite/main.rs`, and all 23 tests pass. Proof repeated with the extended guard: 18 of 18 known bugs caught. Removed the temporary runner. Merged `origin/main` (`aff264d12`, CI green).
+- 20:07 The blind searcher found a violation in its first 9 minutes, and 10 in all (F25 to F34, plus dark paper, which is a decision). The guard had a gap: it looked for lost points and means, not for cut bars, error bars and curves. Closed with a new rule over all families (`cut_data.rs`).
+- 20:07 My own search added F22 to F24: graph families that the guard had not covered with incomplete rows, many rows or negative values. Suites pass: engine 849, chart 392 + 45, chart-core 232, text 145. First `cargo xtask ci quick` stopped because `shellcheck` and `actionlint` are not installed here; it runs again with both in a temporary folder.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -180,6 +182,45 @@ P3, fixed. `graph.preflightCheck` promises "overlap readiness", but only looked 
 
 ### F21: the "k* = 3" label of a gap statistic plot is too faint on tinted paper
 P3, fixed. Contrast 2.96 to 1 on the slate paper. The label now gets a darker shade of its colour, as labels at the end of lines already do.
+
+### F22: rows with a blank cell vanish from six plots without a message
+P2, fixed. Volcano, Bland-Altman, forest, PCA, dendrogram and gap statistic plots that are drawn straight from a table. Smallest case: 8 rows, one blank cell, the figure shows 7 points and no warning. Now "1 row(s) left out of the figure because a value is missing or excluded". Result sheets already said so.
+
+### F23: the names of a heatmap's rows and columns are printed over each other
+P3, partly fixed. Column names that do not fit side by side are now slanted or vertical. Row names (from about 25 rows on a standard page) and very many column names still overlap, and the check before export says so. Leaving out some of the names fixes it, but two older tests expect every name (`delta_heatmap_truncation_never_silently_reclusters_user_clustering`, `delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap`). Strict expected failure `F23` in the guard. Needs a decision.
+
+### F24: a pie from a column table drops negative values without a message
+P3, fixed. 40, 30, -10, 30 gave three slices that add up to 100 %. A parts-of-whole table with a negative value draws nothing and now says why.
+
+### F25: contingency bars are cut by the axis without a message
+P2, fixed. Found by the blind searcher. A count of 200 on an axis to 100 looked like a bar of 100.
+
+### F26: survival curves are cropped without a message
+P2, fixed. Found by the blind searcher. Steps and censored times outside the limits or in a break are now counted per curve.
+
+### F27: error bars are cut by the axis without a message
+P2, fixed. Found by the blind searcher. All families that draw error bars (XY, column, grouped, multiple variables).
+
+### F28: cropped ROC curves, forest intervals and dendrograms give no message
+P3, fixed. ROC and dendrogram found by the blind searcher, forest intervals by the new guard rule.
+
+### F29: the times above the numbers at risk overlap on a broken axis
+P3, fixed. Found by the blind searcher.
+
+### F30: numbers on the two sides of an axis break overlap
+P3, fixed. Found by the blind searcher. "100" and "1000" read as one number. One of the two is now left out, and every part of the axis keeps at least one number.
+
+### F31: a repeating legend squeezes the names of horizontal groups together
+P3, fixed. Found by the blind searcher. Same fault as F16, other orientation and a legend below.
+
+### F32: long names of the rows or columns of a page overlap
+P3, fixed. Found by the blind searcher. The type now gets smaller, down to 6 pt.
+
+### F33: names in the table of numbers at risk are too faint
+P3, fixed. Found by the blind searcher. The fourth group of the default palette had a contrast of 1.7 to 1. The names now get a darker shade of their colour.
+
+### F34: a forest plot of a "Hazard ratio" column marks 0 as "no effect"
+P2, announced. Found by the blind searcher. The pooled estimate is also calculated on the scale of differences. The figure now says so and names the setting. Whether such a column should switch the ratio scale on by itself is a change of default, so it needs a decision.
 
 ## Final report
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId, SizePt};
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_text::{ExportTypography, parse_markup};
+use curvebook_text::{ExportTypography, RichText, parse_markup};
 
 use super::layout_vocab::{
     VisualVocabulary, apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_grid_label_suppressions, suppression_key,
@@ -457,6 +457,9 @@ pub(super) fn emit_layout_contents(
     Ok(())
 }
 
+/// Smallest type size for the names of grid rows and columns.
+const MIN_GRID_LABEL_PT: f64 = 6.0;
+
 fn emit_grid_edge_labels(
     scene: &mut ChartScene,
     layout: &LayoutSheet,
@@ -471,6 +474,12 @@ fn emit_grid_edge_labels(
     let total_labels = layout.spec.col_labels.len().saturating_add(layout.spec.row_labels.len());
     check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), total_labels, "layout grid labels")?;
 
+    let legacy_v1 = is_legacy_v1_layout(layout, doc);
+    // Smaller type for a label that is longer than the panels it names, so that it stays off its neighbour.
+    let fitted_pt = |rich: &RichText, avail_pt: f64| -> f64 {
+        let width = curvebook_text::measure_text_pt(rich, label_pt).width_pt;
+        if legacy_v1 || width <= avail_pt || width <= 0.0 { label_pt } else { (label_pt * avail_pt / width).max(MIN_GRID_LABEL_PT.min(label_pt)) }
+    };
     let sub_of = |p: &PlacedPanel| -> Option<&ChartScene> { p.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|e| e.scene.as_ref()) };
 
     for (col_idx, raw_label) in layout.spec.col_labels.iter().enumerate() {
@@ -486,12 +495,12 @@ fn emit_grid_edge_labels(
             top_panel.tx + top_panel.scale * (sub.plot_rect_pt.x + 0.5 * sub.plot_rect_pt.width)
         });
         let anchor_y = (top_panel.bounds.y - 4.0).max(label_pt + 2.0);
-        let expanded = resolve_graph_text(trimmed, doc, None);
+        let rich = parse_markup(&resolve_graph_text(trimmed, doc, None));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(&expanded),
+            font_size_pt: fitted_pt(&rich, top_panel.bounds.width),
+            rich,
             anchor_pt: PointPt::new(center_x, anchor_y),
             anchor: TextAnchor::Middle,
-            font_size_pt: label_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -510,12 +519,12 @@ fn emit_grid_edge_labels(
             right_panel.ty + right_panel.scale * (sub.plot_rect_pt.y + 0.5 * sub.plot_rect_pt.height)
         });
         let anchor_x = (right_panel.bounds.right() + 8.0).min(page_width_pt - 4.0);
-        let expanded = resolve_graph_text(trimmed, doc, None);
+        let rich = parse_markup(&resolve_graph_text(trimmed, doc, None));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(&expanded),
+            font_size_pt: fitted_pt(&rich, right_panel.bounds.height),
+            rich,
             anchor_pt: PointPt::new(anchor_x, center_y),
             anchor: TextAnchor::Middle,
-            font_size_pt: label_pt,
             rotation_deg: 90.0,
             color: Rgba8::BLACK,
         }));

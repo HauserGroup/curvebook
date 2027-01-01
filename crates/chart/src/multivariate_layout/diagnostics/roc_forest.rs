@@ -55,6 +55,8 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     let color = graph.spec.palette.color_at(0);
     let curve: Vec<(f64, f64)> =
         points.iter().map(|&(fpr, tpr)| (crate::clamp_f64_safe(fpr, 0.0, 1.0) * x_scale, crate::clamp_f64_safe(tpr, 0.0, 1.0) * y_scale)).collect();
+    let hidden = curve.iter().filter(|&&(x, y)| x_axis.map_value(x).is_none() || y_axis.map_value(y).is_none()).count();
+    warn_hidden_marks(scene, hidden, "ROC curve point");
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     crate::xy::emit_area_under_line(scene, &curve, (&x_axis, &y_axis), 0.0, color.with_alpha(34));
@@ -346,6 +348,8 @@ struct ForestExtracted {
     is_fdr: bool,
     is_unadjusted: bool,
     disclosure_label: Option<String>,
+    /// Title of the estimate column of a raw table when it names a ratio (`Hazard ratio`).
+    ratio_column: Option<String>,
 }
 
 pub(in crate::multivariate_layout) fn compile_forest_plot(
@@ -368,6 +372,12 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             is_log_init || extracted.is_ratio_scale || title_implies_ratio
         }
     };
+    if let Some(title) = extracted.ratio_column.take().filter(|_| !is_ratio && graph.spec.forest_ratio_scale.is_none()) {
+        let message = format!(
+            "'{title}' sounds like a ratio, but the figure treats it as a difference (no effect = 0); turn on the ratio scale if it is a ratio"
+        );
+        scene.warnings.push(ChartWarning::new("forest_ratio_read_as_difference", message));
+    }
     let mut working_graph = graph.clone();
     if is_ratio
         && let [seg] = working_graph.spec.x_axis.segments.as_mut_slice()
@@ -470,6 +480,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let avail_left_w = (r.x - 6.0 - 2.0).max(8.0);
     let avail_right_w = (scene.width_pt - 2.0 - (r.right() + 6.0)).max(8.0);
     let mut hidden_estimates = 0_usize;
+    let mut hidden_limits = 0_usize;
     for (idx, (entry, ci_text)) in entries.iter().zip(ci_labels.iter()).enumerate() {
         let cy = r.y + ((idx as f64) + 0.5) * row_h;
         let mut raw_rich = RichText::plain(&entry.label);
@@ -522,6 +533,10 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         }
         let x_est_opt = x_axis.map_value(entry.estimate);
         hidden_estimates += usize::from(x_est_opt.is_none());
+        let cut_end = |v: f64, open: bool| !open && !(is_log && v <= 0.0) && x_axis.map_value(v).is_none();
+        if !entry.is_point_only {
+            hidden_limits += usize::from(cut_end(entry.lower, entry.lower_open)) + usize::from(cut_end(entry.upper, entry.upper_open));
+        }
         if is_log && (entry.lower <= 0.0 || entry.upper <= 0.0 || entry.estimate <= 0.0) {
             scene.warnings.push(ChartWarning::new(
                 "log_axis_floor_clip",
@@ -609,6 +624,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         }
     }
     warn_hidden_marks(scene, hidden_estimates, "estimate");
+    warn_hidden_marks(scene, hidden_limits, "confidence limit");
     if let Some(lbl) = disclosure_label {
         super::contrast_forest::emit_comparison_disclosure_badge(scene, &lbl, typography);
     }
@@ -866,6 +882,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         is_fdr: false,
         is_unadjusted: false,
         disclosure_label: None,
+        ratio_column: None,
     };
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_forest_result_sheet) {
         if let Some(cf) = super::contrast_forest::extract_contrast_forest_entries(graph, res, warnings) {
@@ -881,6 +898,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 is_fdr: cf.is_fdr,
                 is_unadjusted: cf.is_unadjusted,
                 disclosure_label: cf.disclosure_label,
+                ratio_column: None,
             };
         }
         if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals || t.kind == ResultTabKind::MainSummary)
@@ -985,6 +1003,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     is_fdr: false,
                     is_unadjusted: false,
                     disclosure_label: None,
+                    ratio_column: None,
                 };
             }
         }
@@ -997,6 +1016,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     }
 
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else { return empty };
+    let mut ratio_column = None;
     let mut sink = ForestEntrySink { entries: Vec::new(), warnings, omitted_zero_width_ci: false };
     match &ds.archetype {
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 3 => {
@@ -1023,6 +1043,9 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             let (Some(&c_est), Some(&c_lo), Some(&c_hi)) = (num_cols.first(), num_cols.get(1), num_cols.get(2)) else {
                 return empty;
             };
+            super::warn_incomplete_rows(ds, &[c_est, c_lo, c_hi], sink.warnings);
+            let names_ratio = mv.variables.get(c_est).is_some_and(|v| title_implies_ratio_scale(&v.title));
+            ratio_column = mv.variables.get(c_est).filter(|_| names_ratio).map(|v| v.title.clone());
             for r in 0..mv.row_count() {
                 if let (Some(est), Some(s1), Some(s2)) = (
                     mv.variables.get(c_est).and_then(|v| v.cells.get(r)).and_then(|c| c.active_number()),
@@ -1055,6 +1078,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 [a, b, c, ..] => (*a, *b, *c),
                 _ => (0, 1, 2),
             };
+            super::warn_incomplete_rows(ds, &[c0, c1, c2], sink.warnings);
             for r in 0..col.row_count() {
                 if let (Some(est), Some(s1), Some(s2)) = (
                     col.data_sets.get(c0).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
@@ -1086,6 +1110,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         is_fdr: false,
         is_unadjusted: false,
         disclosure_label: None,
+        ratio_column,
     }
 }
 

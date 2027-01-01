@@ -16,6 +16,9 @@ use crate::scales::{
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
 use crate::survival_cat::{path_line, path_move, solid_stroke, text_metrics};
 
+/// Type size of row and column names.
+const HEATMAP_LABEL_PT: f64 = 7.5;
+
 /// Maximum vector heatmap tiles emitted per compiled scene (`GAP-02-13` OOM DoS guard).
 const MAX_HEATMAP_RENDER_CELLS: usize = 25_000;
 const MAX_HEATMAP_RENDER_ROWS: usize = 1_000;
@@ -194,6 +197,20 @@ pub(super) fn measure_heatmap_labels(inputs: &HeatmapLabelInputs<'_>, typography
         0.0
     };
     HeatmapLabelMetrics { max_row_lbl_w, resolved_col_labels, col_lbl_proj_h, col0_left_overhang_pt }
+}
+
+/// The angle that column names need when they run into each other horizontally on cells of this width.
+pub(super) fn slant_for_colliding_names(
+    lbl_spec: HeatmapLabelSpec,
+    col_labels: &[String],
+    cell_w: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> Option<HeatmapColumnLabelAngle> {
+    let widths: Vec<f64> = col_labels.iter().map(|l| text_metrics(l, HEATMAP_LABEL_PT, typography).width_pt).collect();
+    let collide = widths.windows(2).any(|w| w.iter().sum::<f64>() * 0.5 + 2.0 > cell_w);
+    let slant =
+        if cell_w >= HEATMAP_LABEL_PT * std::f64::consts::SQRT_2 { HeatmapColumnLabelAngle::Angled45 } else { HeatmapColumnLabelAngle::Vertical90 };
+    (collide && lbl_spec.column_angle == HeatmapColumnLabelAngle::Horizontal0).then_some(slant)
 }
 
 pub(super) struct HeatmapCellTextStyle {

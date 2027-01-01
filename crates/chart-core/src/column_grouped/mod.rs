@@ -210,6 +210,17 @@ fn configure_horizontal_plot_rect(
             margins.legend_reserve = None;
             configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &margins, typography);
         }
+        // A legend below takes height, which the names need to stand one above the other.
+        let row_h = scene.plot_rect_pt.height / (layout.tick_positions.len().max(1) as f64);
+        if !legacy_v1
+            && layout.legend_repeats_axis
+            && matches!(layout.legend_reserve, Some(crate::scales::AutoLegendReserve::BottomBand(_)))
+            && row_h < name_pt * 1.15
+        {
+            legend_fits = false;
+            margins.legend_reserve = None;
+            configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &margins, typography);
+        }
         let right = scene.plot_rect_pt.right();
         let new_left = scene.plot_rect_pt.x.max(min_left).min(max_left(scene.plot_rect_pt, scene.width_pt));
         scene.plot_rect_pt.x = new_left;

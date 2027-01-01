@@ -607,6 +607,36 @@ fn clear_label_stride(labels: &[(f64, f64)], gap_pt: f64) -> usize {
         .unwrap_or(labels.len().max(1))
 }
 
+/// One number under a horizontal axis.
+struct XTickLabel {
+    x_pt: f64,
+    half_w: f64,
+    rich: RichText,
+    shown: bool,
+}
+
+/// Leave out a number that runs into the one on the other side of an axis break.
+///
+/// The number after the break stays when it can, because it says where the axis goes on. A part of
+/// the axis keeps at least one number.
+fn clear_labels_across_breaks(segments: &mut [Vec<XTickLabel>]) {
+    for k in 1..segments.len() {
+        let (before, after) = segments.split_at_mut(k);
+        let (Some(before), Some(after)) = (before.last_mut(), after.first_mut()) else { continue };
+        let count = |labels: &[XTickLabel]| labels.iter().filter(|l| l.shown).count();
+        let (n_before, n_after) = (count(before), count(after));
+        let (Some(last), Some(first)) = (before.iter_mut().rev().find(|l| l.shown), after.iter_mut().find(|l| l.shown)) else { continue };
+        if (first.x_pt - last.x_pt).abs() >= first.half_w + last.half_w + 1.0 {
+            continue;
+        }
+        if n_before > 1 {
+            last.shown = false;
+        } else if n_after > 1 {
+            first.shown = false;
+        }
+    }
+}
+
 fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWarning>, ctx: &XTickAxisCtx<'_>) -> (Vec<f64>, f64) {
     let XTickAxisCtx { plot_rect, canvas_size, spine_y, axis, categorical_ticks, policy, style, typography } = *ctx;
     let tick_stroke = StrokePaint::solid(Rgba8::BLACK, axis.stroke_width_pt.max(0.75));
@@ -657,6 +687,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     let mut emitted_mult = None;
     let num_rotated = axis.tick_angle_deg.abs() > 15.0;
     let num_y_off = if num_rotated { 10.0 } else { 13.0 };
+    let mut segment_labels: Vec<Vec<XTickLabel>> = Vec::with_capacity(axis.segments.len());
     for seg in &axis.segments {
         let label_spec = crate::scales::SegmentTickLabelSpec {
             is_horizontal: true,
@@ -681,13 +712,20 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        let stride = if legacy_v1 || seg.major_tick_interval.is_some() || axis.tick_angle_deg != 0.0 {
-            1
-        } else {
-            let half_w = |rich: &RichText| 0.5 * curvebook_text::measure_text_pt_with_typography(rich, style.tick_pt, typography, None).width_pt;
-            clear_label_stride(&majors.iter().map(|(_, x_pt, rich)| (*x_pt, half_w(rich))).collect::<Vec<_>>(), 1.0)
-        };
-        for (i, (_, x_pt, rich)) in majors.into_iter().enumerate() {
+        let half_w = |rich: &RichText| 0.5 * curvebook_text::measure_text_pt_with_typography(rich, style.tick_pt, typography, None).width_pt;
+        let mut labels: Vec<XTickLabel> =
+            majors.into_iter().map(|(_, x_pt, rich)| XTickLabel { x_pt, half_w: half_w(&rich), rich, shown: true }).collect();
+        if !legacy_v1 && seg.major_tick_interval.is_none() && axis.tick_angle_deg == 0.0 {
+            let stride = clear_label_stride(&labels.iter().map(|l| (l.x_pt, l.half_w)).collect::<Vec<_>>(), 1.0);
+            labels.iter_mut().enumerate().for_each(|(i, l)| l.shown = i % stride == 0);
+        }
+        segment_labels.push(labels);
+    }
+    if !legacy_v1 && axis.tick_angle_deg == 0.0 {
+        clear_labels_across_breaks(&mut segment_labels);
+    }
+    for labels in segment_labels {
+        for XTickLabel { x_pt, rich, shown, .. } in labels {
             major_pts.push(x_pt);
             if let Some((o0, o1)) = major_span {
                 primitives.push(ScenePrimitive::Path {
@@ -697,7 +735,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                     clip: None,
                 });
             }
-            if axis.show_tick_labels && i % stride == 0 {
+            if axis.show_tick_labels && shown {
                 let anchor = if num_rotated { TextAnchor::End } else { TextAnchor::Middle };
                 let (_, right_ext, drop_ext) =
                     crate::cartesian::x_tick_extents_pt(&rich, style.tick_pt, axis.tick_angle_deg, anchor, num_y_off, typography);

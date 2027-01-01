@@ -9,6 +9,8 @@
 //! into the table and from the axis limits that were asked for, never from the chart code.
 
 mod axis_window;
+mod cut_data;
+mod incomplete_rows;
 mod labels_and_legends;
 mod layouts;
 mod other_families;

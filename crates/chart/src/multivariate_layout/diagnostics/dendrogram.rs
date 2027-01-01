@@ -16,7 +16,7 @@ use curvebook_stats::multivariate::{DendrogramMerge, cut_dendrogram_at_height, h
 use curvebook_text::RichText;
 
 use super::heatmap::{cluster_linkage_label, decode_dendro_leaf, dendrogram_leaf_order, extract_dendro_merges_from_tab};
-use super::scatter_common::{apply_default_axis_titles, emit_empty_diagnostic, emit_horizontal_ref_line};
+use super::scatter_common::{apply_default_axis_titles, emit_empty_diagnostic, emit_horizontal_ref_line, warn_hidden_marks};
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
@@ -134,6 +134,7 @@ fn extract_dendrogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             if num_cols.is_empty() {
                 return None;
             }
+            super::warn_incomplete_rows(ds, &num_cols, warnings);
             let label_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
             let mut r_vec = Vec::new();
             let mut l_vec = Vec::new();
@@ -152,6 +153,7 @@ fn extract_dendrogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             (r_vec, l_vec)
         }
         TableArchetype::Grouped(g) => {
+            super::warn_incomplete_rows(ds, &(0..g.data_sets.len()).collect::<Vec<_>>(), warnings);
             let mut r_vec = Vec::new();
             let mut l_vec = Vec::new();
             for r in 0..g.row_count() {
@@ -274,6 +276,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     };
 
     let sheet_id = graph.spec.primary_source_sheet_id.clone();
+    let mut hidden_merges = 0_usize;
     for (step, m) in extracted.merges.iter().enumerate() {
         let (x_l, h_l, cl_l) = lookup_node(m.left, &merge_coords, &merge_cluster);
         let (x_r, h_r, cl_r) = lookup_node(m.right, &merge_coords, &merge_cluster);
@@ -300,6 +303,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
                 });
             }
         }
+        hidden_merges += usize::from([x_l, x_r].iter().any(|x| x_axis.map_value(*x).is_none()) || y_axis.map_value(h_m).is_none());
         if let Some((y_seg_idx, py_m)) = y_axis.map_value(h_m) {
             let y_clip = y_axis.segment_clip_rect(r, y_seg_idx);
             for x_span in x_axis.map_interval(x_l, x_r) {
@@ -330,6 +334,8 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
             });
         }
     }
+
+    warn_hidden_marks(scene, hidden_merges, "merge");
 
     // Optional cut-height dashed horizontal reference line.
     if let Some(ch) = cut_h {

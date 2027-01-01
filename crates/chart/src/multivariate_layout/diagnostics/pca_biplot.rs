@@ -178,6 +178,7 @@ fn compute_biplot_from_datasheet(
                 return None;
             }
             let primary_col = *num_cols.first()?;
+            super::warn_incomplete_rows(ds, &num_cols, warnings);
             let label_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
             let cat_col = mv.variables.iter().position(|v| v.role == VariableRole::Categorical);
             let v_labels: Vec<String> = num_cols.iter().filter_map(|&c| mv.variables.get(c).map(|v| v.title.clone())).collect();
@@ -220,6 +221,7 @@ fn compute_biplot_from_datasheet(
                 return None;
             }
             let primary_col = *cols.first()?;
+            super::warn_incomplete_rows(ds, &cols, warnings);
             let v_labels: Vec<String> = cols.iter().filter_map(|&c| col.data_sets.get(c).map(|d| d.title.clone())).collect();
             let mut o_labels = Vec::new();
             let mut mat_rows = Vec::new();

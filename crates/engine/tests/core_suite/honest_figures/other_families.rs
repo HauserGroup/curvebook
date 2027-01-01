@@ -8,7 +8,7 @@ pub(super) struct Family {
     pub name: &'static str,
     pub build: fn(&mut Session),
     /// Axis spec keys that are windowed, each with its direction on the page.
-    axes: &'static [(&'static str, Dir)],
+    pub axes: &'static [(&'static str, Dir)],
 }
 
 const BOTH: &[(&str, Dir)] = &[("x_axis", Dir::X), ("y_axis", Dir::Y)];
@@ -239,6 +239,16 @@ pub(super) const FAMILIES: &[Family] = &[
         axes: BOTH,
     },
     Family {
+        name: "dendrogram",
+        build: |s| {
+            let mut rng = Lcg::new(29);
+            let mut col = || (0..9).map(|i| json!(4.0 * f64::from(i / 3) + rng.range(-1.0, 1.0))).collect::<Vec<_>>();
+            mv_table(s, "d", &[("A", "Continuous", col()), ("B", "Continuous", col())]);
+            graph(s, "g", "d", None, Some("diag.dendrogram"));
+        },
+        axes: Y,
+    },
+    Family {
         name: "gap statistic",
         build: |s| {
             let mut rng = Lcg::new(23);
@@ -251,7 +261,7 @@ pub(super) const FAMILIES: &[Family] = &[
 ];
 
 /// The range that an automatic axis shows, read from its tick labels.
-fn auto_range(scene: &ChartScene, page: Dir) -> Option<(f64, f64)> {
+pub(super) fn auto_range(scene: &ChartScene, page: Dir) -> Option<(f64, f64)> {
     let labels = labels_and_legends::tick_labels(scene, page);
     let len = if page == Dir::Y { scene.plot_rect_pt.height } else { scene.plot_rect_pt.width };
     let a = labels.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;

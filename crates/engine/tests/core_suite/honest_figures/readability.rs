@@ -173,7 +173,9 @@ fn long_names(option: &str, n: usize, page: (f64, f64), y_title: &str) -> Sessio
 fn long_names_fit_on_a_page_of_the_usual_size() {
     let mut r = Report::default();
     for option in PRESETS {
-        for n in [3, 4, 6] {
+        // More horizontal names than this do not fit in the height of the page.
+        let counts: &[usize] = if option.ends_with("horizontal") { &[3, 4, 6, 7, 9] } else { &[3, 4, 6] };
+        for &n in counts {
             let s = long_names(option, n, (252.0, 180.0), "Concentration (nmol/L)");
             r.cases += 1;
             check_text(&mut r, &format!("{option}, {n} long names"), &scene(&s, "g"));
@@ -282,4 +284,145 @@ fn text_in_every_graph_family_can_be_read() {
         }
     }
     r.finish("readable text", &[]);
+}
+
+/// Names beside a heatmap or under a tree stay apart when there are many of them.
+#[test]
+fn names_of_many_rows_and_columns_do_not_overlap() {
+    let mut r = Report::default();
+    for option in ["diag.heatmap", "diag.param_corr_heatmap", "diag.dendrogram"] {
+        for (rows, cols) in [(9, 4), (30, 8), (60, 3), (60, 14), (110, 30)] {
+            for angle in ["Horizontal0", "Angled45", "Vertical90"] {
+                let mut s = Session::new();
+                let names: Vec<String> = (0..cols).map(|c| format!("Treatment {}", c + 1)).collect();
+                let vars: Vec<(&str, &str, Vec<Value>)> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(c, n)| {
+                        (n.as_str(), "Continuous", (0..rows).map(|i| json!(((i * 7 + c * 5) % 23) as f64 + 0.1 * (i % 5) as f64)).collect())
+                    })
+                    .collect();
+                super::mv_table(&mut s, "d", &vars);
+                graph(&mut s, "g", "d", None, Some(option));
+                if option != "diag.dendrogram" {
+                    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "heatmap_labels": { "column_angle": angle } }));
+                }
+                r.cases += 1;
+                let case = format!("{option}, {rows} rows, {cols} columns, {angle}");
+                let mut found = Report::default();
+                check_text(&mut found, &case, &scene(&s, "g"));
+                if let Some((rule, case, detail)) = found.violations.into_iter().next() {
+                    assert!(preflight(&s).contains("text_overlap"), "{case}: the figure check does not say that {detail}");
+                    r.push(rule, case, detail);
+                }
+            }
+        }
+    }
+    // F23: every name is drawn however many rows there are, and two older tests rely on it.
+    let open = |case_contains, expected_count| ExpectedFinding { id: "F23", rule: "TEXT_OVERLAP", case_contains, expected_count };
+    r.finish("many names", &[open("diag.heatmap, ", 12), open("diag.param_corr_heatmap, ", 3)]);
+}
+
+/// Survival curves of `arms` groups, with the table of numbers at risk below.
+fn survival(arms: usize) -> Session {
+    let mut s = Session::new();
+    let rows = arms * 8;
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d", "kind": "survival", "cols": arms, "rows": rows }));
+    let times: Vec<f64> = (0..rows).map(|r| 2.0 + ((r * 7) % 31) as f64).collect();
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "d", "values": times }));
+    let edits: Vec<Value> = (0..rows).map(|r| json!({ "row": r, "col": r % arms, "subcol": 0, "value": i32::from(r % 5 != 3) })).collect();
+    ok_cmd(&mut s, "table.setCells", json!({ "sheet_id": "d", "edits": edits }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": (0..arms).map(|k| format!("Arm {}", k + 1)).collect::<Vec<_>>() }));
+    graph(&mut s, "g", "d", None, Some("survival.km"));
+    s
+}
+
+/// Names in the table of numbers at risk have the colour of their curve, but dark enough to read.
+#[test]
+fn a_survival_figure_with_many_groups_can_be_read() {
+    let mut r = Report::default();
+    for palette in ["Curvebook", "CurvebookBright", "OkabeIto", "ColorBrewerSet2", "ColorBrewerDark2", "MonochromePrint"] {
+        for arms in [2, 4, 6] {
+            let mut s = survival(arms);
+            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "spec": { "palette": palette } }));
+            r.cases += 1;
+            check_text(&mut r, &format!("{arms} arms, {palette}"), &scene(&s, "g"));
+        }
+    }
+    r.finish("survival groups", &[]);
+}
+
+/// Numbers on the two sides of an axis break stay apart, and every part of the axis keeps one.
+#[test]
+fn numbers_beside_an_axis_break_do_not_touch() {
+    let mut r = Report::default();
+    for segs in [[(0.0, 100.0), (1000.0, 1200.0)], [(0.0, 10.0), (90.0, 110.0)], [(0.0, 6.0), (18.0, 32.0)], [(0.0, 0.05), (0.9, 1.0)]] {
+        for (name, mut s) in [("survival", survival(2)), ("xy", long_names("xy.scatter_line", 2, (252.0, 180.0), "Y"))] {
+            let w = Window::lin(&segs);
+            axes(&mut s, "g", json!({ "x_axis": w.json() }));
+            let sc = scene(&s, "g");
+            let case = format!("{name}, {segs:?}");
+            r.cases += 1;
+            check_text(&mut r, &case, &sc);
+            let labels = labels_and_legends::tick_labels(&sc, axis_window::Dir::X);
+            for (lo, hi) in segs {
+                if !labels.iter().any(|l| l.0 >= lo - 1e-9 && l.0 <= hi + 1e-9) {
+                    r.push("NO_NUMBER", case.clone(), format!("the part from {lo} to {hi} has no number: {labels:?}"));
+                }
+            }
+        }
+    }
+    r.finish("numbers beside a break", &[]);
+}
+
+/// Names of the rows and columns of a page stay apart.
+#[test]
+fn names_of_rows_and_columns_on_a_page_do_not_overlap() {
+    let mut r = Report::default();
+    let long = ["Wild-type littermates, 12 weeks", "Conditional knockout animals, 12 weeks old"];
+    for names in [["WT", "KO"], long] {
+        for (key, other) in [("row_labels", "col_labels"), ("col_labels", "row_labels")] {
+            let mut s = long_names("xy.scatter_line", 2, (252.0, 180.0), "Y");
+            ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "grid_template": [2, 2] }));
+            ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "l", "spec": { key: names, other: ["A", "B"] } }));
+            for _ in 0..4 {
+                ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": "g" }));
+            }
+            let sc = layout_scene(&s, "l");
+            let case = format!("{key} {names:?}");
+            assert!(texts(&sc).iter().any(|t| t.rich.plain_text() == names[1]), "{case}: not on the page");
+            r.cases += 1;
+            let mut found = Report::default();
+            check_text(&mut found, &case, &sc);
+            for (rule, case, detail) in found.violations.into_iter().filter(|v| names.iter().any(|n| v.2.contains(n))) {
+                r.push(rule, case, detail);
+            }
+        }
+    }
+    r.finish("names on a page", &[]);
+}
+
+/// Horizontal groups with names of very different length: the legend below may not squeeze them.
+#[test]
+fn names_of_horizontal_groups_do_not_overlap() {
+    let mut r = Report::default();
+    for option in ["col.scatter_bar", "col.box_tukey", "col.bar_replicates"] {
+        for n in [5, 7, 8] {
+            let mut s = Session::new();
+            let cols: Vec<Col> = (0..n).map(|k| some(&[3.0 + k as f64, 5.0, 6.0 + k as f64, 8.0])).collect();
+            column_table(&mut s, "d", &cols);
+            let names: Vec<String> = (0..n).map(|k| format!("Compound {} {}", k + 11, ["high dose 100 mg/kg", "low", "vehicle"][k % 3])).collect();
+            ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": names }));
+            graph(&mut s, "g", "d", None, Some(option));
+            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "orientation": "horizontal" }));
+            let sc = scene(&s, "g");
+            let case = format!("{option}, {n} names");
+            r.cases += 1;
+            check_text(&mut r, &case, &sc);
+            for name in names.iter().filter(|n| !texts(&sc).iter().any(|t| t.rich.plain_text() == **n)) {
+                r.push("NAME_LOST", case.clone(), format!("\"{name}\" is not in the figure"));
+            }
+        }
+    }
+    r.finish("horizontal names", &[]);
 }

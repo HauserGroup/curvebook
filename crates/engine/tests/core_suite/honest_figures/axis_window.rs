@@ -11,7 +11,7 @@ pub enum Dir {
 }
 
 impl Dir {
-    const fn key(self) -> &'static str {
+    pub const fn key(self) -> &'static str {
         match self {
             Self::X => "x_axis",
             Self::Y => "y_axis",
@@ -24,8 +24,8 @@ pub(super) struct Figure {
     pub name: &'static str,
     pub build: fn(&mut Session, &Data),
     /// Axis spec key that is changed, and the direction it has on the page.
-    key: Dir,
-    page: Dir,
+    pub key: Dir,
+    pub page: Dir,
     /// Point symbols may move across the value axis to avoid each other (swarms and jitter).
     swarm: bool,
 }
@@ -384,7 +384,7 @@ struct Map<'a> {
     to: RectPt,
     wide: &'a Window,
     narrow: &'a Window,
-    page: Dir,
+    pub page: Dir,
 }
 
 impl Map<'_> {

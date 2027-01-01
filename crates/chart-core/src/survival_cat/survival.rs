@@ -892,6 +892,23 @@ fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &Seg
     step_path
 }
 
+/// Say how many steps and censored times of a curve have no place on the axes.
+fn warn_cut_km_curve(warnings: &mut Vec<ChartWarning>, cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) {
+    let hidden = |t: f64, survival: f64| {
+        let v = transform_km_value(survival, cohort.display_metric, scale_pct);
+        t.is_finite() && v.is_finite() && (x_axis.map_value(t).is_none() || y_axis.map_value(v).is_none())
+    };
+    let steps = cohort.steps.iter().filter(|st| st.time > 0.0 && hidden(st.time, st.survival)).count();
+    let censored = cohort.censored_times.iter().filter(|(t, _, _)| hidden(*t, eval_km_at(&cohort.steps, *t, cohort.staircase))).count();
+    if steps + censored > 0 {
+        let message = format!(
+            "{steps} step(s) and {censored} censored time(s) of the curve '{}' are outside the axis range or in an axis break and are not shown",
+            cohort.label
+        );
+        warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
+    }
+}
+
 fn draw_single_km_cohort(
     scene: &mut ChartScene,
     cohort: &KmCurveData,
@@ -911,6 +928,7 @@ fn draw_single_km_cohort(
         draw_km_ci_band(scene, r, stroke_clip, cohort, x_axis, y_axis, scale_pct);
     }
 
+    warn_cut_km_curve(&mut scene.warnings, cohort, x_axis, y_axis, scale_pct);
     let step_path = build_km_step_path(cohort, x_axis, y_axis, scale_pct);
     scene.primitives.push(ScenePrimitive::Path {
         path: step_path,

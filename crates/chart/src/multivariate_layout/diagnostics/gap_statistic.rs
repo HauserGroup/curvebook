@@ -279,6 +279,7 @@ fn extract_gap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
             if num_cols.is_empty() {
                 return GapExtracted { points: Vec::new(), optimal_k: None };
             }
+            super::warn_incomplete_rows(ds, &num_cols, warnings);
             let rows: Vec<Vec<f64>> = (0..mv.row_count())
                 .filter_map(|r| {
                     let vals: Option<Vec<f64>> =

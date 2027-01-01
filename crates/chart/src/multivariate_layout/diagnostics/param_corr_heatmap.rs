@@ -11,7 +11,7 @@ use curvebook_stats::multivariate::correlation_matrix;
 
 use super::heatmap_grid::{
     HeatmapCellTextStyle, HeatmapColorbarSpec, HeatmapGridSpec, cap_matrix_dimensions, draw_heatmap_border_and_colorbar,
-    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec,
+    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec, slant_for_colliding_names,
 };
 use super::scatter_common::emit_empty_diagnostic;
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked};
@@ -147,35 +147,46 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         &mut scene.warnings,
     );
 
-    let lbl_spec = graph.spec.heatmap_labels;
-    let label_metrics = measure_heatmap_labels(
-        &super::heatmap_grid::HeatmapLabelInputs {
-            spec: lbl_spec,
-            row_labels: &mat.row_labels,
-            col_labels: &mat.col_labels,
-            n_rows,
-            n_cols,
-            horiz_h: 16.0,
-            min_rot_h: 18.0,
-        },
-        typography,
-    );
-    let extra_left_raw = label_metrics.max_row_lbl_w.max(label_metrics.col0_left_overhang_pt) + 8.0;
-    let _ = update_plot_rect_for_labels(
-        scene,
-        &graph.spec,
-        &[],
-        PlotMarginConfig {
-            extra_bottom_pt: (label_metrics.col_lbl_proj_h - 6.0).max(16.0).min(scene.height_pt * 0.35),
-            extra_left_pt: crate::clamp_f64_safe(extra_left_raw, 14.0, 110.0),
-            has_colorbar: true,
-            suppress_y_axis_labels: true,
-            ..PlotMarginConfig::default()
-        },
-        typography,
-    );
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let mut lbl_spec = graph.spec.heatmap_labels;
+    let page_rect = scene.plot_rect_pt;
+    let (label_metrics, grid) = loop {
+        let label_metrics = measure_heatmap_labels(
+            &super::heatmap_grid::HeatmapLabelInputs {
+                spec: lbl_spec,
+                row_labels: &mat.row_labels,
+                col_labels: &mat.col_labels,
+                n_rows,
+                n_cols,
+                horiz_h: 16.0,
+                min_rot_h: 18.0,
+            },
+            typography,
+        );
+        let extra_left_raw = label_metrics.max_row_lbl_w.max(label_metrics.col0_left_overhang_pt) + 8.0;
+        let _ = update_plot_rect_for_labels(
+            scene,
+            &graph.spec,
+            &[],
+            PlotMarginConfig {
+                extra_bottom_pt: (label_metrics.col_lbl_proj_h - 6.0).max(16.0).min(scene.height_pt * 0.35),
+                extra_left_pt: crate::clamp_f64_safe(extra_left_raw, 14.0, 110.0),
+                has_colorbar: true,
+                suppress_y_axis_labels: true,
+                ..PlotMarginConfig::default()
+            },
+            typography,
+        );
 
-    let grid = scene.plot_rect_pt;
+        let grid = scene.plot_rect_pt;
+        // Names that do not fit side by side are slanted, as on any other graph.
+        let slant = slant_for_colliding_names(lbl_spec, &label_metrics.resolved_col_labels, grid.width / (n_cols as f64), typography);
+        match slant.filter(|_| !legacy_v1) {
+            Some(angle) => lbl_spec.column_angle = angle,
+            None => break (label_metrics, grid),
+        }
+        scene.plot_rect_pt = page_rect;
+    };
     let row_order: Vec<usize> = (0..n_rows).collect();
     let col_order: Vec<usize> = (0..n_cols).collect();
     let total_cells = n_rows.saturating_mul(n_cols);

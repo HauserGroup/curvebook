@@ -258,3 +258,32 @@ fn set_key(v: &mut Value, key: &str, val: &Value) {
         _ => {}
     }
 }
+
+/// Ratios have no effect at 1, differences at 0. A figure that reads a ratio as a difference says so.
+#[test]
+fn a_forest_plot_of_ratios_does_not_silently_mark_zero_as_no_effect() {
+    let mut r = Report::default();
+    for (title, is_ratio) in [("Hazard ratio", true), ("OR", true), ("Mean difference", false)] {
+        for choice in [Value::Null, json!(true), json!(false)] {
+            let mut s = Session::new();
+            let col = |v: [f64; 3]| v.iter().map(|v| json!(v)).collect::<Vec<_>>();
+            super::mv_table(
+                &mut s,
+                "d",
+                &[
+                    (title, "Continuous", col([0.5, 1.2, 4.0])),
+                    ("Lower", "Continuous", col([0.2, 0.9, 1.5])),
+                    ("Upper", "Continuous", col([1.1, 1.6, 12.0])),
+                ],
+            );
+            graph(&mut s, "g", "d", None, Some("diag.forest"));
+            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "forest_ratio_scale": choice }));
+            let said = scene(&s, "g").warnings.iter().any(|w| w.message.contains("as a difference"));
+            r.cases += 1;
+            if said != (is_ratio && choice.is_null()) {
+                r.push("RATIO_AS_DIFFERENCE", format!("{title}, ratio scale {choice}"), format!("announced: {said}"));
+            }
+        }
+    }
+    r.finish("forest plot of ratios", &[]);
+}
