@@ -498,3 +498,194 @@ fn publication_export_89mm_crop_and_text_modes_preserve_source_sheets() {
     assert_eq!(doc.graph_sheet(&SheetId::new("gs-89")).unwrap().spec.canvas_size_pt, gs.spec.canvas_size_pt);
     assert_eq!(doc.layout_sheet(&SheetId::new("ls-89")).unwrap().spec, ls.spec);
 }
+
+#[test]
+fn preview_and_publication_89mm_parity_svg_pdf_png_companion_and_docx_reading_order() {
+    use curvebook_chart::{FigureCompanion, compile_graph};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, CaptionBindingTarget, CaptionSpan, CaptionSpanKind, Cell, DataSheet,
+        ErrorBarMetric, ErrorBarSpec, FigureCaptionSpec, GraphSheet, MultiplicitySpec, OneWayAnovaSpec, PairwiseBracketSpec,
+        PairwiseComparisonRecord, ProjectDocument, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    // Build mixed-interval XY figure with a signed 4 nM gap at X = 2 h (14 - 10 = 4 nM).
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
+    xy.data_sets[0].title = String::from("Treated");
+    xy.data_sets[1].title = String::from("Control");
+    for (r, (x, a, b)) in [(1.0, 12.0, 10.0), (2.0, 14.0, 10.0), (3.0, 16.0, 11.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(a);
+        xy.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let ds = DataSheet::new(SheetId::new("ds-pub"), "Assay", TableArchetype::Xy(xy)).expect("ds");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("gs-pub"), &ds).expect("gs");
+    gs.title = String::from("Response Panel");
+    gs.spec.x_axis.title = String::from("Time (h)");
+    gs.spec.y_axis.title = String::from("Concentration (nM)");
+    // Mixed intervals (R38.12): series 0 SD, series 1 95% CI.
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    gs.spec.series[1].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+
+    // Linked comparison family of 10 with only 3 shown (R38.13).
+    let an = AnalysisSpec::new(
+        SheetId::new("res-pub"),
+        ds.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity: MultiplicitySpec::default(), ..OneWayAnovaSpec::default() }),
+    )
+    .expect("an");
+    let mut rs = ResultSheet::new(an).expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    rs.pairwise_comparisons = (0..10)
+        .map(|i| PairwiseComparisonRecord {
+            group_a: 0,
+            group_b: 1,
+            label_a: String::from("Treated"),
+            label_b: String::from("Control"),
+            estimate_diff: Some(4.0),
+            raw_p_or_q: 0.01 + (i as f64) * 0.005,
+            is_fdr_q: false,
+            significant: i < 3,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
+        })
+        .collect();
+    gs.spec.comparisons = (0..3)
+        .map(|_| PairwiseBracketSpec {
+            result_sheet_id: rs.id.clone(),
+            group_a: 0,
+            group_b: 1,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::NumericPOrQ,
+            hide_if_non_significant: true,
+            stroke_width_pt: 0.75,
+            font_size_pt: 8.0,
+            bracket_step_pt: None,
+            cells: None,
+        })
+        .collect();
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add ds");
+    doc.add_result_sheet(rs).expect("add rs");
+    doc.add_graph_sheet(gs.clone()).expect("add gs");
+
+    // 1. Preview scene stays invariant while companion builds cleanly.
+    let preview_before = compile_graph(&gs, &doc).expect("preview compile");
+    let companion = FigureCompanion::build(&gs, &preview_before, &doc, 7);
+    let preview_after = compile_graph(&gs, &doc).expect("preview recompile");
+    assert_eq!(preview_before.primitives, preview_after.primitives);
+    assert!(!companion.standalone_labels_restored);
+    assert!(companion.caption.contains("3 of 10 comparisons shown"), "caption missing subset rule: {}", companion.caption);
+    let detached = companion.to_companion_text();
+    assert!(detached.contains("Figure ID: gs-pub") && detached.contains("Revision: 7"));
+    assert!(detached.contains("4 nM"), "detached companion missing signed 4 nM gap:\n{detached}");
+    assert!(detached.contains("14") && detached.contains("10"), "detached companion missing exact values:\n{detached}");
+    let json_text = serde_json::to_string_pretty(&companion).expect("json");
+    assert!(json_text.contains("\"figure_id\": \"gs-pub\""));
+
+    // 2. Broken R38.9 caption binding forces standalone_labels_restored == true.
+    let mut broken_gs = gs.clone();
+    broken_gs.spec.caption = Some(FigureCaptionSpec {
+        spans: vec![CaptionSpan {
+            id: String::from("c-broken"),
+            kind: CaptionSpanKind::LinkedClause {
+                clause_key: String::from("group_count:0"),
+                binding: CaptionBindingTarget::Broken { reason: String::from("deleted"), former_sheet_id: None, former_group_index: None },
+                last_value: Some(String::from("3")),
+                required_qualification: true,
+            },
+        }],
+        auto_generated: false,
+    });
+    let broken_comp = FigureCompanion::build(&broken_gs, &preview_before, &doc, 8);
+    assert!(broken_comp.standalone_labels_restored, "poisoned caption must restore standalone labels");
+
+    // 3. Scaled 89 mm export parity across SVG, PDF, PNG, and DOCX.
+    use curvebook_pdf::PdfExportOptions;
+    use curvebook_svg::SvgExportOptions;
+    use curvebook_text::ExportTypography;
+
+    let w_89_pt = 89.0 * (72.0 / 25.4);
+    let scene_opts = super::ExportSceneOptions { crop_to_content: false, crop_margin_pt: None, target_width_pt: Some(w_89_pt) };
+    let svg_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(gs.id.clone()),
+        super::ExportArtifactFormat::Svg { options: SvgExportOptions::default() },
+    );
+    let svg_art =
+        super::export_document_artifact_with_scene_options(&doc, &svg_req, &scene_opts, ExportTypography::global_default(), None, "test.pub.svg")
+            .expect("svg");
+    let svg_str = std::str::from_utf8(&svg_art.bytes).expect("svg utf8");
+    assert!(svg_str.contains("<svg") && svg_str.contains("</svg>"));
+    assert!((svg_art.width_pt.expect("svg w") - w_89_pt).abs() < 0.25);
+
+    let pdf_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(gs.id.clone()),
+        super::ExportArtifactFormat::Pdf { options: PdfExportOptions::default(), all_graphs: false, sheet_ids: None },
+    );
+    let pdf_art =
+        super::export_document_artifact_with_scene_options(&doc, &pdf_req, &scene_opts, ExportTypography::global_default(), None, "test.pub.pdf")
+            .expect("pdf");
+    assert!(pdf_art.bytes.starts_with(b"%PDF-"));
+    assert!((pdf_art.width_pt.expect("pdf w") - w_89_pt).abs() < 0.25);
+
+    let png_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(gs.id.clone()),
+        super::ExportArtifactFormat::Png {
+            width_px: None,
+            height_px: None,
+            dpi: Some(300),
+            sizing: super::RasterSizingPolicy::StrictLimits,
+            transparent_bg: false,
+            grayscale: false,
+        },
+    );
+    let png_art =
+        super::export_document_artifact_with_scene_options(&doc, &png_req, &scene_opts, ExportTypography::global_default(), None, "test.pub.png")
+            .expect("png");
+    assert!(png_art.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!((png_art.width_pt.expect("png w") - w_89_pt).abs() < 0.25);
+
+    let docx_art = super::ooxml::export_docx_artifact_with_typography(
+        &doc,
+        &super::DocxExportRequest {
+            figure_sheet_ids: vec![gs.id.clone()],
+            result_sheet_ids: vec![],
+            include_methods: false,
+            methods_scope: crate::methods_report::ReportScope::Methods,
+            title: Some(String::from("Publication Parity")),
+            vector_format: curvebook_format::OoxmlVectorFormat::PngWithSvg,
+            outline_text: false,
+            dpi: 300,
+        },
+        false,
+        ExportTypography::global_default(),
+        &scene_opts,
+        None,
+        "test",
+    )
+    .expect("docx");
+    let zip = curvebook_format::ZipArchive::from_bytes(&docx_art.bytes).expect("open docx zip");
+    let doc_xml = std::str::from_utf8(zip.get("word/document.xml").expect("word/document.xml")).expect("utf8");
+    let pos_drawing = doc_xml.find("<w:drawing>").expect("drawing present");
+    let pos_caption = doc_xml.find("Figure 1.").expect("caption present");
+    let pos_desc = pos_caption
+        + doc_xml
+            .get(pos_caption..)
+            .expect("slice after caption")
+            .find("Signed gaps:")
+            .expect("meaningful description paragraph present after caption");
+    let pos_table = doc_xml.find("<w:tbl>").expect("exact-value table present");
+    assert!(pos_drawing < pos_caption && pos_caption < pos_desc && pos_desc < pos_table, "DOCX reading order violated in:\n{doc_xml}");
+    let drawing_slice = doc_xml.get(pos_drawing..pos_caption).expect("drawing slice");
+    assert!(
+        drawing_slice.contains("descr=\"Figure: Response Panel.") && drawing_slice.contains("4 nM"),
+        "DOCX drawing descr must carry meaningful description with signed 4 nM gap:\n{drawing_slice}"
+    );
+    assert!(doc_xml.contains("3 of 10 comparisons shown"), "DOCX caption missing subset rule");
+    assert!(doc_xml.contains("4 nM"), "DOCX description missing signed 4 nM gap");
+    assert!(!doc_xml.contains("descr=\"Response Panel\""), "DOCX image descr must not fall back to bare display name");
+    let tbl_slice = doc_xml.get(pos_table..).expect("table slice");
+    assert!(tbl_slice.contains("Treated") && tbl_slice.contains("Control") && tbl_slice.contains("14"), "DOCX exact-value table missing source rows");
+}

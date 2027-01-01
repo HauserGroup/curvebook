@@ -178,17 +178,6 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                     required_qualification: false,
                 });
             }
-            CaptionClause::OmissionReconciliation { total_recorded, analyzed, visible_active, .. } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("reconciliation:{primary_id}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: format!("{total_recorded}/{analyzed}/{visible_active}"),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
-            }
             CaptionClause::DispersionRule { label } => {
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("dispersion_rule:{primary_id}"),
@@ -198,6 +187,17 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
                     required_qualification: true,
+                });
+            }
+            CaptionClause::OmissionReconciliation { total_recorded, analyzed, visible_active, .. } => {
+                entries.push(ResolvedCaptionEntry {
+                    clause_key: format!("reconciliation:{primary_id}"),
+                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
+                    typed_value: format!("{total_recorded}/{analyzed}/{visible_active}"),
+                    unit: None,
+                    rendered_english: curvebook_chart::render_clause_english(clause),
+                    required_qualification: false,
                 });
             }
             CaptionClause::NestedSummary { label } => {

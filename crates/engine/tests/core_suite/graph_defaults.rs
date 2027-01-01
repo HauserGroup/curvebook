@@ -488,20 +488,20 @@ fn example_c_vpd2_dose_gap_export_probe() {
     assert!(svg.contains("<title>"), "SVG must contain title");
     assert!(!svg.contains("<desc>"), "record when VPD2 adds SVG <desc>");
 
-    // DOCX baseline: `wp:docPr` / `pic:cNvPr` descr equals display name (sheet title), not generated prose.
+    // DOCX embeds accessible figure descriptions (`R38.14`) and exact-value companion tables.
     let docx_out = ok_cmd(&mut s, "export.docx", json!({ "figure_sheet_ids": ["g-c"], "dpi": 72 }));
     let docx_bytes = decode_base64(docx_out.payload["base64"].as_str().unwrap());
     let docx_zip = ZipArchive::from_bytes(&docx_bytes).unwrap();
     let doc_xml = std::str::from_utf8(docx_zip.get("word/document.xml").unwrap()).unwrap();
-    assert!(doc_xml.contains("descr=\"Dose Response Gap\""), "DOCX descr baseline is sheet title only");
-    assert!(!doc_xml.contains("25 percentage"), "record when VPD2 adds generated contrast prose to DOCX");
+    assert!(doc_xml.contains("descr=\"") && doc_xml.contains("Dose Response Gap"), "DOCX descr carries accessible figure description");
+    assert!(doc_xml.contains("Exact values — Dose Response Gap"), "DOCX includes exact-value companion table");
 
-    // PPTX baseline: `p:cNvPr` descr equals display name (sheet title), not generated prose.
+    // PPTX carries the accessible figure description (`R38.14`).
     let pptx_out = ok_cmd(&mut s, "export.pptx", json!({ "sheet_ids": ["g-c"], "dpi": 72 }));
     let pptx_bytes = decode_base64(pptx_out.payload["base64"].as_str().unwrap());
     let pptx_zip = ZipArchive::from_bytes(&pptx_bytes).unwrap();
     let slide_xml = std::str::from_utf8(pptx_zip.get("ppt/slides/slide1.xml").unwrap()).unwrap();
-    assert!(slide_xml.contains("descr=\"Dose Response Gap\""), "PPTX descr baseline is sheet title only");
+    assert!(slide_xml.contains("descr=\"") && slide_xml.contains("Dose Response Gap"), "PPTX descr carries accessible figure description");
 }
 
 #[test]

@@ -617,6 +617,7 @@ mod tests {
             title: Some(String::from("Line 1\r\nLine 2\nLine 3")),
             figure: OoxmlFigure {
                 name: String::from("Fig"),
+                description: None,
                 width_pt: 200.0,
                 height_pt: 150.0,
                 image: OoxmlFigureImage::PngOnly { png_bytes: curvebook_format_core::test_support::encode_rgba_png(4, 4) },

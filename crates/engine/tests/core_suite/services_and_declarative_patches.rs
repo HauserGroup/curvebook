@@ -923,9 +923,12 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
         single_xml.matches("All analyses were performed").count(),
         "duplicate result_sheet_ids must emit methods prose only once"
     );
-    // header row must be padded to 3 cells (row label + 2 data columns) matching data rows.
-    let first_tbl = doc_xml.split("<w:tbl>").nth(1).expect("expected docx table");
-    let header_tr = first_tbl.split("<w:tr>").nth(1).expect("expected header row");
+    // First table is the 7-column accessible exact-value companion table (`R38.14`); the result table header row is padded to 3 cells.
+    let companion_tbl = doc_xml.split("<w:tbl>").nth(1).expect("expected accessible exact-value companion table");
+    let companion_header_tr = companion_tbl.split("<w:tr>").nth(1).expect("expected companion header row");
+    assert_eq!(companion_header_tr.matches("<w:tc>").count(), 7, "companion exact-value table has 7 columns");
+    let result_tbl = doc_xml.split("<w:tbl>").nth(2).expect("expected docx result table");
+    let header_tr = result_tbl.split("<w:tr>").nth(1).expect("expected header row");
     assert_eq!(header_tr.matches("<w:tc>").count(), 3, "header row must be padded to data_col_count + row_labels");
 
     // Implicit `include_methods: true` with empty `result_sheet_ids` must skip `r-fail` cleanly.
