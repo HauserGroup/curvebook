@@ -28,7 +28,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Scientific and everyday foundations** | [R39](#scientific-and-desktop-foundations-r39) | Independent entry points and shared R38 contracts | R39.27 before 1.0 |
 | **Additive capabilities** | [R40](#additive-capabilities-r40) and [R26.12](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Named producers per item | 1.x |
 | **Publication typography & micro-craft** | [R41](#publication-typography-and-rendering-micro-craft-r41) (`R41.1`–`R41.9`) | Independent (`R41.1` soft-precedes `R41.6`; `R41.5` coordinates with `R38.5`/`R38.9`) | R41.1–5 before 1.0, R41.6–9 in 1.x |
-| **Performance & responsiveness micro-craft** | [R42](#performance-and-responsiveness-micro-craft-r42) (`R42.1`–`R42.7`) | Independent (`R42.3` coordinates with `R38.5`/`R38.6`) | R42.1–4 before 1.0, R42.5–7 in 1.x |
+| **Performance & responsiveness micro-craft** | [R42](#performance-and-responsiveness-micro-craft-r42) (`R42.1`–`R42.9`) | Independent (`R42.3` coordinates with `R38.5`/`R38.6`) | R42.1–4, R42.8–9 before 1.0, R42.5–7 in 1.x |
 | **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | R38.17 and R39.27 | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
@@ -1030,16 +1030,16 @@ Owner: open · Status: todo · Was: typography & rendering micro-craft audit 202
 - [ ] Enable `tabular_nums = true` under `UnifiedV1` for Y-axis ticks, colorbar ticks, survival number-at-risk rows, and embedded result/summary tables, preserving `LegacyV1` byte-for-byte.
 
 ### R41.2 Axis spine corner crispness at meeting origins and frame corners
-Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+Owner: jsture · Status: done — #851 · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
 
-- [ ] Extend spine endpoints by `+0.5 * perpendicular_stroke_w` in `crates/chart-core/src/xy/chrome.rs` (`emit_frame_spines` / `draw_segmented_spine`) only at true meeting corners (`OpenL` origin, `PlainBoxed` all 4 corners, `DualYSecondaryRight` bottom corners) so `LineCap::Butt` spines form crisp square corners at high PDF/SVG zoom.
-- [ ] Leave free outer ends, `OffsetRangeTufte` range-frame endpoints, `OriginCrossing` ends, and interior `AxisBreakGap` endpoints untouched; gate under `UnifiedV1` and add scene-geometry regression tests.
+- [x] Extend spine endpoints by `+0.5 * perpendicular_stroke_w` in `crates/chart-core/src/xy/chrome.rs` (`emit_frame_spines` / `draw_segmented_spine`) only at true meeting corners (`OpenL` origin, `PlainBoxed` all 4 corners, `DualYSecondaryRight` bottom corners) so `LineCap::Butt` spines form crisp square corners at high PDF/SVG zoom.
+- [x] Leave free outer ends, `OffsetRangeTufte` range-frame endpoints, `OriginCrossing` ends, and interior `AxisBreakGap` endpoints untouched; gate under `UnifiedV1` and add scene-geometry regression tests.
 
 ### R41.3 Optical stroke and radius compensation for open/hollow markers
-Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+Owner: jsture · Status: done — #847 · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
 
-- [ ] In `crates/chart-core/src/markers.rs` (`emit_marker_with_mode`), under `MarkerSizingMode::EqualArea` (`UnifiedV1`), inset `MarkerFillMode::Open` centerline radii by `0.5 * stroke_w` (clamped so the inner hole stays open, ≥ `0.35 * base_r`) and apply a modest optical stroke boost at small sizes (`3–5 pt`) so hollow markers match the visual weight and outer envelope of filled `EqualArea` markers in print.
-- [ ] Preserve `MarkerSizingMode::LegacyInscribed` and add unit tests across all closed marker shapes and small sizes (`2–6 pt`).
+- [x] In `crates/chart-core/src/markers.rs` (`emit_marker_with_mode`), under `MarkerSizingMode::EqualArea` (`UnifiedV1`), inset `MarkerFillMode::Open` centerline radii by `0.5 * stroke_w` (clamped so the inner hole stays open, ≥ `0.35 * base_r`) and apply a modest optical stroke boost at small sizes (`3–5 pt`) so hollow markers match the visual weight and outer envelope of filled `EqualArea` markers in print.
+- [x] Preserve `MarkerSizingMode::LegacyInscribed` and add unit tests across all closed marker shapes and small sizes (`2–6 pt`).
 
 ### R41.4 Optical legend swatch spacing and column alignment
 Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
@@ -1088,16 +1088,16 @@ Subtle, zero-UI-knob performance refinements that build on CurveBook's existing 
 ### Before 1.0 (obvious wins)
 
 ### R42.1 Subnormal and asymptotic early-outs across special functions (`crates/math`)
-Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+Owner: jsture · Status: done — #846 · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
 
-- [ ] Audit `crates/math/src/special/{bessel,erf,gamma,inc_beta,inc_gamma,hypergeom}` for extreme subnormal, near-zero, and large-argument series/continued-fraction cliffs (mirroring the `#818` `confluent_u(1e-308, ...)` fix) and add analytically justified early-outs with documented tolerances (`D1`).
-- [ ] Add bounded-latency regression tests exercising subnormal (`f64::MIN_POSITIVE`, `1e-308`), huge (`1e100`, `1e308`), and boundary inputs across all audited special functions without altering valid finite results.
+- [x] Audit `crates/math/src/special/{bessel,erf,gamma,inc_beta,inc_gamma,hypergeom}` for extreme subnormal, near-zero, and large-argument series/continued-fraction cliffs (mirroring the `#818` `confluent_u(1e-308, ...)` fix) and add analytically justified early-outs with documented tolerances (`D1`).
+- [x] Add bounded-latency regression tests exercising subnormal (`f64::MIN_POSITIVE`, `1e-308`), huge (`1e100`, `1e308`), and boundary inputs across all audited special functions without altering valid finite results.
 
 ### R42.2 Fast spatial hit-testing for dense scatter and beeswarm hover
-Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+Owner: jsture · Status: done — #845 · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
 
-- [ ] Replace the linear `O(N)` scan in `ChartScene::hit_test_point` (`crates/chart-core/src/scene.rs`) with a lazy compact spatial index (uniform grid or X-sorted binary search) for large point clouds (`plotted_points.len() >= 256`) so pointer hover over 50,000+ points completes in microseconds with identical tie-breaking semantics.
-- [ ] Keep `HoverMetaMode::Disabled` export compiles zero-overhead and add parity + 50k-point benchmark/regression tests.
+- [x] Replace the linear `O(N)` scan in `ChartScene::hit_test_point` (`crates/chart-core/src/scene.rs`) with a lazy compact spatial index (uniform grid or X-sorted binary search) for large point clouds (`plotted_points.len() >= 256`) so pointer hover over 50,000+ points completes in microseconds with identical tie-breaking semantics.
+- [x] Keep `HoverMetaMode::Disabled` export compiles zero-overhead and add parity + 50k-point benchmark/regression tests.
 
 ### R42.3 Revision-gated `FigureCaptionFacts` and `FigureDescription` caching
 Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
@@ -1106,10 +1106,20 @@ Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · 
 - [ ] Verify cache invalidation on data edits, analysis recomputes, and graph style/axis mutations with unit tests.
 
 ### R42.4 SVG `<defs>` marker symbols and grouped `<g>` paint styles
-Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+Owner: jsture · Status: done — #850 · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
 
-- [ ] Deduplicate repeated scatter/beeswarm marker shapes in `crates/svg/src/writer/` (mirroring `GlyphDefRegistry`) by emitting each canonical marker geometry once in `<defs>` and stamping `<use href="#m…" x="…" y="…"/>` inside a single styled `<g>` per shared paint state.
-- [ ] Verify 5–10× SVG size reduction on 10,000-point scatter plots and pixel-identical rasterization parity in SVG validation tests.
+- [x] Deduplicate repeated scatter/beeswarm marker shapes in `crates/svg/src/writer/` (mirroring `GlyphDefRegistry`) by emitting each canonical marker geometry once in `<defs>` and stamping `<use href="#m…" x="…" y="…"/>` inside a single styled `<g>` per shared paint state.
+- [x] Verify 5–10× SVG size reduction on 10,000-point scatter plots and pixel-identical rasterization parity in SVG validation tests.
+
+### R42.8 Automatic Grayscale and GrayscaleAlpha PNG encoding
+Owner: jsture · Status: done — #848 · Was: export micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [x] Single-pass `(all_opaque, all_gray)` dispatch in `crates/render/src/png.rs` (`Grayscale`, `GrayscaleAlpha`, `Rgb`, `Rgba`) keeping `sRGB`/`pHYs` chunks intact with bit-exact RGBA roundtrip tests.
+
+### R42.9 PDF Form XObjects for repeated markers and clean path graphics-state preservation
+Owner: jsture · Status: done — #849 · Was: export micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [x] `/Subtype /Form` marker deduplication in `crates/pdf/src/writer/forms.rs` with miter-padded `/BBox`, clean unclipped/opaque/undashed path-state preservation across `Text`/`RasterImage`, and PDF/zlib buffer pre-sizing.
 
 ### 1.x
 
@@ -1336,4 +1346,4 @@ Items explicitly deferred, parked, or unlikely:
   - Maybe / revisit later: `Open Example` duplication in the `File` toolbar group (`#8`), self-deprecating humor in the homepage `"We know it’s Beta."` callout (`#14a`), and splitting field-level tooltips (on left labels) from statistical enum option-definition tooltips (`#54`).
 - **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling (see [`desktop-and-interop-notes.md` §6.7](implementation/desktop-and-interop-notes.md#67-native-multi-window-blueprint-on-stock-egui-immediate-viewports) for a stock-`egui` Immediate Viewports blueprint), and external corpus mining:** deferred post-`1.0`.
 - **Color, Gradients & Print CMYK (Typst audit, parked 2026-12-16):** ICC-calibrated CMYK conversion (`moxcms` + CC0 Compact-ICC-Profile `CGATS TR 001-1995` replacing device-dependent GCR in `crates/palette/src/space.rs`), PDF `Separation` spot colors, adaptive dyadic bisection for perceptual OkLab/OkLCH gradients in SVG/PDF, and sharp-stop discrete gradients (`Gradient::sharp`). Deferred until journal print-CMYK fidelity, spot inks, or perceptual gradient banding are requested by users.
-- **Desktop, interop & editor engineering follow-ups ([quick index](implementation/desktop-and-interop-notes.md#quick-index), recorded 2026-12-30):** Opportunistic fixes and post-`1.0` hardenings documented outside `R30.9` / `R24.2` / `R37.5`, grouped by horizon: quick fixes (`Shift+Space` shadowing, grid CJK `IMEOutput`, inline `TextEditState` reset, macOS `Window` menu & `CFBundleLocalizations`, print-worker shutdown drain, Windows `SystemRoot` validation), host/GPU/Linux polish (`wgpu`/font sweeps, `log::` -> `startup.log`, Linux `zbus` `System` theme & Wayland CSD), interop & grid QoL (magic-byte sniffing, `.ods`, CSV `sep=`, HTML paste, Copy as Markdown, active-row highlight, touch pan, byte-budgeted caches), and automation/tooling (`agent-connection.json`, CLI completions/man pages, `egui_kittest`, corpus/bench diagnostics, no-install MSI preview).
+- **Desktop, interop & editor engineering follow-ups ([quick index](implementation/desktop-and-interop-notes.md#quick-index), recorded 2026-12-30):** Opportunistic fixes and post-`1.0` hardenings documented outside `R30.9` / `R24.2` / `R37.5`, grouped by horizon: quick fixes (`Shift+Space` shadowing, grid CJK `IMEOutput`, inline `TextEditState` reset), host/GPU/Linux polish (`wgpu`/font sweeps, `log::` -> `startup.log`, Linux `zbus` `System` theme & Wayland CSD), interop & grid QoL (magic-byte sniffing, `.ods`, CSV `sep=`, HTML paste, Copy as Markdown, active-row highlight, touch pan, byte-budgeted caches), and automation/tooling (`agent-connection.json`, CLI completions/man pages, `egui_kittest`, corpus/bench diagnostics, no-install MSI preview).
