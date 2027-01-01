@@ -8,39 +8,39 @@
 # [tool.uv]
 # exclude-newer = "2026-12-04"
 # ///
-"""Independent high-precision oracle generator for Bates & Watts relative curvature measures (R44.1).
+"""Independent first-principles oracle generator for Bates & Watts relative curvature measures (R44.1).
 
 References:
 - Bates, D. M. & Watts, D. G. (1980). Relative curvature measures of nonlinearity.
-  *Journal of the Royal Statistical Society, Series B* 42(1), 1–25.
+  *Journal of the Royal Statistical Society, Series B* 42(1), 1–25. (Eqs. 2.13–2.14, §2.3)
 - Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*,
   Ch. 7 (§§7.2–7.3) and Appendices A1.3 (Puromycin) and A1.4 (BOD). Wiley.
 
-This generator computes the RMS intrinsic curvature `c^iota`, RMS parameter-effects curvature
-`c^theta`, confidence-region scaled curvatures `c * sqrt(F_{p, df; 1 - alpha})`, and critical
-guide `1 / (2 * sqrt(F_{p, df; 1 - alpha}))` completely independently of CurveBook's
-finite-difference thin-QR code:
-
+Primary computation — literal geometric spherical integral (NO Eq. 7.21 trace formula):
 1. Solves the weighted normal equations in 80-digit and 100-digit `mpmath` arithmetic using
-   analytical 1st derivatives (starting from `scipy.optimize.curve_fit`).
-2. Evaluates the exact weighted Jacobian `V = W^{1/2} d(eta)/d(theta)` and exact analytical
-   weighted 2nd-derivative tensor `H = W^{1/2} d^2(eta)/(d(theta) d(theta)^T)` (cross-checked
-   against `mpmath.diff` at 80 digits to `< 1e-40`).
-3. Forms a full `n x n` Householder QR factorization `V = [Q1 Q2] [R; 0]` in arbitrary precision
-   (asserting `||Q^T Q - I||_inf < 1e-70` and `||Q R - V||_inf < 1e-70`) and projects `H` onto
-   all `n` orthogonal basis vectors: faces `0..p` yield `A^theta` and faces `p..n` yield `A^iota`.
-4. Computes the exact spherical-average RMS norms:
-       c^theta = sqrt((1 / (p * (p + 2))) * sum_{m=0}^{p-1} [2 tr((A_m)^2) + (tr A_m)^2])
-       c^iota  = sqrt((1 / (p * (p + 2))) * sum_{m=p}^{n-1} [2 tr((A_m)^2) + (tr A_m)^2])
-   where `A_m = (s * sqrt(p)) * R^{-T} (sum_i Q_{i,m} H_{i,., .}) R^{-1}` and
-   `s = sqrt(sum_i w_i (y_i - eta_i)^2 / (n - p))`.
-5. Computes `F_{p, df; 1 - alpha}` directly from `mpmath.betainc` inversion (cross-checked
-   against `scipy.stats.f.isf(alpha, p, df)` to `< 1e-13`).
-6. Asserts 80-digit vs 100-digit agreement `< 1e-12` on every parameter and curvature quantity,
-   reparameterization invariance (`c^iota` identical between linear `EC50` and `LogEC50` 4PL,
-   while `c^theta` drops across the 0.5 threshold), exact zero intrinsic curvature on the planar
-   nonlinear model `Y = A^2 + B * X`, and (when `Rscript` with `MASS` is installed) cross-checks
-   all non-planar cases against `MASS::rms.curv` to `< 1e-6`.
+   `mpmath.findroot` (starting from `scipy.optimize.curve_fit`).
+2. Computes an orthonormal basis `Q_1` of the tangent plane `col(V)` and whitening map `L = R^{-1}`
+   from the weighted Jacobian `V = W^{1/2} d(eta)/d(theta)` so every unit vector `u` on `S^{p-1}`
+   maps to a unit-speed lifted curve `g(t) = W^{1/2} eta(theta_hat + t * L u)` (`||g'(0)||_2 = 1`).
+3. For each node `u_q` of a machine-exact degree-5 spherical quadrature rule on `S^{p-1}`
+   (uniform on `S^1` for `p=2`; Gauss–Legendre × uniform on `S^2` for `p=3`; Gauss–Chebyshev-II ×
+   Gauss–Legendre × uniform on `S^3` for `p=4`), differentiates `g(t)` directly along the curve via
+   `mpmath.diff(..., 0, n=2)` to obtain the acceleration vector `a(u_q) = g''(0)`, and projects it
+   geometrically into tangential `a_T = Q_1 (Q_1^T a)` and normal `a_N = a - a_T` components.
+4. Evaluates the Bates & Watts (1980, Eqs. 2.13–2.14) directional relative curvatures
+   `gamma_T(u) = (s * sqrt(p)) * ||a_T(u)||_2` and `gamma_N(u) = (s * sqrt(p)) * ||a_N(u)||_2`,
+   and integrates their squares directly over `S^{p-1}`:
+       c^theta = sqrt( (1 / Area(S^{p-1})) * int_{S^{p-1}} gamma_T(u)^2 d sigma(u) )
+       c^iota  = sqrt( (1 / Area(S^{p-1})) * int_{S^{p-1}} gamma_N(u)^2 d sigma(u) )
+   Since `||a(u)||_2^2` is a degree-4 homogeneous polynomial on `S^{p-1}`, a degree-5 spherical
+   quadrature rule is exact to full working precision (verified via degree-4 moment checks `< 1e-70`).
+5. Computes `F_{p, df; 1 - alpha}` from `mpmath.betainc` inversion (cross-checked against
+   `scipy.stats.f.isf(alpha, p, df)` to `< 1e-13`), asserts 80-digit vs 100-digit agreement
+   `< 1e-12`, and cross-checks every case against an independent 100-digit analytical-Hessian
+   full-QR evaluation to `< 1e-12`.
+
+Dedicated R `stats::nls` + `MASS::rms.curv` oracles live in
+`crates/fit/tests/reference/bates_watts_curvature.R` (`bates_watts_curvature_r_mass.json`).
 
 Updates `crates/fit/tests/oracles/bates_watts_curvature.json` in place.
 
@@ -51,8 +51,6 @@ Run with:
 from __future__ import annotations
 
 import pathlib
-import shutil
-import subprocess
 import sys
 
 import mpmath as mp
@@ -68,7 +66,8 @@ PRECISIONS = (80, 100)
 
 
 # ---------------------------------------------------------------------------
-# Analytical model evaluators, gradients, and Hessians in mpmath
+# Model evaluators, 1st derivatives (for normal equations & tangent plane),
+# and 2nd derivatives (for independent cross-check against spherical integral)
 # ---------------------------------------------------------------------------
 
 def mm_eval(th, x):
@@ -304,7 +303,7 @@ MODELS = {
 
 
 # ---------------------------------------------------------------------------
-# Arbitrary-precision linear algebra and Bates-Watts curvature computation
+# Arbitrary-precision normal-equation solver, Householder QR, & F quantile
 # ---------------------------------------------------------------------------
 
 def refit_mpmath(f, grad, xs, ys, ws, start):
@@ -326,38 +325,8 @@ def refit_mpmath(f, grad, xs, ys, ws, start):
     return [root[i] for i in range(len(start))]
 
 
-def verify_analytical_derivatives(f, grad, hess, th, x):
-    """Cross-check analytical gradient & Hessian against mpmath.diff at high precision."""
-    p = len(th)
-    g = grad(th, x)
-    h = hess(th, x)
-    for j in range(p):
-        def f1(val, jj=j):
-            t = list(th)
-            t[jj] = val
-            return f(t, x)
-
-        g_num = mp.diff(f1, th[j])
-        assert abs(g[j] - g_num) <= mp.mpf("1e-40") * max(mp.mpf(1), abs(g_num)), (
-            f"grad mismatch at j={j}: {g[j]} vs {g_num}"
-        )
-        for k in range(p):
-            def g1(val, jj=j, kk=k):
-                t = list(th)
-                t[kk] = val
-                return grad(t, x)[jj]
-
-            h_num = mp.diff(g1, th[k])
-            assert abs(h[j][k] - h_num) <= mp.mpf("1e-40") * max(mp.mpf(1), abs(h_num)), (
-                f"hess mismatch at ({j},{k}): {h[j][k]} vs {h_num}"
-            )
-
-
 def full_householder_qr(V):
-    """Full Householder QR factorization V = Q @ R_full with Q in R^{n x n}, R in R^{p x p}.
-
-    Completely independent of CurveBook's thin-QR / Gram-Schmidt normal-projection algorithm.
-    """
+    """Full Householder QR factorization V = Q @ R_full with Q in R^{n x n}, R in R^{p x p}."""
     n = V.rows
     p = V.cols
     R_work = V.copy()
@@ -372,12 +341,10 @@ def full_householder_qr(V):
         v[0] += sign * norm
         v_norm_sq = sum(vi * vi for vi in v)
         beta = mp.mpf(2) / v_norm_sq
-        # Apply H_k = I - beta v v^T from the left to R_work[k:, k:]
         for j in range(k, p):
             dot = sum(v[i - k] * R_work[i, j] for i in range(k, n))
             for i in range(k, n):
                 R_work[i, j] -= beta * v[i - k] * dot
-        # Accumulate Q <- Q H_k (right multiplication on columns k..n)
         for i in range(n):
             dot = sum(Q[i, j] * v[j - k] for j in range(k, n))
             for j in range(k, n):
@@ -388,7 +355,6 @@ def full_householder_qr(V):
         for j in range(i, p):
             R[i, j] = R_work[i, j]
 
-    # Verify orthogonality and reconstruction at working precision
     qtq = Q.T * Q - mp.eye(n)
     max_orth = max(abs(qtq[i, j]) for i in range(n) for j in range(n))
     assert max_orth < mp.mpf(10) ** (-mp.mp.dps + 12), f"Q orthogonality error {max_orth}"
@@ -397,11 +363,10 @@ def full_householder_qr(V):
         for j in range(p):
             Q1[i, j] = Q[i, j]
     recon = Q1 * R - V
+    v_scale = max(mp.mpf(1), max(abs(V[i, j]) for i in range(n) for j in range(p)))
     max_recon = max(abs(recon[i, j]) for i in range(n) for j in range(p))
-    assert max_recon < mp.mpf(10) ** (-mp.mp.dps + 14) * max(mp.mpf(1), max(abs(V[i, j]) for i in range(n) for j in range(p))), (
-        f"QR reconstruction error {max_recon}"
-    )
-    return Q, R
+    assert max_recon < mp.mpf(10) ** (-mp.mp.dps + 14) * v_scale, f"QR reconstruction error {max_recon}"
+    return Q, Q1, R
 
 
 def f_isf_mpmath(alpha, df1, df2):
@@ -410,7 +375,6 @@ def f_isf_mpmath(alpha, df1, df2):
     a = mp.mpf(df1) / 2
     b = mp.mpf(df2) / 2
     x0 = mp.mpf(stats.f.isf(float(alpha), df1, df2))
-    # F CDF is I_z(df1/2, df2/2) with z = (df1 * F) / (df1 * F + df2)
     z0 = (df1 * x0) / (df1 * x0 + df2)
     z = mp.findroot(
         lambda zv: mp.betainc(a, b, 0, zv, regularized=True) - target,
@@ -424,20 +388,170 @@ def f_isf_mpmath(alpha, df1, df2):
     return f_val
 
 
-def bates_watts_full_qr(f, grad, hess, xs, ys, ws, start, alpha):
-    """Compute Bates & Watts (1980, 1988 Ch. 7) RMS curvatures from analytical derivatives + full QR."""
+# ---------------------------------------------------------------------------
+# Machine-exact degree-5 spherical quadrature on S^{p-1} (for p = 2, 3, 4)
+# ---------------------------------------------------------------------------
+
+def sphere_quadrature(p: int):
+    """Return normalized quadrature `(nodes, weights)` exact for all degree <= 5 polynomials on S^{p-1}.
+
+    - p = 2 (S^1): 8-point uniform rule in phi in [0, 2*pi) (exact up to trig degree 7).
+    - p = 3 (S^2): 3-point Gauss-Legendre in z = cos(theta) x 6-point uniform in phi (18 nodes).
+    - p = 4 (S^3): 3-point Gauss-Chebyshev-II in cos(theta_1) x 3-point Gauss-Legendre in cos(theta_2)
+                   x 6-point uniform in phi (54 nodes).
+    Verifies exact degree-4 moments on S^{p-1} to working precision.
+    """
+    nodes = []
+    weights = []
+    if p == 2:
+        m = 8
+        w = mp.mpf(1) / m
+        for k in range(m):
+            phi = 2 * mp.pi * k / m
+            nodes.append([mp.cos(phi), mp.sin(phi)])
+            weights.append(w)
+    elif p == 3:
+        z_nodes = [-mp.sqrt(mp.mpf(3) / 5), mp.mpf(0), mp.sqrt(mp.mpf(3) / 5)]
+        z_weights = [mp.mpf(5) / 18, mp.mpf(8) / 18, mp.mpf(5) / 18]
+        m_phi = 6
+        w_phi = mp.mpf(1) / m_phi
+        for z, wz in zip(z_nodes, z_weights):
+            r = mp.sqrt(1 - z * z)
+            for k in range(m_phi):
+                phi = 2 * mp.pi * k / m_phi
+                nodes.append([r * mp.cos(phi), r * mp.sin(phi), z])
+                weights.append(wz * w_phi)
+    elif p == 4:
+        # S^3 hyperspherical element: sin^2(th1) sin(th2) d(th1) d(th2) d(phi) / (2*pi^2)
+        # In z1 = cos(th1): (2/pi) sqrt(1 - z1^2) dz1 -> 3-point Gauss-Chebyshev of the 2nd kind
+        th1_nodes = [mp.pi / 4, mp.pi / 2, 3 * mp.pi / 4]
+        th1_weights = [mp.mpf(1) / 4, mp.mpf(1) / 2, mp.mpf(1) / 4]
+        z2_nodes = [-mp.sqrt(mp.mpf(3) / 5), mp.mpf(0), mp.sqrt(mp.mpf(3) / 5)]
+        z2_weights = [mp.mpf(5) / 18, mp.mpf(8) / 18, mp.mpf(5) / 18]
+        m_phi = 6
+        w_phi = mp.mpf(1) / m_phi
+        for th1, w1 in zip(th1_nodes, th1_weights):
+            s1, c1 = mp.sin(th1), mp.cos(th1)
+            for z2, w2 in zip(z2_nodes, z2_weights):
+                s2 = mp.sqrt(1 - z2 * z2)
+                for k in range(m_phi):
+                    phi = 2 * mp.pi * k / m_phi
+                    nodes.append([s1 * s2 * mp.cos(phi), s1 * s2 * mp.sin(phi), s1 * z2, c1])
+                    weights.append(w1 * w2 * w_phi)
+    else:
+        raise ValueError(f"Unsupported sphere dimension p={p}")
+
+    # Verify unit sphere norm and exact degree-4 spherical moments to working precision
+    tol = mp.mpf(10) ** (-mp.mp.dps + 12)
+    assert abs(sum(weights) - 1) < tol, "Quadrature weights do not sum to 1"
+    for u in nodes:
+        assert abs(sum(ui * ui for ui in u) - 1) < tol, "Quadrature node not on unit sphere"
+    m4_want = mp.mpf(3) / (p * (p + 2))
+    m22_want = mp.mpf(1) / (p * (p + 2))
+    for i in range(p):
+        m4 = sum(w * (u[i] ** 4) for u, w in zip(nodes, weights))
+        assert abs(m4 - m4_want) < tol, f"Degree-4 moment E[u_{i}^4] mismatch: {m4} vs {m4_want}"
+        for j in range(i + 1, p):
+            m22 = sum(w * (u[i] ** 2) * (u[j] ** 2) for u, w in zip(nodes, weights))
+            assert abs(m22 - m22_want) < tol, f"Degree-4 moment E[u_{i}^2 u_{j}^2] mismatch: {m22} vs {m22_want}"
+    return nodes, weights
+
+
+# ---------------------------------------------------------------------------
+# Primary: First-principles directional spherical integral (Bates & Watts 1980)
+# ---------------------------------------------------------------------------
+
+def bates_watts_spherical_integral(f, grad, xs, ys, ws, start, alpha):
+    """Compute Bates & Watts RMS curvatures directly from their geometric definition (Eqs. 2.13–2.14).
+
+    Never forms the curvature array A_m or evaluates Eq. 7.21 (2*tr(A^2) + (tr A)^2):
+    integrates ||P_T g''(0)||^2 and ||P_N g''(0)||^2 along unit-speed lifted curves
+    g(t) = W^{1/2} eta(theta_hat + t * L u) over u in S^{p-1} using mpmath.diff(..., n=2).
+    """
     n = len(xs)
     p = len(start)
     df = n - p
     th = refit_mpmath(f, grad, xs, ys, ws, start)
-    # Cross-check analytical derivatives on a representative interior point
-    verify_analytical_derivatives(f, grad, hess, th, xs[n // 2])
 
     rss = sum(w * (y - f(th, x)) ** 2 for x, y, w in zip(xs, ys, ws))
     sigma = mp.sqrt(rss / df)
     rho = sigma * mp.sqrt(p)
+    sws = [mp.sqrt(w) for w in ws]
 
-    # Weighted Jacobian V (n x p) and analytical weighted Hessian H (n x p x p)
+    V = mp.matrix(n, p)
+    for i, (x, sw) in enumerate(zip(xs, sws)):
+        g = grad(th, x)
+        for j in range(p):
+            V[i, j] = sw * g[j]
+
+    _Q, Q1, R = full_householder_qr(V)
+    L = R ** (-1)
+
+    nodes, weights = sphere_quadrature(p)
+    mean_gamma_t_sq = mp.mpf(0)
+    mean_gamma_n_sq = mp.mpf(0)
+    vel_tol = mp.mpf(10) ** (-mp.mp.dps + 24)
+
+    for idx, (u, wq) in enumerate(zip(nodes, weights)):
+        # Parameter direction v = L u so g'(0) = V v = Q1 u has unit Euclidean norm
+        v = [sum(L[j, k] * u[k] for k in range(p)) for j in range(p)]
+        if idx == 0:
+            # Verify unit-speed tangent velocity along the lifted curve via direct mpmath.diff
+            vel = [
+                sw * mp.diff(lambda t, xi=x: f([th[j] + t * v[j] for j in range(p)], xi), mp.mpf(0), n=1)
+                for x, sw in zip(xs, sws)
+            ]
+            speed = mp.sqrt(sum(vi * vi for vi in vel))
+            assert abs(speed - 1) < vel_tol, f"Lifted curve speed != 1: {speed}"
+
+        # Acceleration vector a(u) = g''(0) directly from directional 2nd derivative along curve
+        acc = [
+            sw * mp.diff(lambda t, xi=x: f([th[j] + t * v[j] for j in range(p)], xi), mp.mpf(0), n=2)
+            for x, sw in zip(xs, sws)
+        ]
+
+        # Geometric decomposition into tangent plane col(Q1) and its orthogonal complement
+        proj_coeffs = [sum(Q1[i, m] * acc[i] for i in range(n)) for m in range(p)]
+        a_t_sq = sum(c * c for c in proj_coeffs)
+        a_n = [acc[i] - sum(Q1[i, m] * proj_coeffs[m] for m in range(p)) for i in range(n)]
+        a_n_sq = sum(an_i * an_i for an_i in a_n)
+
+        # Bates & Watts (1980, Eqs. 2.13-2.14): gamma(u)^2 = (s * sqrt(p))^2 * ||a(u)||^2
+        mean_gamma_t_sq += wq * (rho * rho) * a_t_sq
+        mean_gamma_n_sq += wq * (rho * rho) * a_n_sq
+
+    c_theta = mp.sqrt(mean_gamma_t_sq)
+    c_iota = mp.sqrt(mean_gamma_n_sq)
+    # Snap pure arbitrary-precision roundoff zero on exact planar surfaces (< 10^(-dps + 24))
+    if c_iota < mp.mpf(10) ** (-mp.mp.dps + 24):
+        c_iota = mp.mpf(0)
+
+    f_crit = f_isf_mpmath(alpha, p, df)
+    sqrt_f = mp.sqrt(f_crit)
+    return {
+        "theta": th,
+        "sigma": sigma,
+        "intrinsic_rms": c_iota,
+        "parameter_effects_rms": c_theta,
+        "intrinsic_scaled": c_iota * sqrt_f,
+        "parameter_effects_scaled": c_theta * sqrt_f,
+        "critical_curvature": mp.mpf(1) / (2 * sqrt_f),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Secondary internal cross-check: analytical Hessian + full Q = [Q1 Q2]
+# ---------------------------------------------------------------------------
+
+def bates_watts_analytical_full_qr(f, grad, hess, xs, ys, ws, th, alpha):
+    """Independent 100-digit analytical-Hessian full-QR cross-check against the spherical integral."""
+    n = len(xs)
+    p = len(th)
+    df = n - p
+    rss = sum(w * (y - f(th, x)) ** 2 for x, y, w in zip(xs, ys, ws))
+    sigma = mp.sqrt(rss / df)
+    rho = sigma * mp.sqrt(p)
+
     V = mp.matrix(n, p)
     H = []
     for i, (x, w) in enumerate(zip(xs, ws)):
@@ -448,16 +562,12 @@ def bates_watts_full_qr(f, grad, hess, xs, ys, ws, start, alpha):
         hi = hess(th, x)
         H.append([[sw * hi[j][k] for k in range(p)] for j in range(p)])
 
-    # Full n x n Householder QR: Q = [Q1 Q2], V = Q1 R
-    Q, R = full_householder_qr(V)
+    Q, _Q1, R = full_householder_qr(V)
     L = R ** (-1)
-
-    # Project H onto all n orthogonal faces Q[:, m] and rotate by L = R^{-1}
     denom = mp.mpf(p * (p + 2))
     sum_theta = mp.mpf(0)
     sum_iota = mp.mpf(0)
     for m in range(n):
-        # Face C_m = sum_i Q[i, m] * H[i]
         C_m = mp.matrix(p, p)
         for j in range(p):
             for k in range(p):
@@ -473,104 +583,29 @@ def bates_watts_full_qr(f, grad, hess, xs, ys, ws, start, alpha):
 
     c_theta = mp.sqrt(sum_theta / denom)
     c_iota = mp.sqrt(sum_iota / denom)
-    # Snap pure-roundoff zero on exact planar surfaces (verified < 1e-70 in 80-digit arithmetic)
     if c_iota < mp.mpf(10) ** (-mp.mp.dps + 15):
         c_iota = mp.mpf(0)
-
     f_crit = f_isf_mpmath(alpha, p, df)
     sqrt_f = mp.sqrt(f_crit)
-    c_iota_scaled = c_iota * sqrt_f
-    c_theta_scaled = c_theta * sqrt_f
-    critical = mp.mpf(1) / (2 * sqrt_f)
-
     return {
-        "theta": th,
-        "sigma": sigma,
         "intrinsic_rms": c_iota,
         "parameter_effects_rms": c_theta,
-        "intrinsic_scaled": c_iota_scaled,
-        "parameter_effects_scaled": c_theta_scaled,
-        "critical_curvature": critical,
+        "intrinsic_scaled": c_iota * sqrt_f,
+        "parameter_effects_scaled": c_theta * sqrt_f,
+        "critical_curvature": mp.mpf(1) / (2 * sqrt_f),
     }
-
-
-def cross_check_r_mass(results_by_case):
-    """If Rscript with MASS is available, cross-check all non-planar cases against MASS::rms.curv."""
-    rscript = shutil.which("Rscript")
-    if rscript is None:
-        print("Rscript not found; skipping optional R MASS::rms.curv cross-check.")
-        return None
-    r_code = r"""
-    suppressPackageStartupMessages(library(MASS))
-    check_case <- function(name, expr_str, pnames, x, y, w, start_vals) {
-      sw <- sqrt(w)
-      yt <- sw * y
-      f_d3 <- deriv3(parse(text = paste0("sw * (", expr_str, ")")), pnames,
-                     function(p) NULL)
-      # Build function with named parameter arguments plus x, sw
-      args_list <- c(setNames(rep(list(quote(expr=)), length(pnames)), pnames),
-                     list(x = quote(expr=), sw = quote(expr=)))
-      body_expr <- body(f_d3)
-      fn <- as.function(c(args_list, list(body_expr)))
-      call_args <- c(lapply(pnames, as.name), list(quote(x), quote(sw)))
-      rhs <- as.call(c(list(quote(fn)), call_args))
-      fml <- as.formula(call("~", quote(yt), rhs))
-      fm <- nls(fml, start = start_vals, control = nls.control(tol = 1e-11, maxiter = 200))
-      rc <- rms.curv(fm)
-      cat(sprintf("%s %.15g %.15g %.15g %.15g\n", name, rc$ci, rc$ct, rc$ic, rc$pe))
-    }
-    cat("MASS_VERSION ", as.character(packageVersion("MASS")), "\n", sep="")
-    cat("R_VERSION ", paste(R.version$major, R.version$minor, sep="."), "\n", sep="")
-    """
-    case_exprs = {
-        "bw_puromycin_treated": ("Vmax * x / (Km + x)", ["Vmax", "Km"]),
-        "bw_bod_association": ("b1 * (1 - exp(-b2 * x))", ["b1", "b2"]),
-        "bw_4pl_linear_ec50": ("Bottom + (Top - Bottom) * x^HillSlope / (EC50^HillSlope + x^HillSlope)", ["Bottom", "Top", "EC50", "HillSlope"]),
-        "bw_4pl_log_ec50": ("Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - x) * HillSlope))", ["Bottom", "Top", "LogEC50", "HillSlope"]),
-        "bw_one_phase_decay_wls": ("(Y0 - Plateau) * exp(-K * x) + Plateau", ["Y0", "Plateau", "K"]),
-    }
-    lines = [r_code]
-    for cid, (expr_str, pnames) in case_exprs.items():
-        if cid not in results_by_case:
-            continue
-        info = results_by_case[cid]
-        xs = ", ".join(repr(float(v)) for v in info["x"])
-        ys = ", ".join(repr(float(v)) for v in info["y"])
-        ws = ", ".join(repr(float(v)) for v in info["w"])
-        starts = ", ".join(f"{pn} = {float(val):.15g}" for pn, val in zip(pnames, info["theta"]))
-        pnames_r = ", ".join(f'"{pn}"' for pn in pnames)
-        lines.append(
-            f'check_case("{cid}", "{expr_str}", c({pnames_r}), c({xs}), c({ys}), c({ws}), list({starts}))'
-        )
-    proc = subprocess.run([rscript, "-e", "\n".join(lines)], capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"R MASS::rms.curv cross-check failed:\n{proc.stderr}\n{proc.stdout}")
-    r_info = {}
-    for line in proc.stdout.splitlines():
-        parts = line.strip().split()
-        if not parts:
-            continue
-        if parts[0] in ("MASS_VERSION", "R_VERSION"):
-            r_info[parts[0]] = parts[1]
-            continue
-        cid, ci_r, ct_r, ic_r, pe_r = parts[0], float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
-        mp_res = results_by_case[cid]["res"]
-        for key, r_val in [
-            ("intrinsic_rms", ci_r),
-            ("parameter_effects_rms", ct_r),
-            ("intrinsic_scaled", ic_r),
-            ("parameter_effects_scaled", pe_r),
-        ]:
-            mp_val = float(mp_res[key])
-            rel = abs(mp_val - r_val) / max(1.0, abs(mp_val))
-            assert rel < 1e-6, f"R MASS::rms.curv mismatch on {cid}.{key}: mpmath={mp_val} vs R={r_val} (rel={rel})"
-        print(f"  [R MASS::rms.curv verified] {cid}: ci={ci_r:.10g}, ct={ct_r:.10g}, ic={ic_r:.10g}, pe={pe_r:.10g}")
-    return r_info
 
 
 def main() -> None:
     cf = oracle_io.load_case_file(ORACLE)
     results_by_case = {}
+    keys = (
+        "intrinsic_rms",
+        "parameter_effects_rms",
+        "intrinsic_scaled",
+        "parameter_effects_scaled",
+        "critical_curvature",
+    )
     for case in cf["cases"]:
         cid = case["id"]
         inputs, settings = case["inputs"], case["settings"]
@@ -594,41 +629,33 @@ def main() -> None:
             ys = [mp.mpf(str(v)) for v in inputs["y"]]
             ws = [mp.mpf(1) / (y * y) if is_wls else mp.mpf(1) for y in ys]
             alpha = mp.mpf(str(settings["alpha"]))
-            runs.append(bates_watts_full_qr(f, grad, hess, xs, ys, ws, list(p0), alpha))
+            runs.append(bates_watts_spherical_integral(f, grad, xs, ys, ws, list(p0), alpha))
 
         res80, res100 = runs
         for t80, t100 in zip(res80["theta"], res100["theta"]):
             assert abs(t80 - t100) < mp.mpf("1e-12"), f"{cid}: theta 80 vs 100 digit mismatch"
-        for key in (
-            "intrinsic_rms",
-            "parameter_effects_rms",
-            "intrinsic_scaled",
-            "parameter_effects_scaled",
-            "critical_curvature",
-        ):
+        for key in keys:
             assert abs(res80[key] - res100[key]) < mp.mpf("1e-12"), (
-                f"{cid}.{key}: 80-digit {res80[key]} vs 100-digit {res100[key]}"
+                f"{cid}.{key}: 80-digit spherical integral {res80[key]} vs 100-digit {res100[key]}"
+            )
+
+        # Cross-check 100-digit geometric spherical integral vs 100-digit analytical-Hessian full-QR
+        mp.mp.dps = PRECISIONS[-1]
+        xs100 = [mp.mpf(str(v)) for v in inputs["x"]]
+        ys100 = [mp.mpf(str(v)) for v in inputs["y"]]
+        ws100 = [mp.mpf(1) / (y * y) if is_wls else mp.mpf(1) for y in ys100]
+        alpha100 = mp.mpf(str(settings["alpha"]))
+        analytic = bates_watts_analytical_full_qr(f, grad, hess, xs100, ys100, ws100, res100["theta"], alpha100)
+        for key in keys:
+            assert abs(res100[key] - analytic[key]) < mp.mpf("1e-12"), (
+                f"{cid}.{key}: spherical integral {res100[key]} vs analytical full-QR {analytic[key]}"
             )
 
         values = {pn: float(val) for pn, val in zip(pnames, res100["theta"])}
-        for key in (
-            "intrinsic_rms",
-            "parameter_effects_rms",
-            "intrinsic_scaled",
-            "parameter_effects_scaled",
-            "critical_curvature",
-        ):
+        for key in keys:
             values[key] = float(res100[key])
         oracle_io.set_expected_many(cf, cid, values)
-
-        w_floats = [1.0 / (y * y) if is_wls else 1.0 for y in inputs["y"]]
-        results_by_case[cid] = {
-            "x": inputs["x"],
-            "y": inputs["y"],
-            "w": w_floats,
-            "theta": res100["theta"],
-            "res": res100,
-        }
+        results_by_case[cid] = res100
         print(
             f"{cid}: c_iota={float(res100['intrinsic_rms']):.10g} "
             f"(scaled={float(res100['intrinsic_scaled']):.10g}), "
@@ -638,26 +665,24 @@ def main() -> None:
         )
 
     # Cross-case mathematical invariants
-    lin = results_by_case["bw_4pl_linear_ec50"]["res"]
-    log = results_by_case["bw_4pl_log_ec50"]["res"]
+    lin = results_by_case["bw_4pl_linear_ec50"]
+    log = results_by_case["bw_4pl_log_ec50"]
     assert abs(lin["intrinsic_rms"] - log["intrinsic_rms"]) < mp.mpf("1e-12"), (
         "4PL intrinsic curvature must be reparameterization-invariant"
     )
     assert float(lin["parameter_effects_scaled"]) > 0.5, "linear EC50 should exceed 0.5 guide"
     assert float(log["parameter_effects_scaled"]) < 0.5, "log EC50 should drop below 0.5 guide"
-    assert float(results_by_case["bw_planar_nonlinear_dsl"]["res"]["intrinsic_rms"]) == 0.0, (
+    assert float(results_by_case["bw_planar_nonlinear_dsl"]["intrinsic_rms"]) == 0.0, (
         "planar nonlinear model must have exact zero intrinsic curvature"
     )
-    assert float(results_by_case["bw_planar_nonlinear_dsl"]["res"]["parameter_effects_rms"]) > 0.01, (
+    assert float(results_by_case["bw_planar_nonlinear_dsl"]["parameter_effects_rms"]) > 0.01, (
         "planar nonlinear model must have strictly positive parameter-effects curvature"
     )
-
-    cross_check_r_mass(results_by_case)
 
     cf["versions"] = {}
     oracle_io.record_versions(cf, packages=("mpmath", "numpy", "scipy"))
     oracle_io.save_case_file(ORACLE, cf)
-    print(f"Updated {ORACLE} ({len(cf['cases'])} cases)")
+    print(f"Updated {ORACLE} ({len(cf['cases'])} cases, spherical integral verified < 1e-12)")
 
 
 if __name__ == "__main__":

@@ -7,12 +7,12 @@
     "python": "3.13.14",
     "scipy": "1.18.1"
   },
-  "notes": "Independent D1 high-precision oracles for Bates & Watts (1980, JRSS-B 42(1):1-25; 1988, Ch. 7 §§7.2-7.3) RMS intrinsic curvature (c^iota), parameter-effects curvature (c^theta), 95% confidence-region scaled curvatures c * sqrt(F_{p, df; 0.95}), and critical guide 1 / (2 * sqrt(F_{p, df; 0.95})). Computed from analytical 1st and 2nd model derivatives with full n x n Householder QR decomposition in 80-digit and 100-digit mpmath arithmetic (agreement < 1e-12) and cross-checked against R MASS::rms.curv.",
+  "notes": "Independent first-principles D1 high-precision oracles for Bates & Watts (1980, JRSS-B 42(1):1-25, Eqs. 2.13-2.14; 1988, Ch. 7 §§7.2-7.3) RMS intrinsic curvature (c^iota), parameter-effects curvature (c^theta), 95% confidence-region scaled curvatures c * sqrt(F_{p, df; 0.95}), and critical guide 1 / (2 * sqrt(F_{p, df; 0.95})). Computed directly from the geometric spherical integral of directional acceleration vectors g''(0) over S^{p-1} via mpmath.diff(..., n=2) and exact degree-5 spherical quadrature in 80-digit and 100-digit mpmath arithmetic (agreement < 1e-12, without Eq. 7.21 trace formulas), cross-checked against R 4.6.1 MASS::rms.curv in bates_watts_curvature_r_mass.json.",
   "cases": [
     {
       "id": "bw_puromycin_treated",
       "kind": "exact",
-      "source": "Bates & Watts (1988), Appendix A1.3 Puromycin (treated subset, n=12, p=2, df=10); analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv",
+      "source": "Bates & Watts (1988), Appendix A1.3 Puromycin (treated subset, n=12, p=2, df=10); first-principles 80/100-digit mpmath spherical integral cross-checked against R MASS::rms.curv",
       "inputs": {
         "x": [
           0.02,
@@ -118,7 +118,7 @@
     {
       "id": "bw_bod_association",
       "kind": "exact",
-      "source": "Bates & Watts (1988), Appendix A1.4 BOD (n=6, p=2, df=4); analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv",
+      "source": "Bates & Watts (1988), Appendix A1.4 BOD (n=6, p=2, df=4); first-principles 80/100-digit mpmath spherical integral cross-checked against R MASS::rms.curv",
       "inputs": {
         "x": [
           1.0,
@@ -212,7 +212,7 @@
     {
       "id": "bw_4pl_linear_ec50",
       "kind": "exact",
-      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv)",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (first-principles 80/100-digit mpmath spherical integral cross-checked against R MASS::rms.curv)",
       "inputs": {
         "x": [
           1e-05,
@@ -356,7 +356,7 @@
     {
       "id": "bw_4pl_log_ec50",
       "kind": "exact",
-      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation cross-checked against R MASS::rms.curv)",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (first-principles 80/100-digit mpmath spherical integral cross-checked against R MASS::rms.curv)",
       "inputs": {
         "x": [
           -5.0,
@@ -500,7 +500,7 @@
     {
       "id": "bw_one_phase_decay_wls",
       "kind": "exact",
-      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation on W^{1/2}-weighted Jacobian/Hessian cross-checked against R MASS::rms.curv)",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (first-principles 80/100-digit mpmath spherical integral on W^{1/2}-weighted surface cross-checked against R MASS::rms.curv)",
       "inputs": {
         "x": [
           0.0,
@@ -611,7 +611,7 @@
     {
       "id": "bw_planar_nonlinear_dsl",
       "kind": "exact",
-      "source": "crates/fit/tests/reference/bates_watts_curvature.py (analytical 80/100-digit mpmath full-QR computation on planar expectation surface Y = A^2 + B * X)",
+      "source": "crates/fit/tests/reference/bates_watts_curvature.py (first-principles 80/100-digit mpmath spherical integral on planar expectation surface Y = A^2 + B * X)",
       "inputs": {
         "x": [
           0.0,

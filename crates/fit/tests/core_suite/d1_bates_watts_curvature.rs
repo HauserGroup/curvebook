@@ -1,10 +1,13 @@
 //! Independent D1 numerical oracles and invariant tests for Bates & Watts relative curvature
 //! measures (`c^iota`, `c^theta`) and relative-offset orthogonality (`R44.1`).
 //!
-//! Reference generator: `crates/fit/tests/reference/bates_watts_curvature.py` (`mpmath 1.4.1`,
-//! `numpy 2.5.5`, `scipy 1.18.1`), using analytical 1st and 2nd derivatives with full `n x n`
-//! Householder QR in 80-digit and 100-digit arithmetic (agreement `< 1e-12`), cross-checked
-//! against R `MASS::rms.curv`.
+//! Reference generators:
+//! - `crates/fit/tests/reference/bates_watts_curvature.py` (`mpmath 1.4.1`, `numpy 2.5.5`,
+//!   `scipy 1.18.1`): first-principles Bates & Watts (1980, Eqs. 2.13–2.14) geometric directional
+//!   spherical integral over `S^{p-1}` via `mpmath.diff(..., n=2)` at 80 and 100 digits (`< 1e-12`),
+//!   without using Eq. 7.21 trace formulas.
+//! - `crates/fit/tests/reference/bates_watts_curvature.R` (pinned R 4.6.1 `stats::nls` +
+//!   `MASS::rms.curv`): independent tool oracle (`bates_watts_curvature_r_mass.json`).
 //!
 //! References:
 //! - Bates, D. M. & Watts, D. G. (1980). Relative curvature measures of nonlinearity.
@@ -28,6 +31,14 @@ use crate::common::{dsl_compile, exec_nl, find_param, find_tab, fit_with, nl_fas
 fn load_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/fit/tests/oracles/bates_watts_curvature.json", include_str!("../oracles/bates_watts_curvature.json"))
         .expect("valid bates_watts_curvature.json")
+}
+
+fn load_r_mass_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/fit/tests/oracles/bates_watts_curvature_r_mass.json",
+        include_str!("../oracles/bates_watts_curvature_r_mass.json"),
+    )
+    .expect("valid bates_watts_curvature_r_mass.json")
 }
 
 fn curvature_cfg(weighting: WeightingScheme) -> SolverConfig {
@@ -78,6 +89,7 @@ fn curvature_warnings(rs: &ResultSheet) -> Vec<&curvebook_doc::ChecklistItem> {
 #[test]
 fn bates_watts_curvature_matches_independent_mpmath_and_r_mass_oracles() {
     let oracles = load_oracles();
+    let r_oracles = load_r_mass_oracles();
     let case_ids =
         ["bw_puromycin_treated", "bw_bod_association", "bw_4pl_linear_ec50", "bw_4pl_log_ec50", "bw_one_phase_decay_wls", "bw_planar_nonlinear_dsl"];
     for case_id in case_ids {
@@ -117,6 +129,9 @@ fn bates_watts_curvature_matches_independent_mpmath_and_r_mass_oracles() {
 
         let refs: Vec<(&str, ActualValue)> = actual.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
         oracles.assert_case(case_id, &refs);
+        if case_id != "bw_planar_nonlinear_dsl" {
+            r_oracles.assert_case(case_id, &refs);
+        }
     }
 }
 
