@@ -497,30 +497,108 @@ pub enum BuiltinFn {
     Beta,
     /// Digamma logarithmic derivative `psi(x) = d/dx ln Gamma(x)`.
     Digamma,
+    /// Trigamma function `psi_1(x) = d^2/dx^2 ln Gamma(x)` (DLMF §5.15).
+    Trigamma,
+    /// Polygamma function `psi^(m)(x) = d^(m+1)/dx^(m+1) ln Gamma(x)` for non-negative integer `m` (DLMF §5.15).
+    Polygamma,
+    /// Pochhammer rising factorial `(a)_n = Gamma(a + n) / Gamma(a)` for non-negative integer `n` (DLMF §5.2).
+    Pochhammer,
+    /// Natural logarithm of the Euler Beta function `ln B(a, b)` for `a > 0, b > 0` (DLMF §5.12).
+    LnBeta,
+    /// Natural logarithm of factorial `ln(n!)` for non-negative integer `n` (DLMF §5.2).
+    LnFact,
+    /// Natural logarithm of binomial coefficient `ln C(n, k)` for integers `0 <= k <= n`.
+    LnChoose,
+    /// Scaled complementary error function `erfcx(x) = exp(x^2) * erfc(x)` (DLMF §7.2).
+    Erfcx,
+    /// Inverse error function `erf^-1(x)` for `x in (-1, 1)` (DLMF §7.17).
+    ErfInv,
+    /// Inverse complementary error function `erfc^-1(q)` for `q in (0, 2)` (DLMF §7.17).
+    ErfcInv,
+    /// Imaginary error function `erfi(x) = -i * erf(i*x)` (DLMF §7.2).
+    Erfi,
+    /// Dawson's integral `F(x) = exp(-x^2) * int_0^x exp(t^2) dt` (DLMF §7.2).
+    Dawson,
+    /// Normalized Voigt profile `V(x; sigma, gamma)` (DLMF §7.19).
+    Voigt,
+    /// Real part of the Faddeeva function `Re w(x + i*y)` for `y >= 0` (DLMF §7.2).
+    FaddeevaRe,
+    /// Imaginary part of the Faddeeva function `Im w(x + i*y)` for `y >= 0` (DLMF §7.2).
+    FaddeevaIm,
+    /// Principal real branch of the Lambert W function `W_0(x)` for `x >= -1/e` (DLMF §4.13).
+    LambertW0,
+    /// Lower real branch of the Lambert W function `W_{-1}(x)` for `-1/e <= x < 0` (DLMF §4.13).
+    LambertWm1,
+    /// Branch-offset Lambert W principal branch `W_0(-1/e + delta)` for `delta >= 0` (DLMF §4.13).
+    LambertW0Offset,
+    /// Branch-offset Lambert W lower branch `W_{-1}(-1/e + delta)` for `0 <= delta < 1/e` (DLMF §4.13).
+    LambertWm1Offset,
+    /// Exponential integral `E_1(x)` for `x > 0` (DLMF §6.2).
+    ExpIntE1,
+    /// Exponentially scaled exponential integral `exp(x) * E_1(x)` for `x > 0` (DLMF §6.2).
+    ExpIntE1Scaled,
+    /// Cauchy principal-value exponential integral `Ei(x)` for `x != 0` (DLMF §6.2).
+    ExpIntEi,
+    /// Generalized exponential integral `E_n(x)` for non-negative integer `n` and `x >= 0` (DLMF §8.19).
+    ExpIntEn,
+    /// Exponentially scaled generalized exponential integral `exp(x) * E_n(x)` (DLMF §8.19).
+    ExpIntEnScaled,
+    /// Sine integral `Si(x)` (DLMF §6.2).
+    SineIntegral,
+    /// Cosine integral `Ci(x)` for `x > 0` (DLMF §6.2).
+    CosineIntegral,
     /// Cylindrical Bessel function of the first kind, order 0 (`J_0(x)`).
     BesselJ0,
     /// Cylindrical Bessel function of the first kind, order 1 (`J_1(x)`).
     BesselJ1,
-    /// Cylindrical Bessel function of the first kind, integer order `n` (`J_n(x)`).
+    /// Cylindrical Bessel function of the first kind, real order `nu` (`J_nu(x)`).
     BesselJn,
     /// Cylindrical Bessel function of the second kind, order 0 (`Y_0(x)`, `x > 0`).
     BesselY0,
     /// Cylindrical Bessel function of the second kind, order 1 (`Y_1(x)`, `x > 0`).
     BesselY1,
-    /// Cylindrical Bessel function of the second kind, integer order `n` (`Y_n(x)`, `x > 0`).
+    /// Cylindrical Bessel function of the second kind, real order `nu` (`Y_nu(x)`, `x > 0`).
     BesselYn,
     /// Modified Bessel function of the first kind, order 0 (`I_0(x)`).
     BesselI0,
     /// Modified Bessel function of the first kind, order 1 (`I_1(x)`).
     BesselI1,
-    /// Modified Bessel function of the first kind, integer order `n` (`I_n(x)`).
+    /// Modified Bessel function of the first kind, real order `nu` (`I_nu(x)`).
     BesselIn,
     /// Modified Bessel function of the second kind, order 0 (`K_0(x)`, `x > 0`).
     BesselK0,
     /// Modified Bessel function of the second kind, order 1 (`K_1(x)`, `x > 0`).
     BesselK1,
-    /// Modified Bessel function of the second kind, integer order `n` (`K_n(x)`, `x > 0`).
+    /// Modified Bessel function of the second kind, real order `nu` (`K_nu(x)`, `x > 0`).
     BesselKn,
+    /// Exponentially scaled modified Bessel function `exp(-|x|) * I_nu(x)` (DLMF §10.40).
+    BesselIScaled,
+    /// Exponentially scaled modified Bessel function `exp(x) * K_nu(x)` for `x > 0` (DLMF §10.40).
+    BesselKScaled,
+    /// Spherical Bessel function of the first kind `j_n(x)` for non-negative integer `n` (DLMF §10.47).
+    SphBesselJ,
+    /// Spherical Bessel function of the second kind `y_n(x)` for non-negative integer `n` and `x != 0` (DLMF §10.47).
+    SphBesselY,
+    /// Modified spherical Bessel function of the first kind `i_n(x)` for non-negative integer `n` (DLMF §10.47).
+    SphBesselI,
+    /// Modified spherical Bessel function of the second kind `k_n(x)` for non-negative integer `n` and `x > 0` (DLMF §10.47).
+    SphBesselK,
+    /// Legendre polynomial `P_n(x)` for non-negative integer `n` (DLMF §18.3).
+    LegendreP,
+    /// Derivative of the Legendre polynomial `P_n'(x)` for non-negative integer `n` (DLMF §18.9).
+    LegendrePDeriv,
+    /// Chebyshev polynomial of the first kind `T_n(x)` for non-negative integer `n` (DLMF §18.3).
+    ChebyshevT,
+    /// Chebyshev polynomial of the second kind `U_n(x)` for non-negative integer `n` (DLMF §18.3).
+    ChebyshevU,
+    /// Variadic Clenshaw Chebyshev series `sum_{k>=0} c_k * T_k(x)` (`clenshaw_chebyshev(x, c0, ...)`).
+    ClenshawChebyshev,
+    /// Laguerre polynomial `L_n(x)` (2 args) or generalized Laguerre `L_n^(alpha)(x)` (3 args) (DLMF §18.3).
+    LaguerreL,
+    /// Physicist's Hermite polynomial `H_n(x)` for non-negative integer `n` (DLMF §18.3).
+    HermiteH,
+    /// Probabilist's Hermite polynomial `He_n(x)` for non-negative integer `n` (DLMF §18.3).
+    HermiteHe,
     /// Confluent hypergeometric function of the first kind (Kummer `M(a, b, z) = 1F1(a; b; z)`).
     Hyp1F1,
     /// Gauss hypergeometric function `2F1(a, b; c; z)`.
