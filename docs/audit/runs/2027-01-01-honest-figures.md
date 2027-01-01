@@ -1,6 +1,6 @@
 # 2027-01-01 · honest-figures
 
-**Now:** paused at the user's request, in step 3 of 6 (prove the guard) · updated 18:43 · deadline was 22:06
+**Now:** stopped at the user's request, in step 3 of 6 (prove the guard) · updated 18:45 · deadline was 22:06
 **So far:** guard written; it catches 14 of the 18 known bugs on the old commits; nothing fixed yet
 **Decisions for you:** none yet
 
@@ -15,6 +15,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 18:41 Proof run on both old commits: 14 of 18 known bugs caught.
 - 18:42 Added cases for the missed bugs: 10 of 16 tests pass on today's code. The proof has not been repeated with them.
 - 18:43 The user asked to commit and push everything as it is, with a handoff.
+- 18:45 The user stopped the run. Removed the two proof worktrees and this run's build folders.
 
 ## Handoff
 
@@ -57,7 +58,7 @@ On today's code this gives 10 passed and 6 failed in about 12 s.
 
 **Not run:** `cargo fmt`, clippy, `cargo xtask ci quick`, the existing test suites.
 
-**Left on this machine:** worktrees `.cb-worktrees/proof-2027-01-01-a` and `-b`; build folders `/tmp/cb-run-2027-01-01`, `-hook`, `-proof-a`, `-proof-b`. The `/tmp/cb-run-2027-01-01-export-*` folders belong to another session.
+**Left on this machine:** only the run worktree `.cb-worktrees/run-2027-01-01-honest-figures`. To repeat the proof, make new worktrees at the two commits and copy the guard and `hf_scratch/` into them.
 
 ## Findings
 
@@ -65,4 +66,4 @@ None numbered yet; see the candidates in the handoff.
 
 ## Final report
 
-Not written: the run was paused before step 4.
+Not written: the run was stopped before step 4.
