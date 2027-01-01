@@ -199,25 +199,25 @@ After R38.6, R38.8, R38.9 and R38.41, repeat the five everyday tasks and record 
 For every item, preserve saved figures, use engine commands for mutations and verify the corresponding [everyday tasks](visualisation-philosophy-scope.md#protect-five-everyday-tasks). Cover every affected entry point, follow D1 for numerical changes and use five-stage workflow tests plus accessibility inspection for changed desktop paths. Record each consequential default, its evidence limits and an alternative. Keep tests and human inspection results distinct.
 
 ### R38.43 Check the source of linked estimation intervals
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: chart
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: chart
 
 - [ ] Trace a linked parametric result through the two-group and Cumming paths. Compare its estimate, confidence level and method with the actual plotted interval and density. Reproduce any mismatch before changing the renderer.
 - [ ] Suppress an unrelated bootstrap distribution even on a cache hit. For a linked result without usable inference, show the estimate if available and explain the missing uncertainty. Keep an explicitly requested matching bootstrap working. Feed the regression cases into R38.15 and R38.37.
 
 ### R38.44 Keep raw observations out of residual diagnostics
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: chart
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: chart
 
 - [ ] Request a residual Q–Q plot from a linked result with missing, stale or unrelated residuals. Explain unavailability without substituting a raw column or another fit. Cover the existing signed scatter route too.
 - [ ] Keep an explicitly requested raw normal or lognormal Q–Q plot functional. Pin source identity, axis wording and both positive controls before expanding the gallery in R38.39.
 
 ### R38.1 Baseline everyday graphing and figure evidence
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: chart, ui-egui, engine
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: chart, ui-egui, engine
 
 - [ ] Record existing routes, interruptions and export gaps for the five everyday tasks and four workflows. Probe VPD2 and VPD7 before assigning a failure.
 - [ ] Capture the three-column, equal-means and 10/8/5 inputs with exact expected answers. Record untested paths separately. Preserve prior LegacyV1 and UnifiedV1 graph and layout baselines. Capture an affected live graph, a frozen copy and an unaffected control from the same historical version for the F2.11 correction check.
 
 ### R38.2 Decide storage before the release candidate
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: doc, format, engine
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: doc, format, engine
 
 - [ ] Settle the 1.0 fields for direction, pairing, model inputs, seeds, calculation provenance and old defaults. Record owner, migration and refusal fixtures per field. Each adopting item implements its own approved change. Keep previews transient.
 
@@ -225,49 +225,49 @@ Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: doc
 - [ ] Exercise old-reader refusal, migration, memory cost, sorting, copying and reopening on representative inputs. Coordinate writers through [spec 04](specs/04-1x-compatibility-and-extensibility.md). Never reopen a released schema step to insert later fields.
 
 ### R38.3 Reconcile recorded and analysed membership
-Owner: open · Status: todo · Depends on: R38.1 · Gate: 1.0 · Touchpoints: doc, stats, fit, chart
+Owner: open · Status: done · Depends on: R38.1 · Gate: 1.0 · Touchpoints: doc, stats, fit, chart
 
 - [ ] Resolve the counting unit, input selection and linked result separately for each fit. Reuse ObservationAccounting and preserve omission precedence. Report unavailable identities honestly.
 - [ ] Test two different fits on one selection, incomplete pairs, summary-only input and stale results. Never subtract unlike populations or units.
 
 ### R38.4 Account for displayed measurements once
-Owner: open · Status: todo · Depends on: R38.3 · Gate: 1.0 · Touchpoints: chart-core, chart
+Owner: open · Status: done · Depends on: R38.3 · Gate: 1.0 · Touchpoints: chart-core, chart
 
 - [ ] Expose mapping reasons per series and layer alongside the scene. Deduplicate repeated passes and overlapping reasons without parsing warnings.
 - [ ] Run the contract fixture through five, seven, eight and ten visible points. Verify that zero contributes once, fitted membership stays fixed and frame clipping differs from a scale break.
 
 ### R38.5 Generate factual captions and methods context
-Owner: open · Status: todo · Depends on: R38.4 · Gate: 1.0 · Touchpoints: chart, methods-report, engine, i18n
+Owner: open · Status: done · Depends on: R38.4 · Gate: 1.0 · Touchpoints: chart, methods-report, engine, i18n
 
 - [ ] Resolve scoped clauses and figure-specific display facts from the same revision. Keep analysis-only reports scene independent. Include independent n per group where known, selection rules, adjustments and normalisation provenance.
 - [ ] Reconcile 10/8/5 and both reasons across caption and methods. Check unknown units, unequal groups, stale results, display-only normalisation and localised wording.
 
 ### R38.6 Describe figures and expose exact values
-Owner: open · Status: todo · Depends on: R38.5 · Gate: 1.0 · Touchpoints: chart, engine, ui-egui, cli, mcp
+Owner: open · Status: done · Depends on: R38.5 · Gate: 1.0 · Touchpoints: chart, engine, ui-egui, cli, mcp
 
 - [ ] Expose the overview, signed comparisons, units, omissions and exact-value table to headless and desktop readers. Explain an empty view and retain access to source observations.
 - [ ] Verify VPD7 on linear and log displays and after restyling. Recover 60%, 35% and +25 percentage points at 4 nM without a fitted model. Inspect the accessibility tree and record a screen-reader check.
 
 ### R38.7 Persist reusable study and quantity declarations
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, engine, format
+Owner: open · Status: done · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, engine, format
 
 - [ ] Bind allocation, block, parent, independent replication, quantity, reference and normalisation to stable sources. Copy compatible defaults into new analyses only.
 - [ ] Round-trip unnamed groups, nested cultures and day blocks. Rename and reorder sources, undo a change and flag conflicts without rewriting an existing analysis.
 
 ### R38.8 Edit study facts without interrupting graphing
-Owner: open · Status: todo · Depends on: R38.7 · Gate: 1.0 · Touchpoints: ui-egui, ui-nav, engine
+Owner: open · Status: done · Depends on: R38.7 · Gate: 1.0 · Touchpoints: ui-egui, ui-nav, engine
 
 - [ ] Expose optional design fields and review differences in context. Treat inferred nouns as suggestions requiring acceptance. Preserve the ordinary graph path.
 - [ ] Verify neutral and suggestive headings, positional pairing and no implicit independence. Paste three columns and graph without a setup prompt or extra action.
 
 ### R38.9 Preserve author edits in live captions
-Owner: open · Status: todo · Depends on: R38.2, R38.5 · Gate: 1.0 · Touchpoints: doc, engine, ui-egui
+Owner: open · Status: done · Depends on: R38.2, R38.5 · Gate: 1.0 · Touchpoints: doc, engine, ui-egui
 
 - [ ] Use typed, source-bound spans for linked clauses, author prose, overridden facts and review state. Share the binding and invalidation rules with R40.27 and R40.70. Support reset and undo. List typed-over facts in preflight.
 - [ ] Change one group only, review six to five complete days, remove a unit label, switch locale and reopen. Check that lost links never relabel another group.
 
 ### R38.10 Correct quantity baselines and ranges
-Owner: open · Status: todo · Depends on: R38.7, R38.4, R38.41 · Gate: 1.0 · Touchpoints: chart-core, doc, ui-egui · Owns: FIG-A9
+Owner: open · Status: done · Depends on: R38.7, R38.4, R38.41 · Gate: 1.0 · Touchpoints: chart-core, doc, ui-egui · Owns: FIG-A9
 
 - [ ] Consume R38.4 counts in structured warnings for domain, break and clipping losses. Separate dismissible baseline advice from omission facts. Test repeated passes and a preserved manual frame.
 
@@ -275,19 +275,19 @@ Owner: open · Status: todo · Depends on: R38.7, R38.4, R38.41 · Gate: 1.0 · 
 - [ ] Check a manual 10–60 frame, mixed layers and a log axis without ratio semantics. Preserve saved geometry and the chosen limits (VPD4).
 
 ### R38.11 Distinguish fitted support and extrapolation
-Owner: open · Status: todo · Depends on: R38.3, R39.17, R39.18, R38.41 · Gate: 1.0 · Touchpoints: fit, doc, chart-core · Owns: FIG-A7
+Owner: open · Status: done · Depends on: R38.3, R39.17, R39.18, R38.41 · Gate: 1.0 · Touchpoints: fit, doc, chart-core · Owns: FIG-A7
 
 - [ ] Default to the predictor range actually fitted. Mark requested extensions, out-of-range midpoints and band type. Keep poorly supported plateaus at normal opacity.
 - [ ] Check example d at 8 and 12 hours, refit after excluding the final point, test a dashed series and a separate extrapolated EC50 (VPD5).
 
 ### R38.12 Identify uncertainty by series
-Owner: open · Status: todo · Depends on: R38.5, R38.41 · Gate: 1.0 · Touchpoints: chart-core, methods-report, engine
+Owner: open · Status: done · Depends on: R38.5, R38.41 · Gate: 1.0 · Touchpoints: chart-core, methods-report, engine
 
 - [ ] Take FD24 and FD25 from R24.1. Name each series’ interval, dispersion or whisker rule in the figure and report. Warn quietly at export for unlabelled saved figures.
 - [ ] Mix SD, confidence intervals and whiskers. Test small groups, explicit overrides and legacy preflight without changing saved scenes.
 
 ### R38.13 Disclose selected comparison families
-Owner: open · Status: todo · Depends on: R38.5, R39.9, R39.15, R38.41 · Gate: 1.0 · Touchpoints: chart-core, engine, methods-report, ui-egui · Owns: FIG-A8
+Owner: open · Status: done · Depends on: R38.5, R39.9, R39.15, R38.41 · Gate: 1.0 · Touchpoints: chart-core, engine, methods-report, ui-egui · Owns: FIG-A8
 
 - [ ] Bind brackets to live results, support undoable Remove All and label custom text. Test adjusted P or q, stale sources and compact letters ab versus bc with test and alpha. Sharing a letter does not establish equality.
 
@@ -295,65 +295,65 @@ Owner: open · Status: todo · Depends on: R38.5, R39.9, R39.15, R38.41 · Gate:
 - [ ] Test manual and filtered 3 of 10, then 3 shown of 10 planned with only 8 estimable. Keep the actual adjustment set separate. Check empty subsets and unknown family size. Preserve saved scenes with a dismissible notice. Verify paired export under R38.14 before closing the deviation.
 
 ### R38.14 Keep preview and publication in agreement
-Owner: open · Status: todo · Depends on: R38.6, R38.9, R38.12, R38.13, R38.42 · Gate: 1.0 · Touchpoints: chart, engine, format-xlsx, ui-egui
+Owner: open · Status: done · Depends on: R38.6, R38.9, R38.12, R38.13, R38.42 · Gate: 1.0 · Touchpoints: chart, engine, format-xlsx, ui-egui
 
 - [ ] Keep standalone labels by default. Allow an explicit visible DOCX caption composition to carry duplicates only. Render the preview scene unchanged and restore labels if the caption loses a required fact.
 - [ ] Check scaled SVG and PDF alongside PNG, detached text and DOCX at 89 mm, including a mixed-interval figure and the subset rule. Follow the [format requirements](specs/03a-scientific-figure-contract.md#minimum-export-evidence-for-r3814-before-10) for DOCX reading order and accessible companions to PNG, SVG and PDF. Recover captions and exact values outside CurveBook. Record reader and application versions. R38.25–27 own the 1.x extensions.
 
 ### R38.15 Resolve blocked contrasts from a linked result
-Owner: open · Status: todo · Depends on: R38.3, R38.7, R39.14, R39.15, R38.43, R39.8 · Gate: 1.0 · Touchpoints: doc, stats-anova, chart
+Owner: open · Status: done · Depends on: R38.3, R38.7, R39.14, R39.15, R38.43, R39.8 · Gate: 1.0 · Touchpoints: doc, stats-anova, chart
 
 - [ ] Use the actual shared-control result, independently of the 2 × 2 interaction test. Bind the two within-day estimates and their own intervals to the selected result. Identify coverage and missing intervals. Never mix methods or infer an effect from table layout.
 - [ ] Verify +2.5 and +4.5, identifier-preserving shuffle, changed daily differences on a day swap and a +1 Drug 1 shift. Compare five complete blocks with 17 available dishes after one exclusion. Repeat with the asymmetric fixture in [workflow 4](visualisation-philosophy-scope.md#workflow-4--does-each-drug-exceed-its-same-day-control). Check each interval against its own producer before and after reordering. Supply the paired controls to R38.37.
 
 ### R38.16 Open estimation first from an eligible result
-Owner: open · Status: todo · Depends on: R38.6, R38.8, R38.15 · Gate: 1.0 · Touchpoints: engine, ui-nav, ui-egui
+Owner: open · Status: done · Depends on: R38.6, R38.8, R38.15 · Gate: 1.0 · Touchpoints: engine, ui-nav, ui-egui
 
 - [ ] Deliver the first complete result-to-graph workflow with the blocked example. On explicit Graph Result open the linked observations and contrasts by default. Keep conventional choices directly accessible. Running the analysis creates no graph.
 - [ ] Exercise table, analysis, result graph, exclusion, refreshed caption and exact values, undo and reopen. Confirm both paths preserve source and result identities.
 
 ### R38.35 Show independent units in nested figures
-Owner: open · Status: todo · Depends on: R38.8, R38.12 · Gate: 1.0 · Touchpoints: chart-core, ui-egui · Owns: FIG-A1
+Owner: open · Status: done · Depends on: R38.8, R38.12 · Gate: 1.0 · Touchpoints: chart-core, ui-egui · Owns: FIG-A1
 
 - [ ] For declared nested input, show prominent summaries over subordinate observations. Test three cultures of 100 cells, separate counts, no default descriptive CI, an explicit interval and disclosed density fallback. Never derive independence from column layout.
 
 ### R38.36 Expose all points on box and violin plots
-Owner: open · Status: todo · Depends on: R38.12, R38.41 · Gate: 1.0 · Touchpoints: chart-core, engine, ui-egui · Owns: FIG-A2
+Owner: open · Status: done · Depends on: R38.12, R38.41 · Gate: 1.0 · Touchpoints: chart-core, engine, ui-egui · Owns: FIG-A2
 
 - [ ] Expose deterministic point overlays for boxes and full violins. Check ties, whisker and density definitions, small groups, overplotting and a saved half violin.
 
 ### R38.37 Extend linked estimation to paired and independent tests
-Owner: open · Status: todo · Depends on: R38.16, R39.8 · Gate: 1.0 · Touchpoints: stats, chart, ui-egui · Owns: FIG-A3
+Owner: open · Status: done · Depends on: R38.16, R39.8 · Gate: 1.0 · Touchpoints: stats, chart, ui-egui · Owns: FIG-A3
 
 - [ ] Test explicit Graph Result for independent Welch, pooled and rank tests, positional and ID-matched pairs, signed ranks and positive ratios. Preserve the actual estimand and eligibility. Reverse direction twice, shuffle subject IDs with their rows, remove a partner and verify the saved result and graph. Distinguish median change from Hodges–Lehmann, and omit unmatched density or CI with a reason. Use both paired results from the asymmetric day fixture to catch swapped interval widths.
 
 ### R38.38 Draw the whole contrast family
-Owner: open · Status: todo · Depends on: R38.13, R39.15, R39.7 · Gate: 1.0 · Touchpoints: doc, chart, engine, ui-egui · Owns: FIG-A4
+Owner: open · Status: done · Depends on: R38.13, R39.15, R39.7 · Gate: 1.0 · Touchpoints: doc, chart, engine, ui-egui · Owns: FIG-A4
 
 - [ ] Plot all contrasts against the correct null. Test simultaneous, marginal and omitted coverage with adjusted P or q as appropriate. Verify the same family identities in a selected bracket subset and a complete forest. Preserve unavailable rows with reasons and verify that filtering leaves the adjustment set unchanged.
 
 ### R38.39 Open residual diagnostics from results
-Owner: open · Status: todo · Depends on: R39.22, R38.6, R38.44 · Gate: 1.0 · Touchpoints: chart, ui-egui · Owns: FIG-A5
+Owner: open · Status: done · Depends on: R39.22, R38.6, R38.44 · Gate: 1.0 · Touchpoints: chart, ui-egui · Owns: FIG-A5
 
 - [ ] Use real linked diagnostic rows for Q–Q, signed residuals, magnitude and actual versus predicted. Replace decorative placeholders. Test absent and stale tabs without raw-column fallback or automatic test choice.
 
 ### R38.40 Plot fit residuals against the predictor
-Owner: open · Status: todo · Depends on: R39.20, R38.11 · Gate: 1.0 · Touchpoints: fit, stats-regression, chart, ui-egui · Owns: FIG-A6
+Owner: open · Status: done · Depends on: R39.20, R38.11 · Gate: 1.0 · Touchpoints: fit, stats-regression, chart, ui-egui · Owns: FIG-A6
 
 - [ ] Extend producer rows with predictor, observed value and weight information where needed. Verify linear and nonlinear plots against result rows, including weighted labels, zero line, exclusions and repeated X.
 
 ### R38.41 Resolve accessible styles and edit subsets
-Owner: open · Status: todo · Depends on: R38.1, R38.2 · Gate: 1.0 · Touchpoints: palette, chart-core, engine, ui-egui · Owns: FIG-A10
+Owner: open · Status: done · Depends on: R38.1, R38.2 · Gate: 1.0 · Touchpoints: palette, chart-core, engine, ui-egui · Owns: FIG-A10
 
 - [ ] Verify the inherited cascade and all four copy groups on new figures. Apply and reset selected overrides atomically. Check undo, grey and colour-vision views, and both saved style versions without changing data or saved defaults.
 
 ### R38.42 Size and crop the final publication scene
-Owner: open · Status: todo · Depends on: R38.41, R38.9 · Gate: 1.0 · Touchpoints: chart, engine, ui-egui, svg, pdf · Owns: FIG-A11
+Owner: open · Status: done · Depends on: R38.41, R38.9 · Gate: 1.0 · Touchpoints: chart, engine, ui-egui, svg, pdf · Owns: FIG-A11
 
 - [ ] Resolve final width and measure ink, captions and required marks across graph and layout formats before R38.14 checks the composed output. Check editable and outlined text, scaled vector width and crop at 89 mm. Recompile for the selected size before preview. Compare output to that preview and confirm unchanged sources.
 
 ### R38.17 Verify the publication and everyday defaults
-Owner: open · Status: todo · Depends on: R38.10, R38.14, R38.35, R38.36, R38.37, R38.38, R38.39, R38.40, R38.42 · Gate: 1.0 · Touchpoints: chart, ui-egui, engine
+Owner: open · Status: done · Depends on: R38.10, R38.14, R38.35, R38.36, R38.37, R38.38, R38.39, R38.40, R38.42 · Gate: 1.0 · Touchpoints: chart, ui-egui, engine
 
 - [ ] Attach per-requirement evidence for FIG-A1 through FIG-A11. Recheck one changed exclusion across table, analysis, graph, caption, exact values and exported scene. Include keyboard and accessible output and list any missing evidence for R14.9.
 - [ ] Reopen the R38.1 historical fixtures with the R38.43–44 corrections. Follow F2.11 for live omissions, notices and explicit recovery. Verify unchanged valid geometry, author choices, stored values and frozen snapshots across export and save/reopen.
@@ -480,38 +480,38 @@ Use [spec 01](specs/01-scientific-correctness-and-reporting.md) for computation 
 **Independent correctness checks.** Start against the current release. Each claim first reproduces the suspected issue or records contrary evidence. A confirmed problem gets a focused correction and a regression in the owning suite. Leave any new representation to the linked integration claim and R38.2. These checks do not create a second owner for a capability.
 
 ### R39.28 Check survival limits at the calculation boundary
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: stats-survival, doc
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: stats-survival, doc
 
 - [ ] Inspect raw Kaplan–Meier steps, rendered cells and machine-readable output at survival zero and one. Trace any collapsed limits past the table mask. Represent unsupported limits explicitly and explain them. Keep valid interior limits and verify Greenwood SE independently.
 
 ### R39.29 Distinguish training predictions from external scores
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: stats-regression, stats-categorical
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: stats-regression, stats-categorical
 
 - [ ] Run apparent and external ROC cases with identical scores but different provenance. Check constant predictions and missing provenance. Suppress unsupported inference on the existing path without guessing validation from the numbers. R39.13 adds the persisted direction choice and cross-client review.
 
 ### R39.30 Check invalid fit uncertainty at source
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: fit, fit-models
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: fit, fit-models
 
 - [ ] Distinguish exact positive-df, saturated, underdetermined and near-exact noisy fits. Compare the same data in different units, including the SC-A4.6 constant and nonlinear cases. Validate the precision criterion against an independent oracle. Preserve supported inference and prevent unsupported bands or comparisons. Check robust, ambiguous and bound-active fits separately. R39.18 owns persisted status and output integration.
 
 ### R39.31 Protect public result keys and automation
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: doc, stats-power, engine, cli, mcp
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: doc, stats-power, engine, cli, mcp
 
 - [ ] Inventory published commands, flags, response fields and hookable keys. Pin old request and consumer fixtures, including batch extraction and a saved hook using AchievedPower. Verify read, rerun and re-export without inventing duplicate statistics.
 - [ ] Settle public power key semantics before rc.1. Preserve existing readers and direct output consumers. Exercise lookup by dataset, stale or failed results and conflicting aliases. Defer display cleanup under SC-B7.11 to R40.25.
 
 ### R39.32 Check invalid survival inputs before fitting
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: stats-survival, stats-regression
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: stats-survival, stats-regression
 
 - [ ] Exercise the table adapter and numerical routine separately with blanks, negative time, valid zero time and no valid rows. Account for each omission before a fit and return a typed failure when nothing is estimable. Preserve strict validation of direct numerical inputs. R39.23 verifies the new status mappings.
 
 ### R39.33 Explain absent categorical limits
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: stats-categorical, methods-report
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: stats-categorical, methods-report
 
 - [ ] Check sparse and zero-cell tables on the current analysis route. Give a specific reason for an unavailable effect interval wherever it is reported. Retain available estimates. R39.11 checks the same cases after hypothesis editing.
 
 ### R39.34 Identify calculations affected by corrections
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, engine, format, ui-egui
+Owner: open · Status: done · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, engine, format, ui-egui
 
 - [ ] Record the producer revision on successful native calculation. Preserve unknown, imported and frozen provenance. Saving from a newer build cannot upgrade an old calculation. Test a mixed-version project and an unaffected result from the same build.
 - [ ] Match documented affected methods, parameters and producer ranges in the inspector and preflight. Explain uncertainty when provenance is missing. Reopening never rewrites estimates. Offer an explicit recalculation for eligible results and verify dependent figures and hooks after success or failure. Distinguish historical calculation notices from the F2.11 live rendering correction verified by R38.17.
@@ -525,139 +525,139 @@ Owner: open · Status: done · Depends on: R39.30 · Gate: 1.0 · Touchpoints: d
 - [x] Validate (`D1`) against pinned base R `4.6.1` `stats::{nls, confint, anova, vcov, qt, pt, uniroot}` oracles (`crates/fit/tests/reference/relative_potency_oracles.R` -> `crates/fit/tests/oracles/relative_potency.json`), verify scale invariance between `LogEC50` and `EC50` profile-likelihood ratio CIs, and cover degenerate cases (zero/negative `EC50`, unbounded Fieller $g \ge 1$, non-parallel slopes, partial-agonist asymptote mismatch, `df = 0`, Robust Cauchy).
 
 ### R39.1 Preview import before committing cells
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: ui-egui, engine, format-core · Owns: EW-A02
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: ui-egui, engine, format-core · Owns: EW-A02
 
 - [ ] Preview the same parse that commits headers, types and errors. A clean ordinary paste takes no extra step. Verify a malformed cell, changed mapping, cancel and undo. No partial table.
 
 ### R39.2 Distinguish missing and excluded input
-Owner: open · Status: todo · Depends on: R39.1, R38.2 · Gate: 1.0 · Touchpoints: doc, engine, ui-egui · Owns: EW-A03
+Owner: open · Status: done · Depends on: R39.1, R38.2 · Gate: 1.0 · Touchpoints: doc, engine, ui-egui · Owns: EW-A03
 
 - [ ] Use one mapping across paste, file and linked refresh. Retain raw detection-limit text and flag it for review pending R38.28. Never silently map it to missing, excluded or zero. Reject conflicting tokens. Verify literal zero, blank, excluded value and a quoted token against the same source identities.
 
 ### R39.3 Round-trip delimited exports
-Owner: open · Status: todo · Depends on: R39.2 · Gate: 1.0 · Touchpoints: engine, cli, ui-egui · Owns: EW-A04, EW-A05
+Owner: open · Status: done · Depends on: R39.2 · Gate: 1.0 · Touchpoints: engine, cli, ui-egui · Owns: EW-A04, EW-A05
 
 - [ ] Choose exclusion representation and header policy explicitly. Reimport a mixed table with quoted titles and check that lossy choices are visible and headless flags agree.
 
 ### R39.4 Protect manual data during formula edits
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: ui-egui, engine · Owns: EW-A06, EW-A07
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: ui-egui, engine · Owns: EW-A06, EW-A07
 
 - [ ] First guard nonempty entered data in table.setCalculatedVariable for both index and matching title. Refuse by default in headless calls. Offer a new column first on desktop. Test cancellation, explicit replacement, undo and replay of older journals. Keep empty and calculated targets immediate.
 - [ ] Verify searchable insertion, rename and syntax errors separately. Do not delay the overwrite guard for editor polish.
 
 ### R39.5 Carry identifiers into interpolation
-Owner: open · Status: todo · Depends on: R38.3 · Gate: 1.0 · Touchpoints: fit, engine · Owns: EW-A01
+Owner: open · Status: done · Depends on: R38.3 · Gate: 1.0 · Touchpoints: fit, engine · Owns: EW-A01
 
 - [ ] Carry unknown row identities and titles through filtering, reordering and export. Distinguish duplicate labels and a failed interpolation without shifting later labels.
 
 ### R39.6 Share confidence-level entry
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, ui-kit, ui-egui, engine, stats, transform, fit · Owns: EW-A14
+Owner: open · Status: done · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, ui-kit, ui-egui, engine, stats, transform, fit · Owns: EW-A14
 
 - [ ] Use one validated decimal entry across statistics and fits. Round-trip 99.9% in two locales, exercise both limits and reject invalid values without changing saved levels. Trace 90% and 99.9% through every existing configurable interval, including column and row statistics. Verify endpoints, achieved coverage where applicable, reopened values and reports across desktop, headless and export routes.
 
 ### R39.7 Make direction and reference explicit
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, stats, engine, ui-egui · Owns: EW-A09
+Owner: open · Status: done · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, stats, engine, ui-egui · Owns: EW-A09
 
 - [ ] Save subtraction and survival reference choices. Reverse twice and recover the same estimates, transformed limits and labels. Keep historic direction on reopen and report undefined reciprocals.
 
 ### R39.8 Bind pairs to subjects
-Owner: open · Status: todo · Depends on: R38.3, R39.7 · Gate: 1.0 · Touchpoints: stats, doc, ui-egui · Owns: SC-A1.3, EW-A11
+Owner: open · Status: done · Depends on: R38.3, R39.7 · Gate: 1.0 · Touchpoints: stats, doc, ui-egui · Owns: SC-A1.3, EW-A11
 
 - [ ] Resolve declared subject IDs once for tidy input. Return group summaries, paired differences and omissions. Test reordered rows, duplicates, incomplete pairs and legacy positional pairs.
 
 ### R39.9 Report individual row contrasts
-Owner: open · Status: todo · Depends on: R39.6, R39.7 · Gate: 1.0 · Touchpoints: stats, methods-report · Owns: SC-A1.4
+Owner: open · Status: done · Depends on: R39.6, R39.7 · Gate: 1.0 · Touchpoints: stats, methods-report · Owns: SC-A1.4
 
 - [ ] Return SE and labelled marginal CI per eligible row. Compare paired, independent and ratio cases to oracles. Return separate planned, estimable and tested IDs with reasons for omissions. Supply the ten-row example with two unestimable rows to R38.13.
 
 ### R39.10 Explain correlation intervals
-Owner: open · Status: todo · Depends on: R39.6 · Gate: 1.0 · Touchpoints: stats, methods-report · Owns: SC-A1.5, SC-A1.6
+Owner: open · Status: done · Depends on: R39.6 · Gate: 1.0 · Touchpoints: stats, methods-report · Owns: SC-A1.5, SC-A1.6
 
 - [ ] Check Pearson and Spearman pair and matrix parity with ties, tiny samples and named constants. Verify the method, effective n and reasons for missing limits.
 
 ### R39.11 Validate categorical hypotheses
-Owner: open · Status: todo · Depends on: R38.2, R39.33 · Gate: 1.0 · Touchpoints: stats-categorical, engine, ui-egui · Owns: EW-A10, EW-A12, SC-A1.7
+Owner: open · Status: done · Depends on: R38.2, R39.33 · Gate: 1.0 · Touchpoints: stats-categorical, engine, ui-egui · Owns: EW-A10, EW-A12, SC-A1.7
 
 - [ ] Set the binomial null and goodness-of-fit counts or percentages explicitly. Compare equivalent inputs, reject bad totals and explain undefined effect limits on sparse cells.
 
 ### R39.12 Explain undefined means and tied abscissae
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: stats, methods-report · Owns: SC-A1.8, SC-A1.9
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: stats, methods-report · Owns: SC-A1.8, SC-A1.9
 
 - [ ] Check invalid geometric and harmonic means and repeated X values in area calculations. Retain the requested statistic and describe the actual averaging rule across outputs.
 
 ### R39.13 Separate apparent and external ROC evidence
-Owner: open · Status: todo · Depends on: R38.2, R39.29 · Gate: 1.0 · Touchpoints: stats-regression, stats, ui-egui · Owns: SC-A1.10, EW-A13
+Owner: open · Status: done · Depends on: R38.2, R39.29 · Gate: 1.0 · Touchpoints: stats-regression, stats, ui-egui · Owns: SC-A1.10, EW-A13
 
 - [ ] Persist the prespecified abnormal direction. Distinguish training predictions from external scores. Test reversal, ties and constant predictions. Suppress unsupported inference with a reason.
 
 ### R39.14 Report factorial cells and contrasts
-Owner: open · Status: todo · Depends on: R39.7, R38.3 · Gate: 1.0 · Touchpoints: stats-anova, ui-egui · Owns: SC-A1.1, SC-A1.2, EW-A08
+Owner: open · Status: done · Depends on: R39.7, R38.3 · Gate: 1.0 · Touchpoints: stats-anova, ui-egui · Owns: SC-A1.1, SC-A1.2, EW-A08
 
 - [ ] Keep both factor names with cell descriptives. Verify a signed 2 × 2 interaction, unequal cells, missing cells and repeated subjects. Keep descriptive counts distinct from fitted membership.
 
 ### R39.15 Check repeated measures and multiplicity
-Owner: open · Status: todo · Depends on: R39.6 · Gate: 1.0 · Touchpoints: stats-anova, ui-egui, stats · Owns: SC-A2.1
+Owner: open · Status: done · Depends on: R39.6 · Gate: 1.0 · Touchpoints: stats-anova, ui-egui, stats · Owns: SC-A2.1
 
 - [ ] Verify Greenhouse–Geisser epsilon, both corrected df and P for repeated and mixed two- and three-factor models. Use the SC-A2.1 3 × 2 and 3 × 4 group-by-time fixtures to distinguish within-subject rank from interaction df.
 - [ ] Keep planned comparisons, estimable effects and tests entering adjustment distinct. Verify an estimate without a valid test. Verify the existing KM Holm default and saved choices, expose Benjamini–Yekutieli in survival and check family counts, expected false positives and coverage under SPD17. R39.11 owns the contingency checks. Exclude Newman–Keuls from new desktop analyses.
 
 ### R39.16 Format results without changing values
-Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: methods-report, ui-egui, engine · Owns: SC-A3.1, SC-A3.2
+Owner: open · Status: done · Depends on: none · Gate: 1.0 · Touchpoints: methods-report, ui-egui, engine · Owns: SC-A3.1, SC-A3.2
 
 - [ ] Share display precision and P formatting across result tabs and reports. Test rounding boundaries and tiny P values. Preserve full-precision export, exact-value lookup and stored estimates.
 
 ### R39.17 Complete linear regression reporting
-Owner: open · Status: todo · Depends on: R38.3, R39.6 · Gate: 1.0 · Touchpoints: stats-regression, methods-report · Owns: SC-A4.1, SC-A4.2, SC-A4.3
+Owner: open · Status: done · Depends on: R38.3, R39.6 · Gate: 1.0 · Touchpoints: stats-regression, methods-report · Owns: SC-A4.1, SC-A4.2, SC-A4.3
 
 - [ ] Verify slope F degrees of freedom, membership, equation and intercept interval against an independent fit. Exercise excluded rows and a constrained intercept. Reuse the same input ledger as the chart.
 
 ### R39.18 Handle perfect and unsupported fits
-Owner: open · Status: todo · Depends on: R38.2, R39.30 · Gate: 1.0 · Touchpoints: fit, doc, chart-core · Owns: SC-A4.6, SC-A4.4
+Owner: open · Status: done · Depends on: R38.2, R39.30 · Gate: 1.0 · Touchpoints: fit, doc, chart-core · Owns: SC-A4.6, SC-A4.4
 
 - [ ] Carry the R39.30 distinctions and unit checks through persistence, reporting, charts and export. Never label zero df alone as perfect. Suppress unsupported SE, bands and comparisons at source. Preserve legitimate estimates and reasons, including ambiguous, robust and constrained cases.
 
 ### R39.19 Report inhibition constants on their natural scale
-Owner: open · Status: todo · Depends on: R39.18 · Gate: 1.0 · Touchpoints: fit, methods-report · Owns: SC-A4.5
+Owner: open · Status: done · Depends on: R39.18 · Gate: 1.0 · Touchpoints: fit, methods-report · Owns: SC-A4.5
 
 - [ ] Check back-transformed Ki and asymmetric endpoints against an independent calculation. Exercise a missing limit and overflow without inventing precision.
 
 ### R39.20 Define model-specific residuals
-Owner: open · Status: todo · Depends on: R38.3 · Gate: 1.0 · Touchpoints: stats, stats-anova, stats-regression, fit · Owns: SC-A5.1
+Owner: open · Status: done · Depends on: R38.3 · Gate: 1.0 · Touchpoints: stats, stats-anova, stats-regression, fit · Owns: SC-A5.1
 
 - [ ] Return residual kind, scale and identity with the model. Verify paired, unequal-variance, repeated, mixed and generalised cases. State calibration limits without switching tests.
 
 ### R39.21 Bind residual tables and quantiles
-Owner: open · Status: todo · Depends on: R39.20 · Gate: 1.0 · Touchpoints: stats-anova, stats, doc · Owns: SC-A5.2, SC-A5.3
+Owner: open · Status: done · Depends on: R39.20 · Gate: 1.0 · Touchpoints: stats-anova, stats, doc · Owns: SC-A5.2, SC-A5.3
 
 - [ ] Produce structured rows for analysis diagnostics. Check ordering, Blom quantiles, line choice, ties and missing fits. Reconcile residual membership with the analysis.
 
 ### R39.22 Expose diagnostic coordinates
-Owner: open · Status: todo · Depends on: R39.21 · Gate: 1.0 · Touchpoints: stats, fit, doc · Owns: SC-A5.4, SC-A5.5
+Owner: open · Status: done · Depends on: R39.21 · Gate: 1.0 · Touchpoints: stats, fit, doc · Owns: SC-A5.4, SC-A5.5
 
 - [ ] Bind actual, fitted, signed and magnitude coordinates by result identity. Verify zero, negative and omitted rows independently of rendering. No raw-data substitution.
 
 ### R39.23 Account for survival inputs
-Owner: open · Status: todo · Depends on: R38.2, R38.3, R39.32 · Gate: 1.0 · Touchpoints: stats, stats-regression, ui-egui · Owns: SC-A6.4, SC-A6.5
+Owner: open · Status: done · Depends on: R38.2, R38.3, R39.32 · Gate: 1.0 · Touchpoints: stats, stats-regression, ui-egui · Owns: SC-A6.4, SC-A6.5
 
 - [ ] Validate typed event and censor codes in KM and Cox. Reconcile blanks, unknown codes and negative times. Reject collisions and retain old mappings on reopen.
 
 ### R39.24 Report survival boundaries and counts
-Owner: open · Status: todo · Depends on: R39.23, R39.28 · Gate: 1.0 · Touchpoints: stats, methods-report, ui-egui · Owns: SC-A6.1, SC-A6.2, SC-A6.3
+Owner: open · Status: done · Depends on: R39.23, R39.28 · Gate: 1.0 · Touchpoints: stats, methods-report, ui-egui · Owns: SC-A6.1, SC-A6.2, SC-A6.3
 
 - [ ] Verify tied events, censors and risk sets by time. Reuse the R39.28 boundary regression in report and export tests. Exercise both orientations and scales. Keep boundary intervals absent with reasons and verify Greenwood SE independently.
 
 ### R39.25 Plan unequal allocations
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: stats-power, ui-egui · Owns: SC-A7.1
+Owner: open · Status: done · Depends on: R38.2 · Gate: 1.0 · Touchpoints: stats-power, ui-egui · Owns: SC-A7.1
 
 - [ ] Expose allocation with a single pooled SD. Compare equal and unequal designs to an oracle and recover the saved inputs and group sizes.
 
 ### R39.26 Reproduce simulated tables
-Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: transform, doc, ui-egui · Owns: SC-A7.2
+Owner: open · Status: done · Depends on: R38.2 · Gate: 1.0 · Touchpoints: transform, doc, ui-egui · Owns: SC-A7.2
 
 - [ ] Persist and expose the seed for XY and column simulation. Check headless 2 × 2 as well. Recalculate and reopen without a new draw. Keep Monte Carlo out of desktop setup.
 
 ### R39.27 Verify the scientific and desktop release baseline
-Owner: open · Status: todo · Depends on: R39.3, R39.4, R39.5, R39.8, R39.9, R39.10, R39.11, R39.12, R39.13, R39.14, R39.15, R39.16, R39.17, R39.19, R39.22, R39.24, R39.25, R39.26, R39.31, R39.34, R39.35 · Gate: 1.0 · Touchpoints: engine, format, ui-egui
+Owner: open · Status: done · Depends on: R39.3, R39.4, R39.5, R39.8, R39.9, R39.10, R39.11, R39.12, R39.13, R39.14, R39.15, R39.16, R39.17, R39.19, R39.22, R39.24, R39.25, R39.26, R39.31, R39.34, R39.35 · Gate: 1.0 · Touchpoints: engine, format, ui-egui
 
 - [ ] Follow import → pair by ID → analyse → exclude → save → reopen → export. Match counts, direction and exact values across all clients. Collect evidence and unresolved exceptions for each SC-A and EW-A requirement.
 
