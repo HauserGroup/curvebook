@@ -10,11 +10,10 @@
 
 ## 1. Live Baseline & Non-Negotiable Migration Rules
 
-- **Live native archive schema:** `CURRENT_SCHEMA_VERSION = 17` (`crates/doc/src/error.rs`), `MIGRATION_STEPS` (`crates/format-core/src/archive/migration.rs`, length compile-time-asserted equal to `CURRENT_SCHEMA_VERSION`), `FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION = 14`.
-  *(Note: the summary header table in `docs/file-formats.md` still prints `16` in places while §1 already documents `v17`; `crates/doc/src/error.rs` is the source of truth.)*
+- **Live native archive schema:** `CURRENT_SCHEMA_VERSION = 19` (`crates/doc/src/error.rs`, adding `R38.7` `DataSheet::study_design` in `v18` and consolidating `R40.70` `FileConstantKind::{SaveDate, SheetName}` + `R40.61` `ArchiveManifest::template_metadata` in `v19`), `MIGRATION_STEPS` (`crates/format-core/src/archive/migration.rs`, length compile-time-asserted equal to `CURRENT_SCHEMA_VERSION`), `FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION = 14`.
 - **Independent sidecar versions:** `CURRENT_PLATE_MAP_VERSION = 1` (`crates/format/src/plate.rs`), `CURRENT_PREFERENCES_VERSION = 1` (`crates/format/src/versioned.rs`), `CURRENT_JOURNAL_VERSION = 2` and `CURRENT_LOCK_VERSION = 1` (`crates/format/src/recovery/mod.rs`). Changes limited to sidecars or transient UI state **must not** bump `CURRENT_SCHEMA_VERSION`.
 - **Sequential additive steps only:**
-  1. **Never reopen a released schema step (`v0..=v17`)** to insert, remove, or reinterpret fields. Existing files written by a released step must always migrate forward through the exact transformation that shipped for that version.
+  1. **Never reopen a released schema step (`v0..=v19`)** to insert, remove, or reinterpret fields. Existing files written by a released step must always migrate forward through the exact transformation that shipped for that version.
   2. Each adopting PR that adds persisted fields either appends a sequential `from_version -> from_version + 1` `VersionStep` to `MIGRATION_STEPS` (bumping `CURRENT_SCHEMA_VERSION` and regenerating `docs/schemas/*.schema.json` via `cargo xtask schemas`) or batches cleanly into a coordinated single pre-1.0 step agreed before merge.
   3. **Validation modes:** Load, migration, and import paths validate with `ValidationMode::Normalize` (warning on recoverable anomalies); save, export, and live engine mutation paths validate with `ValidationMode::Strict`.
   4. **Forward refusal & overwrite protection:** Any archive with `schema_version > CURRENT_SCHEMA_VERSION` fails cleanly with `FormatError::UnsupportedSchemaVersion { version, max_supported }`. Savers inspect existing target headers via `ensure_existing_archive_not_newer_bytes` (or unpacked-dir equivalent) and refuse to overwrite newer files.
@@ -152,6 +151,21 @@ Final physical layouts, crate choices, and memory/speed benchmarks are **deferre
 | **Reported bounds** (`< LOQ`, `> ULOQ`, unknown limit) | `R38.28` | Either sparse `DataSheet::value_bounds: Vec<CellBoundEntry>` (keyed by `(row, col, subcol)`, `#[serde(default, skip_serializing_if = "Vec::is_empty")]`) **or** additive `CellValue` variant; exact choice benchmarked in `R38.28`. Unknown-limit token stays distinct from measured `0.0` and numeric bounds; `Cell::excluded` remains orthogonal. | Field name `value_bounds` unused across `crates/doc`. Existing `Empty`, `Number(f64)`, `Text(String)` cells stay untouched. | `1.0` reader refuses `schema_version > V_1_0` with `UnsupportedSchemaVersion`; never misreads a bounded value as `0.0` or missing. |
 | **Scheduled visits & imputation provenance** | `R38.29` | Separate `DataSheet::visit_schedule: Option<VisitSchedule>` (expected visit grid independent of measured cells, so missed visit ≠ unscheduled gap ≠ blank) and `DataSheet::imputation_provenance: Vec<ImputedCellRef>` referencing generating `(ResultSheetId, cell_coord)`. Sorting/copying updates or copies records by row/col remap without mutating raw measured cells. | Field names `visit_schedule` and `imputation_provenance` unused across `crates/doc`. | `1.0` reader refuses `schema_version > V_1_0` cleanly; never confuses imputed cells with raw observations. |
 | **Civil dates & elapsed durations** | `R40.65` | Additive `XColumnMode::{CivilDates, ElapsedTime}`, `VariableRole::{Date, ElapsedTime}`, and `CellValue::{CivilDate, ElapsedTime, InvalidDate { raw }}`. Existing `XColumnMode::DateOrElapsedTime` stays readable verbatim for `1.0` and earlier files. OS-free pure-Rust crate (`time` or `jiff`, **never `chrono`**) gated by `cargo deny check` and `cargo xtask layers`. | Variant names unused across `crates/doc`. Existing `DateOrElapsedTime` and `Number`/`Text` variants are never renamed or reinterpreted. | `1.0` reader refuses `schema_version > V_1_0` cleanly; never coerces invalid dates to numbers or `Empty`. |
+
+### 5.1 1.x Schema-Train Schedule & Admission Gate
+
+- **Hard rule (`1.x` admission gate):** After `v1.0.0-rc.1`, no single-feature PR may bump `CURRENT_SCHEMA_VERSION` in isolation; every persisted `.curvebook` schema addition MUST join a scheduled schema train below.
+- **Zero-schema / sidecar-only items (must never bump `.curvebook`):** `R41.*`, `R42.*`, `R26.12`, `R36.16`, `R30.9`, `R40.62` (`.cbeqgroup`), `R40.61` shared-folder paths (`preferences.json`), `R40.68`, `R40.69`, `R40.71`, and `R40.72`.
+- **Pre-1.0 frontload candidates (landed in `v19`, caller-backed before `R14.9`, zero speculative dead fields):**
+  - `R40.70` (`CE-B19`, landed in `v19`): `FileConstantKind::{SaveDate, SheetName}`.
+  - `R40.61` (`CE-B01`, landed in `v19`): `ArchiveManifest::template_metadata: Option<TemplateMetadata>`.
+- **Train 1 (`V_1_0 + 1`) — Core Data-Model & Post-Estimation Train:**
+  - Data-model extensions: `R38.28` (reported bounds), `R38.29` (scheduled visits & imputation provenance), `R40.65`–`R40.67` (civil dates & elapsed durations).
+  - Post-estimation & contrast specs: `R40.9`, `R40.40`, and `R40.73` (unified `ReferenceGrid` + linear-contrast engine).
+  - Graph, axis, style & heatmap spec additions: `R40.47`, `R40.52`, `R40.60`, `R40.58`, and `R31.9`.
+  - Minor analysis-spec additions: `R40.5`, `R40.26`, `R40.28`–`R40.29`, and `R34.6`–`R34.7`.
+- **Train 2 (`V_1_0 + 2`) — Specialist Domain Extensions (deferred):** `R17.8` (OpenReadout plate reads), `R26.17` (two-stage curve comparison), `R26.18` (GPCR ligand-bias workflow), and `R17.15` (Gating-ML 2.0 gating record).
+- **Downgrade-writing policy:** Automatic minimum-schema-version downgrade writing remains deferred and prototype-gated per [`docs/specs/04-1x-compatibility-and-extensibility.md`](../specs/04-1x-compatibility-and-extensibility.md#61-versioned-schema-evolution--conservative-writer-policy) §6.1.
 
 ---
 
