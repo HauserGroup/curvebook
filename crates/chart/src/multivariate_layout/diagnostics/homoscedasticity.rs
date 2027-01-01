@@ -220,7 +220,7 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
                 })
                 && !coord_pts.is_empty()
             {
-                return HomoscedasticityExtracted { points: coord_pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge };
+                return HomoscedasticityExtracted { points: coord_pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge.clone() };
             }
             let pts: Vec<DiagPoint> = extract_residuals_tab_points(res, tab, graph, doc)
                 .into_iter()
