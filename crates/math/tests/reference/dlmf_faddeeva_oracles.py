@@ -32,18 +32,11 @@ DEFAULT_CASE_FILE = REPO_ROOT / "crates" / "math" / "tests" / "oracles" / "dlmf_
 
 def mp_dawson(x):
     xm = mp.mpf(x)
-    # Use extra working digits when x^2 is large so exp(-x^2) * erfi(x) has >120 accurate digits.
-    extra = int(float(xm * xm) / 2.0) + 40 if abs(xm) < 100 else 0
-    if abs(xm) >= 100:
-        inv2x2 = mp.mpf(1) / (2 * xm * xm)
-        s = mp.mpf(1)
-        term = mp.mpf(1)
-        for k in range(1, 50):
-            term *= (2 * k - 1) * inv2x2
-            s += term
-            if abs(term) < mp.mpf("1e-80"):
-                break
-        return s / (2 * xm)
+    # For |x| >= 25, exp(-x^2) < 10^-270 so black-box mp.hyp2f0(1/2, 1; ; 1/x^2) / (2*x)
+    # (DLMF §7.12.E1) agrees with F(x) to > 250 decimal digits without precision blowup.
+    if abs(xm) >= 25:
+        return mp.hyp2f0(mp.mpf("0.5"), mp.mpf(1), mp.mpf(1) / (xm * xm)) / (2 * xm)
+    extra = int(float(xm * xm) / 2.0) + 40
     with mp.workdps(max(mp.dps, 120 + extra)):
         xm = mp.mpf(x)
         return (mp.sqrt(mp.pi) / 2) * mp.exp(-xm * xm) * mp.erfi(xm)
@@ -74,25 +67,13 @@ def mp_erf_inv(x):
 def mp_faddeeva_w(x, y):
     xm = mp.mpf(x)
     ym = mp.mpf(y)
-    # For |z| >= 25 (r2 >= 625), use mpmath's complex Laplace continued fraction / asymptotic
-    # series when y is non-tiny or x^2 - y^2 > 400; for moderate r2 < 1200, workdps(120 + r2/2)
-    # computes exp(-z^2) * erfc(-i*z) directly to >120 accurate digits in milliseconds.
-    r2 = float(xm * xm + ym * ym)
-    if r2 >= 1200.0:
-        z = mp.mpc(xm, ym)
-        inv_z2 = 1 / (z * z)
-        s = mp.mpf(1)
-        term = mp.mpf(1)
-        for k in range(1, 80):
-            term *= (k - mp.mpf("0.5")) * inv_z2
-            s += term
-            if abs(term) < mp.mpf("1e-130"):
-                break
-        return (1j / (mp.sqrt(mp.pi) * z)) * s
-    extra = int(r2 / 2.0) + 60
-    with mp.workdps(max(mp.dps, 120 + extra)):
-        z = mp.mpc(mp.mpf(x), mp.mpf(y))
-        return mp.exp(-z * z) * mp.erfc(-1j * z)
+    if ym == 0:
+        return mp.exp(-xm * xm) + 1j * (2 / mp.sqrt(mp.pi)) * mp_dawson(x)
+    # DLMF §13.6.E7: erfc(t) = (1/sqrt(pi)) * exp(-t^2) * U(1/2, 1/2, t^2) for Re(t) > 0.
+    # Substituting t = -i*z (Re(t) = Im(z) = y > 0) gives w(z) = U(1/2, 1/2, -z^2) / sqrt(pi),
+    # evaluated directly by black-box mp.hyperu at full working precision with no exp(-z^2) factor.
+    z = mp.mpc(xm, ym)
+    return mp.hyperu(mp.mpf("0.5"), mp.mpf("0.5"), -z * z) / mp.sqrt(mp.pi)
 
 
 def mp_voigt_profile(x, sigma, gamma):
