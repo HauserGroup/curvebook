@@ -277,8 +277,8 @@ fn methods_report_discloses_persisted_fit_precision_classes() -> Result<(), Box<
     let mut rs = ResultSheet::new(AnalysisSpec::new("fit-fp", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
     rs.status = ResultStatus::UpToDate;
     rs.fit_precision_classes = vec![
-        curvebook_doc::DatasetFitPrecision { data_set_index: 0, precision_class: curvebook_doc::FitPrecisionClass::ExactZeroResidual },
-        curvebook_doc::DatasetFitPrecision { data_set_index: 1, precision_class: curvebook_doc::FitPrecisionClass::SaturatedZeroDf },
+        curvebook_doc::DatasetFitPrecision::new(0, curvebook_doc::FitPrecisionClass::ExactZeroResidual),
+        curvebook_doc::DatasetFitPrecision::new(1, curvebook_doc::FitPrecisionClass::SaturatedZeroDf),
     ];
     doc.add_result_sheet(rs)?;
     let txt = generate_methods_report(&doc, &SheetId::new("fit-fp"), ReportFormat::PlainText)?;
@@ -289,8 +289,7 @@ fn methods_report_discloses_persisted_fit_precision_classes() -> Result<(), Box<
     let lin_an = AnalysisSpec::new("lin-fp", "xy-fp", AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default()))?;
     let mut lin_rs = ResultSheet::new(lin_an)?;
     lin_rs.status = ResultStatus::UpToDate;
-    lin_rs.fit_precision_classes =
-        vec![curvebook_doc::DatasetFitPrecision { data_set_index: 1, precision_class: curvebook_doc::FitPrecisionClass::ExactZeroResidual }];
+    lin_rs.fit_precision_classes = vec![curvebook_doc::DatasetFitPrecision::new(1, curvebook_doc::FitPrecisionClass::ExactZeroResidual)];
     doc.add_result_sheet(lin_rs)?;
     let lin_txt = generate_methods_report(&doc, &SheetId::new("lin-fp"), ReportFormat::PlainText)?;
     assert!(lin_txt.contains("SatSeries: exact zero-residual fit (df > 0)"), "linear report must use real column title from source_ds: {lin_txt}");
