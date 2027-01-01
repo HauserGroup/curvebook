@@ -108,10 +108,11 @@ fn lookup_result_sheet_bootstrap(q: &BootstrapQuery<'_>) -> Option<BootstrapDist
         return None;
     }
 
-    let (res_a, res_b) = match rs.analysis.selected_data_sets.as_slice() {
+    let (raw_a, raw_b) = match rs.analysis.selected_data_sets.as_slice() {
         [a, b, ..] => (*a, *b),
         _ => (0, 1),
     };
+    let (res_a, res_b) = if tg.effective_difference_direction().is_reversed() { (raw_b, raw_a) } else { (raw_a, raw_b) };
     let negate = match (q.ctrl_col, q.test_col) {
         (Some(c), Some(t)) if (t, c) == (res_a, res_b) => false,
         (Some(c), Some(t)) if (c, t) == (res_a, res_b) => true,

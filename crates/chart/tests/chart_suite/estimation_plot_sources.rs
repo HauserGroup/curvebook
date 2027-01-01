@@ -156,9 +156,9 @@ fn linked_parametric_suppresses_cached_bootstrap_and_matches_ci_on_both_layouts(
         let rs = run_two_group(&format!("res-src-{tag}"), &ds, method, conf90, None);
         assert!(rs.bootstrap_distributions.is_empty());
         let expected_ci = match method {
-            TwoGroupMethod::UnpairedT => unpaired_t_test(&b, &a, true, conf90)?.ci,
-            TwoGroupMethod::WelchT => welch_t_test(&b, &a, true, conf90)?.ci,
-            TwoGroupMethod::PairedT => paired_t_test(&b, &a, true, conf90)?.ci,
+            TwoGroupMethod::UnpairedT => unpaired_t_test(&a, &b, true, conf90)?.ci,
+            TwoGroupMethod::WelchT => welch_t_test(&a, &b, true, conf90)?.ci,
+            TwoGroupMethod::PairedT => paired_t_test(&a, &b, true, conf90)?.ci,
             _ => return Err("unexpected method".into()),
         };
 
@@ -308,8 +308,8 @@ fn asymmetric_paired_variance_controls_keep_distinct_parametric_cis() -> TestRes
         .map(|(tag, drug, expected_mean, expected_var)| {
             let ds = two_col_sheet(&format!("est-asym-{tag}"), ColumnDesignHint::PairedRepeatedMeasures, "Control", &ctrl, tag, drug);
             let rs = run_two_group(&format!("res-asym-{tag}"), &ds, TwoGroupMethod::PairedT, conf, None);
-            let ref_res = paired_t_test(drug, &ctrl, true, conf).expect("paired t");
-            assert!((ref_res.mean_of_differences - expected_mean).abs() < 1e-12);
+            let ref_res = paired_t_test(&ctrl, drug, true, conf).expect("paired t");
+            assert!((ref_res.mean_of_differences + expected_mean).abs() < 1e-12);
             assert!((ref_res.sem_of_differences - (expected_var / 6.0).sqrt()).abs() < 1e-12);
 
             let (doc, gs) = build_estimation_graph(
@@ -698,6 +698,176 @@ fn rank_based_linked_anova_titles_mean_rank_difference_and_respects_effect_size(
     Ok(())
 }
 
+// ============================================================================
+// R38.37 — Paired & independent estimation plots, direction reversal,
+// R39.8 ID-matched pairs, median vs Hodges-Lehmann, and asymmetric fixture
+// ============================================================================
+
+fn extract_vertical_effect_axis_title(scene: &curvebook_chart::ChartScene) -> Option<String> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t) if (t.rotation_deg - 90.0).abs() < 1e-6 => Some(t.rich.plain_text()),
+        _ => None,
+    })
+}
+
+fn extract_vertical_delta_label(scene: &curvebook_chart::ChartScene) -> Option<String> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t)
+            if t.rotation_deg == 0.0 && (t.rich.plain_text().starts_with('\u{0394}') || t.rich.plain_text().starts_with("Ratio =")) =>
+        {
+            Some(t.rich.plain_text())
+        }
+        _ => None,
+    })
+}
+
+fn parse_label_estimate(lbl: &str) -> Option<f64> {
+    let after_eq = lbl.split('=').nth(1)?.trim();
+    let num_tok = after_eq.split_whitespace().next()?.replace('\u{2212}', "-");
+    num_tok.parse::<f64>().ok()
+}
+
+fn mv_paired_subject_sheet(id: &str, rows: &[(&str, &str, Option<f64>)]) -> DataSheet {
+    use curvebook_doc::{LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, VariableRole};
+
+    let mut mv = MultipleVariablesTable::new(3, rows.len()).expect("mv table");
+    mv.variables[0].title = String::from("Subject");
+    mv.variables[0].role = VariableRole::Label;
+    mv.variables[1].title = String::from("Condition");
+    mv.variables[1].role = VariableRole::Categorical;
+    mv.variables[1].level_order =
+        LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("Pre"), String::from("Post")]), reversed: false };
+    mv.variables[2].title = String::from("Score");
+    mv.variables[2].role = VariableRole::Continuous;
+    for (r, &(subj, grp, val_opt)) in rows.iter().enumerate() {
+        mv.variables[0].cells[r] = if subj.is_empty() { Cell::empty() } else { Cell::text(subj) };
+        mv.variables[1].cells[r] = Cell::text(grp);
+        mv.variables[2].cells[r] = val_opt.map_or_else(Cell::empty, Cell::number);
+    }
+    DataSheet::new(SheetId::new(id), "MV Paired", TableArchetype::MultipleVariables(mv)).expect("mv sheet")
+}
+
+fn run_two_group_with(id: &str, ds: &DataSheet, selected: Vec<usize>, tg: TwoGroupSpec, conf: ConfidenceLevel) -> ResultSheet {
+    let mut spec = AnalysisSpec::new(SheetId::new(id), ds.id.clone(), AnalysisKind::TwoGroupComparison(tg)).expect("spec");
+    spec.selected_data_sets = selected;
+    spec.confidence_level = conf;
+    curvebook_stats::run_analysis(ds, &spec).expect("run analysis")
+}
+
+#[test]
+fn paired_and_independent_estimand_fidelity_and_direction_roundtrip() -> TestResult {
+    use curvebook_doc::DifferenceDirection;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 91 };
+    let a = [4.0, 6.0, 5.0, 7.0, 8.0, 10.0];
+    let b = [8.0, 11.0, 9.0, 15.0, 13.0, 22.0]; // skewed diffs so sample median != Hodges-Lehmann
+
+    // 1. Distinguish Hodges-Lehmann (Mann-Whitney / Wilcoxon) from sample median difference.
+    let ds_indep = two_col_sheet("r3837-indep", ColumnDesignHint::UnpairedReplicates, "Ctrl", &a, "Tx", &b);
+    let ds_pair = two_col_sheet("r3837-pair", ColumnDesignHint::PairedRepeatedMeasures, "Pre", &a, "Post", &b);
+
+    let rs_mw = run_two_group("res-r3837-mw", &ds_indep, TwoGroupMethod::MannWhitneyU, conf, None);
+    let (doc_mw, gs_mw) =
+        build_estimation_graph("g-mw", &ds_indep, Some(&rs_mw), CartesianOrientation::Vertical, EstimationEffectSize::MeanDifference, boot);
+    let sc_mw = compile_graph(&gs_mw, &doc_mw)?;
+    assert_eq!(count_half_violins(&sc_mw), 0, "Mann-Whitney must suppress cached bootstrap density");
+    assert!(extract_vertical_effect_axis_title(&sc_mw).is_some_and(|t| t.contains("Hodges\u{2013}Lehmann")));
+    let mw_est = parse_label_estimate(&extract_vertical_delta_label(&sc_mw).ok_or("mw delta")?).ok_or("mw num")?;
+    let mw_ref = curvebook_stats::two_group::mann_whitney_u(&a, &b, true, conf)?;
+    assert!((mw_est - mw_ref.hodges_lehmann_diff).abs() < 0.01, "MW est={mw_est}, HL={}", mw_ref.hodges_lehmann_diff);
+
+    // Explicit MedianDifference override on Mann-Whitney renders sample median difference, not HL.
+    let (doc_med, gs_med) =
+        build_estimation_graph("g-med", &ds_indep, Some(&rs_mw), CartesianOrientation::Vertical, EstimationEffectSize::MedianDifference, boot);
+    let sc_med = compile_graph(&gs_med, &doc_med)?;
+    assert!(extract_vertical_effect_axis_title(&sc_med).is_some_and(|t| t.contains("Median difference")));
+
+    let rs_wil = run_two_group("res-r3837-wil", &ds_pair, TwoGroupMethod::WilcoxonSignedRank, conf, None);
+    let (doc_wil, gs_wil) =
+        build_estimation_graph("g-wil", &ds_pair, Some(&rs_wil), CartesianOrientation::Vertical, EstimationEffectSize::MeanDifference, boot);
+    let sc_wil = compile_graph(&gs_wil, &doc_wil)?;
+    assert_eq!(count_half_violins(&sc_wil), 0, "Wilcoxon must suppress cached bootstrap density");
+    assert!(extract_vertical_effect_axis_title(&sc_wil).is_some_and(|t| t.contains("Hodges\u{2013}Lehmann")));
+    let wil_est = parse_label_estimate(&extract_vertical_delta_label(&sc_wil).ok_or("wil delta")?).ok_or("wil num")?;
+    let wil_ref = curvebook_stats::two_group::wilcoxon_matched_pairs(&a, &b, true, conf, false)?;
+    assert!((wil_est - wil_ref.hodges_lehmann_pseudomedian).abs() < 0.01);
+
+    let rs_sign = run_two_group("res-r3837-sign", &ds_pair, TwoGroupMethod::PairedSignTest, conf, None);
+    let (doc_sign, gs_sign) =
+        build_estimation_graph("g-sign", &ds_pair, Some(&rs_sign), CartesianOrientation::Vertical, EstimationEffectSize::MeanDifference, boot);
+    let sc_sign = compile_graph(&gs_sign, &doc_sign)?;
+    assert!(extract_vertical_effect_axis_title(&sc_sign).is_some_and(|t| t.contains("Paired median difference")));
+    let sign_est = parse_label_estimate(&extract_vertical_delta_label(&sc_sign).ok_or("sign delta")?).ok_or("sign num")?;
+    assert!((sign_est - paired_sign_test(&a, &b, true, conf)?.median_difference).abs() < 0.01);
+
+    // 2. Reverse subtraction direction once (sign flip / ratio reciprocal) and twice (round-trip invariance).
+    for (tag, ds, g_a, g_b, method, is_ratio) in [
+        ("welch", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::WelchT, false),
+        ("pooled", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::UnpairedT, false),
+        ("paired", &ds_pair, "Pre", "Post", TwoGroupMethod::PairedT, false),
+        ("log_unpaired", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::LognormalUnpairedT, true),
+        ("log_welch", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::LognormalWelchT, true),
+        ("ratio_paired", &ds_pair, "Pre", "Post", TwoGroupMethod::RatioPairedT, true),
+    ] {
+        let mk_rs = |dir: DifferenceDirection| {
+            run_two_group_with(
+                &format!("res-dir-{tag}"),
+                ds,
+                vec![0, 1],
+                TwoGroupSpec { method, difference_direction: Some(dir), ..TwoGroupSpec::default() },
+                conf,
+            )
+        };
+        let rs_fwd = mk_rs(DifferenceDirection::FirstMinusSecond);
+        let rs_rev = mk_rs(DifferenceDirection::SecondMinusFirst);
+        let rs_back = mk_rs(DifferenceDirection::FirstMinusSecond);
+
+        for orient in [CartesianOrientation::Vertical, CartesianOrientation::Horizontal] {
+            let (d0, g0) = build_estimation_graph("g0", ds, Some(&rs_fwd), orient, EstimationEffectSize::MeanDifference, boot);
+            let (d1, g1) = build_estimation_graph("g1", ds, Some(&rs_rev), orient, EstimationEffectSize::MeanDifference, boot);
+            let (d2, g2) = build_estimation_graph("g2", ds, Some(&rs_back), orient, EstimationEffectSize::MeanDifference, boot);
+            let sc0 = compile_graph(&g0, &d0)?;
+            let sc1 = compile_graph(&g1, &d1)?;
+            let sc2 = compile_graph(&g2, &d2)?;
+
+            assert_eq!(count_half_violins(&sc0), 0, "{tag}/{orient:?}: no bootstrap density");
+            assert_eq!(count_half_violins(&sc1), 0, "{tag}/{orient:?}: no bootstrap density reversed");
+            assert_eq!(sc0.primitives, sc2.primitives, "{tag}/{orient:?}: double direction reversal must round-trip identically");
+
+            if orient == CartesianOrientation::Vertical {
+                let lbl0 = extract_vertical_delta_label(&sc0).ok_or("e0")?;
+                let lbl1 = extract_vertical_delta_label(&sc1).ok_or("e1")?;
+                let e0 = parse_label_estimate(&lbl0).ok_or("p0")?;
+                let e1 = parse_label_estimate(&lbl1).ok_or("p1")?;
+                let (exp_fwd_tok, exp_rev_tok) = if is_ratio {
+                    (format!("({g_a} / {g_b}"), format!("({g_b} / {g_a}"))
+                } else {
+                    (format!("({g_a} \u{2212} {g_b}"), format!("({g_b} \u{2212} {g_a}"))
+                };
+                assert!(lbl0.contains(&exp_fwd_tok), "{tag}: FirstMinusSecond label must contain '{exp_fwd_tok}', got '{lbl0}'");
+                assert!(lbl1.contains(&exp_rev_tok), "{tag}: SecondMinusFirst label must contain '{exp_rev_tok}', got '{lbl1}'");
+                if is_ratio {
+                    assert!(e0 < 1.0 && e1 > 1.0, "{tag}: Ctrl/Tx must be <1 and Tx/Ctrl >1, got {e0} / {e1}");
+                    assert!((e0 * e1 - 1.0).abs() < 0.02, "{tag}: ratio must reciprocate: {e0} * {e1}");
+                } else {
+                    assert!(e0 < 0.0 && e1 > 0.0, "{tag}: Ctrl-Tx must be <0 and Tx-Ctrl >0, got {e0} / {e1}");
+                    assert!((e0 + e1).abs() < 0.02, "{tag}: diff must negate: {e0} + {e1}");
+                }
+            } else {
+                let (lo0, hi0) = extract_cumming_horizontal_ci(&sc0).ok_or("h0")?;
+                let (lo1, hi1) = extract_cumming_horizontal_ci(&sc1).ok_or("h1")?;
+                if is_ratio {
+                    assert!((lo0 * hi1 - 1.0).abs() < 0.15 && (hi0 * lo1 - 1.0).abs() < 0.15, "{tag}/H: ratio CI ({lo0},{hi0}) vs ({lo1},{hi1})");
+                } else {
+                    assert!((lo0 + hi1).abs() < 0.25 && (hi0 + lo1).abs() < 0.25, "{tag}/H: diff CI ({lo0},{hi0}) vs ({lo1},{hi1})");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn rm_trajectory_breaks_across_missing_middle_condition() -> TestResult {
     let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 31 };
@@ -711,5 +881,172 @@ fn rm_trajectory_breaks_across_missing_middle_condition() -> TestResult {
     // Days 1-5 each have 2 adjacent segments = 10 segments. Day 6 has ONLY col 0 and col 2,
     // so NO segment should bridge col 0 -> col 2 across the missing middle condition!
     assert_eq!(paired_slope_segment_count(&sc), 10, "expected 10 segments (no bridge across missing middle condition)");
+    Ok(())
+}
+
+#[test]
+fn id_matched_mv_pairs_shuffle_partner_removal_and_duplicate_rejection() -> TestResult {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 29 };
+
+    // Long-format MV dataset where Pre and Post rows sit at disjoint indices (R39.8).
+    let base_rows = [
+        ("S1", "Pre", Some(5.0)),
+        ("S2", "Pre", Some(8.0)),
+        ("S3", "Pre", Some(11.0)),
+        ("S4", "Pre", Some(14.0)),
+        ("S5", "Pre", Some(17.0)),
+        ("S1", "Post", Some(7.0)),  // diff +2
+        ("S2", "Post", Some(12.0)), // diff +4
+        ("S3", "Post", Some(13.0)), // diff +2
+        ("S4", "Post", Some(18.0)), // diff +4
+        ("S5", "Post", Some(20.0)), // diff +3 -> mean diff = +3.0
+    ];
+    let shuf_rows = [
+        (" S4 ", "Post", Some(18.0)),
+        ("S2", "Pre", Some(8.0)),
+        ("S5", "Post", Some(20.0)),
+        ("S1", "Pre", Some(5.0)),
+        ("S3", "Post", Some(13.0)),
+        ("S4", "Pre", Some(14.0)),
+        ("S2", "Post", Some(12.0)),
+        ("S5", "Pre", Some(17.0)),
+        ("S3", "Pre", Some(11.0)),
+        (" S1 ", "Post", Some(7.0)),
+    ];
+    let tg_id = TwoGroupSpec {
+        method: TwoGroupMethod::PairedT,
+        mv_group_column: Some(1),
+        mv_response_column: Some(2),
+        subject_variable: Some(0),
+        ..TwoGroupSpec::default()
+    };
+
+    let ds_base = mv_paired_subject_sheet("mv-base", &base_rows);
+    let ds_shuf = mv_paired_subject_sheet("mv-shuf", &shuf_rows);
+    let rs_base = run_two_group_with("res-mv-base", &ds_base, vec![0, 1, 2], tg_id.clone(), conf);
+    let rs_shuf = run_two_group_with("res-mv-shuf", &ds_shuf, vec![0, 1, 2], tg_id.clone(), conf);
+    assert_eq!(rs_base.observation_accounting.as_ref().map(|a| a.analyzed), Some(5));
+    assert_eq!(rs_shuf.observation_accounting.as_ref().map(|a| a.analyzed), Some(5));
+
+    for orient in [CartesianOrientation::Vertical, CartesianOrientation::Horizontal] {
+        let (d0, mut g0) = build_estimation_graph("g-mv-0", &ds_base, Some(&rs_base), orient, EstimationEffectSize::MeanDifference, boot);
+        let (d1, mut g1) = build_estimation_graph("g-mv-1", &ds_shuf, Some(&rs_shuf), orient, EstimationEffectSize::MeanDifference, boot);
+        g0.spec.estimation.comparison_mode = curvebook_doc::EstimationComparisonMode::PairedRepeated;
+        g1.spec.estimation.comparison_mode = curvebook_doc::EstimationComparisonMode::PairedRepeated;
+        let sc0 = compile_graph(&g0, &d0)?;
+        let sc1 = compile_graph(&g1, &d1)?;
+        assert_eq!(count_half_violins(&sc0), 0);
+        assert_eq!(count_effect_whiskers(&sc0, orient), 1);
+        assert_eq!(count_effect_whiskers(&sc1, orient), 1);
+        if orient == CartesianOrientation::Vertical {
+            let e0 = parse_label_estimate(&extract_vertical_delta_label(&sc0).ok_or("mv e0")?).ok_or("p0")?;
+            let e1 = parse_label_estimate(&extract_vertical_delta_label(&sc1).ok_or("mv e1")?).ok_or("p1")?;
+            assert!((e0 + 3.0).abs() < 0.01 && (e1 + 3.0).abs() < 0.01, "expected Pre - Post = -3.0, got {e0} / {e1}");
+        } else {
+            let (lo0, hi0) = extract_cumming_horizontal_ci(&sc0).ok_or("mv h0")?;
+            let (lo1, hi1) = extract_cumming_horizontal_ci(&sc1).ok_or("mv h1")?;
+            assert!((lo0 - lo1).abs() < 1e-6 && (hi0 - hi1).abs() < 1e-6, "shuffle changed CI: ({lo0},{hi0}) vs ({lo1},{hi1})");
+            assert_eq!(paired_slope_segment_count(&sc0), 5);
+            assert_eq!(paired_slope_segment_count(&sc1), 5);
+        }
+    }
+
+    // Removing S5's Post partner + adding a blank-ID row must strictly omit both (4 complete pairs).
+    let missing_rows = [
+        ("S1", "Pre", Some(5.0)),
+        ("S2", "Pre", Some(8.0)),
+        ("S3", "Pre", Some(11.0)),
+        ("S4", "Pre", Some(14.0)),
+        ("S5", "Pre", Some(17.0)),
+        ("", "Pre", Some(99.0)),
+        ("S1", "Post", Some(7.0)),
+        ("S2", "Post", Some(12.0)),
+        ("S3", "Post", Some(13.0)),
+        ("S4", "Post", Some(18.0)),
+    ];
+    let ds_miss = mv_paired_subject_sheet("mv-miss", &missing_rows);
+    let rs_miss = run_two_group_with("res-mv-miss", &ds_miss, vec![0, 1, 2], tg_id.clone(), conf);
+    assert_eq!(rs_miss.observation_accounting.as_ref().map(|a| a.analyzed), Some(4));
+    for orient in [CartesianOrientation::Vertical, CartesianOrientation::Horizontal] {
+        let (dm, mut gm) = build_estimation_graph("g-mv-m", &ds_miss, Some(&rs_miss), orient, EstimationEffectSize::MeanDifference, boot);
+        gm.spec.estimation.comparison_mode = curvebook_doc::EstimationComparisonMode::PairedRepeated;
+        let scm = compile_graph(&gm, &dm)?;
+        assert!(
+            scm.warnings.iter().any(|w| w.code == "unmatched_mv_paired_observations_omitted"),
+            "{orient:?}: expected unmatched_mv_paired_observations_omitted, got {:?}",
+            scm.warnings
+        );
+        if orient == CartesianOrientation::Horizontal {
+            assert_eq!(paired_slope_segment_count(&scm), 4);
+        }
+    }
+
+    // Duplicate active (subject_id, group) must be rejected without silent pairing.
+    let dup_rows =
+        [("S1", "Pre", Some(5.0)), ("S1", "Pre", Some(6.0)), ("S2", "Pre", Some(8.0)), ("S1", "Post", Some(7.0)), ("S2", "Post", Some(12.0))];
+    let ds_dup = mv_paired_subject_sheet("mv-dup", &dup_rows);
+    let mut dup_spec = AnalysisSpec::new(SheetId::new("res-mv-dup"), ds_dup.id.clone(), AnalysisKind::TwoGroupComparison(tg_id)).expect("spec");
+    dup_spec.selected_data_sets = vec![0, 1, 2];
+    assert!(curvebook_stats::run_analysis(&ds_dup, &dup_spec).is_err(), "duplicate (subject, group) must fail stats");
+    let mut rs_dup_stub = ResultSheet::new(dup_spec).expect("rs");
+    rs_dup_stub.status = ResultStatus::UpToDate;
+    for orient in [CartesianOrientation::Vertical, CartesianOrientation::Horizontal] {
+        let (dd, gd) = build_estimation_graph("g-mv-d", &ds_dup, Some(&rs_dup_stub), orient, EstimationEffectSize::MeanDifference, boot);
+        let scd = compile_graph(&gd, &dd)?;
+        assert!(
+            scd.warnings.iter().any(|w| w.code == "duplicate_subject_group_entry"),
+            "{orient:?}: expected duplicate_subject_group_entry, got {:?}",
+            scd.warnings
+        );
+        assert_eq!(count_effect_whiskers(&scd, orient), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn asymmetric_day_fixture_both_paired_results_keep_distinct_interval_widths() -> TestResult {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 17 };
+    let ds = workflow4_asymmetric_blocked_sheet("r3837-asym", &[0, 1, 2, 3, 4, 5], None);
+    let ctrl = [5.0, 8.0, 11.0, 14.0, 17.0, 20.0];
+    let drug1 = [7.0, 11.0, 13.0, 17.0, 19.0, 23.0];
+    let drug2 = [6.0, 15.0, 14.0, 19.0, 19.0, 29.0];
+    let ref1 = paired_t_test(&ctrl, &drug1, true, conf)?;
+    let ref2 = paired_t_test(&ctrl, &drug2, true, conf)?;
+
+    let rs1 = run_two_group_with("res-asym-p1", &ds, vec![0, 1], TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }, conf);
+    let rs2 = run_two_group_with("res-asym-p2", &ds, vec![0, 2], TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }, conf);
+
+    for orient in [CartesianOrientation::Vertical, CartesianOrientation::Horizontal] {
+        let (d1, g1) = build_estimation_graph("g-ap1", &ds, Some(&rs1), orient, EstimationEffectSize::MeanDifference, boot);
+        let (d2, g2) = build_estimation_graph("g-ap2", &ds, Some(&rs2), orient, EstimationEffectSize::MeanDifference, boot);
+        let sc1 = compile_graph(&g1, &d1)?;
+        let sc2 = compile_graph(&g2, &d2)?;
+        assert_eq!(count_half_violins(&sc1), 0);
+        assert_eq!(count_half_violins(&sc2), 0);
+        if orient == CartesianOrientation::Vertical {
+            let e1 = parse_label_estimate(&extract_vertical_delta_label(&sc1).ok_or("d1 lbl")?).ok_or("d1 num")?;
+            let e2 = parse_label_estimate(&extract_vertical_delta_label(&sc2).ok_or("d2 lbl")?).ok_or("d2 num")?;
+            assert!((e1 + 2.5).abs() < 0.01 && (e2 + 4.5).abs() < 0.01, "expected Control - Drug = -2.5 and -4.5, got {e1} and {e2}");
+        } else {
+            let (lo1, hi1) = extract_cumming_horizontal_ci(&sc1).ok_or("ci1")?;
+            let (lo2, hi2) = extract_cumming_horizontal_ci(&sc2).ok_or("ci2")?;
+            let (w1, w2) = (hi1 - lo1, hi2 - lo2);
+            assert!(
+                (lo1 - ref1.ci.0).abs() <= 0.3 && (hi1 - ref1.ci.1).abs() <= 0.3,
+                "Drug 1 CI ({lo1:.3}, {hi1:.3}) != ({:.3}, {:.3})",
+                ref1.ci.0,
+                ref1.ci.1
+            );
+            assert!(
+                (lo2 - ref2.ci.0).abs() <= 0.3 && (hi2 - ref2.ci.1).abs() <= 0.3,
+                "Drug 2 CI ({lo2:.3}, {hi2:.3}) != ({:.3}, {:.3})",
+                ref2.ci.0,
+                ref2.ci.1
+            );
+            assert!(w2 > w1 * 4.0, "Drug 2 CI width ({w2:.3}) must exceed 4x Drug 1 ({w1:.3}) — swapped widths!");
+        }
+    }
     Ok(())
 }

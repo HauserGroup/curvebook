@@ -4,10 +4,10 @@
 use curvebook_chart::{ChartScene, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph, compile_layout, preflight_check_scene};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisScale, BracketLabelMode, BracketStyle, CartesianOrientation, Cell, ColumnDesignHint, ColumnTable,
-    ConnectingLineStyle, DataSheet, DiagnosticPlotKind, ErrorBarMetric, ErrorBarSpec, FigureCanvasPreset, GraphKind, GraphSheet, GraphicalDataObject,
-    GroupedArrangement, GroupedTable, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, PageOrientation, PairwiseBracketSpec,
-    PairwiseComparisonRecord, PhysicalUnit, PointStyleOverride, ProjectDocument, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode,
-    SummaryMeasure, TableArchetype, TwoGroupMethod, TwoGroupSpec, XyTable,
+    ConnectingLineStyle, DataSheet, DiagnosticPlotKind, DifferenceDirection, ErrorBarMetric, ErrorBarSpec, FigureCanvasPreset, GraphKind, GraphSheet,
+    GraphicalDataObject, GroupedArrangement, GroupedTable, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, PageOrientation,
+    PairwiseBracketSpec, PairwiseComparisonRecord, PhysicalUnit, PointStyleOverride, ProjectDocument, ResultSheet, ResultStatus, SheetId, SizePt,
+    SubcolumnMode, SummaryMeasure, TableArchetype, TwoGroupMethod, TwoGroupSpec, XyTable,
 };
 use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
 
@@ -508,7 +508,11 @@ fn estimation_plot_linked_vs_unlinked_agree_on_contrast_and_survive_rotation() -
         let spec = AnalysisSpec::new(
             SheetId::new("r-t"),
             ds.id.clone(),
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..TwoGroupSpec::default() }),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                difference_direction: Some(DifferenceDirection::SecondMinusFirst),
+                ..TwoGroupSpec::default()
+            }),
         )?;
         let rs = curvebook_stats::run_analysis(&ds, &spec)?;
         let doc_linked = doc_with_sheets(vec![ds.clone()], vec![rs])?;

@@ -2,8 +2,8 @@
 //! paired slope-lines, and degenerate input tests.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GroupedTable,
-    MultipleVariablesTable, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, DifferenceDirection, GraphKind, GraphSheet,
+    GroupedTable, MultipleVariablesTable, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use curvebook_palette::LineDashStyle;
 
@@ -247,7 +247,11 @@ fn run_estimation_with_method(
     let spec = AnalysisSpec::new(
         SheetId::new("res-r24"),
         ds.id.clone(),
-        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() }),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method,
+            difference_direction: Some(DifferenceDirection::SecondMinusFirst),
+            ..TwoGroupSpec::default()
+        }),
     )
     .expect("spec");
     let rs = curvebook_stats::run_analysis(ds, &spec).expect("run two group");
@@ -577,7 +581,12 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
     let spec2 = AnalysisSpec::new(
         SheetId::new("res-boot"),
         SheetId::new("col-boot"),
-        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, bootstrap_ci: Some(boot), ..TwoGroupSpec::default() }),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::WelchT,
+            bootstrap_ci: Some(boot),
+            difference_direction: Some(DifferenceDirection::SecondMinusFirst),
+            ..TwoGroupSpec::default()
+        }),
     )
     .unwrap();
     let res2 = curvebook_stats::run_analysis(&ds2, &spec2).expect("bootstrap analysis");
@@ -613,8 +622,8 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
     assert!(scene_texts.iter().any(|t| t == expected_footer), "scene must contain exact bootstrap footer `{expected_footer}`, got: {scene_texts:?}");
     let linked_dist = doc2.result_sheets[0].bootstrap_distributions.first().expect("linked bootstrap distribution");
     assert_eq!(linked_dist.method, BootstrapCiMethod::Bca);
-    assert!((-linked_dist.estimate - oracle_boot.ci.estimate).abs() < 1e-12);
-    assert!(-linked_dist.upper < oracle_boot.ci.estimate && oracle_boot.ci.estimate < -linked_dist.lower);
+    assert!((linked_dist.estimate - oracle_boot.ci.estimate).abs() < 1e-12);
+    assert!(linked_dist.lower < oracle_boot.ci.estimate && oracle_boot.ci.estimate < linked_dist.upper);
 
     // Disable half-violin via show_bootstrap_curve=false.
     let mut gs_no_violin = gs2.clone();
@@ -923,6 +932,7 @@ fn linked_yuen_plot_uses_studentized_trimmed_estimates_and_intervals() {
                 method,
                 trim_proportion: 0.20,
                 paired_trimmed_estimand: estimand,
+                difference_direction: Some(DifferenceDirection::SecondMinusFirst),
                 bootstrap_ci: Some(BootstrapCiSpec { resamples: 1_000, seed: 17, ..BootstrapCiSpec::default() }),
                 ..TwoGroupSpec::default()
             }),
@@ -930,8 +940,8 @@ fn linked_yuen_plot_uses_studentized_trimmed_estimates_and_intervals() {
         .unwrap();
         let res = curvebook_stats::run_analysis(&ds, &spec).expect("Yuen analysis");
         let scalar = |key| res.scalars.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("missing {key} for {method:?} {estimand:?}")).value;
-        let expected = -scalar("BootstrapTrimmedDiffEstimate");
-        let (expected_lo, expected_hi) = (-scalar("BootstrapTrimmedDiffUpper"), -scalar("BootstrapTrimmedDiffLower"));
+        let expected = scalar("BootstrapTrimmedDiffEstimate");
+        let (expected_lo, expected_hi) = (scalar("BootstrapTrimmedDiffLower"), scalar("BootstrapTrimmedDiffUpper"));
         let group_a_center = res.scalars.iter().find(|s| s.key == "TrimmedMean" && s.data_set_index == Some(0)).expect("group A center").value;
 
         let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("yuen-plot"), &ds).unwrap();
