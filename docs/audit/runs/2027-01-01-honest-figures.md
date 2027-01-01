@@ -31,8 +31,11 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 20:07 My own search added F22 to F24: graph families that the guard had not covered with incomplete rows, many rows or negative values. Suites pass: engine 849, chart 392 + 45, chart-core 232, text 145. First `cargo xtask ci quick` stopped because `shellcheck` and `actionlint` are not installed here; it runs again with both in a temporary folder.
 - 20:16 The reviewer found four faults that this branch had introduced, all reproduced and fixed: (1) a grouped figure lost its legend when rows and columns have the same names, so nothing explained the colours; (2) numbers on wide Log2 and Ln axes got 8 or 9 decimals; (3) messages about stacked bars gave the height of the stack as the value of the group; (4) broken plurals. Thinning could also drop the "0" on an axis. Four new guard tests fail without these fixes. Two older faults became F35 and F36.
 - 20:28 Two more faults from the review are reproduced: names run off the page in contingency and estimation plots (F37, fixed) and the names of very many groups overlap (F38, left for a decision). The first fix for F37 cut off axis titles, which was visible only in the drawn figures, and broke four older tests. The second one keeps every word, and no older test was changed. Suites pass: engine 855, chart 392 + 45, chart-core 232, text 145.
+- 20:29 Proof repeated with the final guard (38 tests, about 7 s): all tests that catch the 18 known bugs still fail on the old commits. The class entry is written, with the state `partial`, because names of very many rows or groups still overlap. `cargo xtask ci quick` is running on `eab49eaa9`.
 
 ## Handoff (18:43 to 18:45, kept as written)
+
+Outdated: everything listed here was done after 18:46, see the log.
 
 **State.** Work in progress: no production code is changed, and no pull request is open. The guard is in `crates/engine/tests/core_suite/honest_figures/`. It is not registered in `core_suite/main.rs`, because it still fails. `crates/engine/tests/hf_scratch/main.rs` is a temporary runner:
 
