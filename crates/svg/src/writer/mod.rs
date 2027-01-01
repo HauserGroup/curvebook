@@ -3,6 +3,7 @@
 mod format;
 mod ids;
 mod image;
+mod marker_defs;
 mod path;
 #[cfg(test)]
 mod tests;
@@ -30,7 +31,10 @@ pub use self::format::fmt_compact_f64;
 use self::format::{escape_cdata_text, escape_css_string, escape_xml, format_scalar, write_scalar};
 pub use self::ids::{sanitize_svg_id, unique_group_id};
 use self::image::{encode_rgba_png, write_raster_image_element};
-use self::path::{CompactPathWriter, write_path_element};
+use self::marker_defs::{
+    MarkerDefEntry, MarkerDefRegistry, PaintGroupState, flush_paint_group, scan_reusable_marker_defs, write_grouped_path_element,
+};
+use self::path::CompactPathWriter;
 use self::text::write_text_element;
 pub use self::validate::validate_svg_structure;
 
@@ -291,6 +295,9 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) id_prefix: String,
     pub(super) clips: ClipRegistry,
     pub(super) glyph_defs: GlyphDefRegistry,
+    pub(in crate::writer) marker_defs: MarkerDefRegistry,
+    pub(in crate::writer) paint_group: PaintGroupState,
+    pub(in crate::writer) paint_attrs_scratch: String,
     pub(super) image_assets: Vec<SvgImageAsset<'a>>,
     pub(super) image_buckets: BTreeMap<(u32, u32, u32), Vec<usize>>,
     pub(super) has_images: bool,
@@ -331,6 +338,9 @@ impl<'a> SvgRenderCtx<'a> {
             opacity_prec: prec.max(3),
             clips: ClipRegistry::with_prefix(id_prefix.clone()),
             glyph_defs: GlyphDefRegistry::with_prefix(id_prefix.clone()),
+            marker_defs: MarkerDefRegistry::with_prefix(id_prefix.clone()),
+            paint_group: PaintGroupState::Empty,
+            paint_attrs_scratch: String::with_capacity(192),
             id_prefix,
             image_assets: Vec::new(),
             image_buckets: BTreeMap::new(),
@@ -369,6 +379,7 @@ impl<'a> SvgRenderCtx<'a> {
             .body
             .len()
             .checked_add(self.defs_estimated_bytes)
+            .and_then(|n| n.checked_add(self.paint_group.pending_bytes()))
             .and_then(|n| n.checked_add(additional_bytes))
             .ok_or_else(|| SvgError::ResourceLimit { message: String::from("SVG output byte length overflows usize") })?;
         if projected > self.max_output_bytes {
@@ -862,6 +873,7 @@ fn render_svg_core(
     let estimated_body_bytes = effective_prim_count.saturating_mul(128);
     let mut ctx =
         SvgRenderCtx::new(options, typography, fallbacks, editable_font_family, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
+    scan_reusable_marker_defs(&mut ctx, scene, start_idx, &resolved_layers);
     let mut idx = start_idx;
     let mut layer_cursor = 0_usize;
     while let Some(prim) = scene.primitives.get(idx) {
@@ -873,6 +885,7 @@ fn render_svg_core(
         if let Some(layer) = resolved_layers.get(layer_cursor)
             && idx == layer.primitive_start
         {
+            flush_paint_group(&mut ctx)?;
             write_raster_image_element(&mut ctx, &layer.image)?;
             idx = layer.primitive_end;
             layer_cursor += 1;
@@ -882,12 +895,19 @@ fn render_svg_core(
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
                 if !path.is_empty() {
-                    write_path_element(&mut ctx, path, *fill, stroke.as_ref(), *clip)?;
+                    write_grouped_path_element(&mut ctx, path, *fill, stroke.as_ref(), *clip)?;
                 }
             }
-            ScenePrimitive::Text(text) => write_text_element(&mut ctx, text)?,
-            ScenePrimitive::RasterImage(raster) => write_raster_image_element(&mut ctx, raster)?,
+            ScenePrimitive::Text(text) => {
+                flush_paint_group(&mut ctx)?;
+                write_text_element(&mut ctx, text)?;
+            }
+            ScenePrimitive::RasterImage(raster) => {
+                flush_paint_group(&mut ctx)?;
+                write_raster_image_element(&mut ctx, raster)?;
+            }
             ScenePrimitive::PushClip { rect } => {
+                flush_paint_group(&mut ctx)?;
                 let clip_idx = ctx.clips.register(*rect, ctx.prec)?;
                 ctx.push_indent(0);
                 let clip_id = ctx.clips.id(clip_idx)?.to_owned();
@@ -895,8 +915,12 @@ fn render_svg_core(
                 ctx.push_newline();
                 ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
             }
-            ScenePrimitive::PopClip => pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Clip(_))),
+            ScenePrimitive::PopClip => {
+                flush_paint_group(&mut ctx)?;
+                pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Clip(_)));
+            }
             ScenePrimitive::PushGroup { id } => {
+                flush_paint_group(&mut ctx)?;
                 let scoped = format!("{}-{}", ctx.id_prefix, sanitize_svg_id(id));
                 let unique_id = unique_group_id(&mut ctx.used_group_ids, &scoped);
                 ctx.push_indent(0);
@@ -904,11 +928,15 @@ fn render_svg_core(
                 ctx.push_newline();
                 ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
             }
-            ScenePrimitive::PopGroup => pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Group(_))),
+            ScenePrimitive::PopGroup => {
+                flush_paint_group(&mut ctx)?;
+                pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Group(_)));
+            }
         }
         ctx.check_output_budget(0)?;
         idx += 1;
     }
+    flush_paint_group(&mut ctx)?;
     while ctx.open_frames.pop().is_some() {
         ctx.push_indent(0);
         ctx.body.push_str("</g>");
@@ -930,7 +958,7 @@ fn render_svg_core(
     if options.include_xml_declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     }
-    if ctx.has_images || !ctx.glyph_defs.entries.is_empty() {
+    if ctx.has_images || !ctx.glyph_defs.entries.is_empty() || !ctx.marker_defs.entries.is_empty() {
         let _ = write!(
             out,
             "<svg xmlns=\"{SVG_XMLNS}\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" width=\"{w}pt\" height=\"{h}pt\" viewBox=\"0 0 {w} {h}\">"
@@ -961,6 +989,7 @@ fn render_svg_core(
         DefsInput {
             clips: &ctx.clips.entries,
             glyph_defs: &ctx.glyph_defs.entries,
+            marker_defs: &ctx.marker_defs.entries,
             images: &ctx.image_assets,
             options,
             embedded_faces: &embedded_faces,
@@ -1011,6 +1040,7 @@ pub fn svg_embed_fonts_warning_for_faces(options: &SvgExportOptions, bundled_fon
 struct DefsInput<'a> {
     clips: &'a [ClipEntry],
     glyph_defs: &'a [GlyphDefEntry],
+    marker_defs: &'a [MarkerDefEntry],
     images: &'a [SvgImageAsset<'a>],
     options: &'a SvgExportOptions,
     embedded_faces: &'a [EmbeddedSvgFontFace<'a>],
@@ -1019,8 +1049,8 @@ struct DefsInput<'a> {
 }
 
 fn write_defs(out: &mut String, input: DefsInput<'_>) -> Result<(), SvgError> {
-    let DefsInput { clips, glyph_defs, images, options, embedded_faces, trailing_bytes, max_output_bytes } = input;
-    if clips.is_empty() && glyph_defs.is_empty() && images.is_empty() && embedded_faces.is_empty() {
+    let DefsInput { clips, glyph_defs, marker_defs, images, options, embedded_faces, trailing_bytes, max_output_bytes } = input;
+    if clips.is_empty() && glyph_defs.is_empty() && marker_defs.is_empty() && images.is_empty() && embedded_faces.is_empty() {
         return Ok(());
     }
 
@@ -1037,6 +1067,9 @@ fn write_defs(out: &mut String, input: DefsInput<'_>) -> Result<(), SvgError> {
     }
     for glyph in glyph_defs {
         let _ = write!(out, "{indent2}<path id=\"{}\" d=\"{}\"/>{nl}", glyph.id, glyph.d);
+    }
+    for marker in marker_defs {
+        let _ = write!(out, "{indent2}<path id=\"{}\" d=\"{}\"/>{nl}", marker.id, marker.d);
     }
     for asset in images {
         let _ = write!(out, "{indent2}<symbol id=\"{}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\">{nl}", asset.id);

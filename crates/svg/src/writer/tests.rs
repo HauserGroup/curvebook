@@ -671,3 +671,529 @@ fn svg_embedded_font_face_subsets_ttf_with_format_and_unicode_range() {
         );
     }
 }
+
+#[test]
+fn marker_defs_promote_repeated_markers_keep_two_cmd_lines_inline_and_avoid_group_opacity() {
+    use curvebook_chart::{
+        ChartScene, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor, build_marker_path,
+    };
+    use curvebook_palette::{MarkerShape, Rgba8};
+    use curvebook_text::RichText;
+
+    use crate::{SvgExportOptions, render_svg, validate_svg_structure};
+
+    let mut scene = ChartScene::new("svg-r42-4-unit", "Marker Defs Unit", 320.0, 200.0, None);
+    let plot_clip = RectPt::new(20.0, 20.0, 280.0, 160.0);
+
+    // 1. Repeated translucent circles: must promote to `<defs><path id="cb-...-m0" .../>`,
+    //    group into a single `<g fill="..." fill-opacity="..." stroke="..." stroke-opacity="..." clip-path="...">`
+    //    WITHOUT ever emitting group `opacity="..."`.
+    let fill = Some(FillPaint::solid(Rgba8::rgba(0, 114, 178, 128)));
+    let stroke = Some(StrokePaint::solid(Rgba8::rgba(213, 94, 0, 192), 1.0));
+    for i in 0..5u32 {
+        let cx = 40.0 + f64::from(i) * 20.0;
+        let cy = 60.0 + f64::from(i) * 10.0;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: build_marker_path(PointPt::new(cx, cy), 3.0, MarkerShape::Circle),
+            fill,
+            stroke,
+            clip: Some(plot_clip),
+        });
+    }
+
+    // 2. Interleaved Text must flush/close the open paint `<g>`.
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Mid"),
+        anchor_pt: PointPt::new(100.0, 100.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 9.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // 3. Repeated 2-command error-bar / tick line segments must stay inline as `<path d="..."/>`
+    //    inside a paint `<g>` and NEVER promote into `<defs>`.
+    scene.push_group("error-bars");
+    for i in 0..4u32 {
+        let x = 50.0 + f64::from(i) * 30.0;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(x, 80.0), PointPt::new(x, 120.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: Some(plot_clip),
+        });
+    }
+    scene.pop_group();
+
+    // 4. Singleton path with unique style must NOT wrap in an anonymous `<g>`.
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 10.0), PointPt::new(30.0, 10.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(12, 120, 45), 2.0)),
+        clip: None,
+    });
+
+    let svg = render_svg(&scene, &SvgExportOptions::default()).expect("render r42.4 unit svg");
+    validate_svg_structure(&svg).expect("valid r42.4 unit svg");
+
+    assert!(svg.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""), "promoted marker defs must emit xmlns:xlink:\n{svg}");
+    assert!(!svg.contains("<symbol"), "marker defs must use <path>, never <symbol>:\n{svg}");
+    assert!(!svg.contains(" opacity=\""), "paint <g> must never emit group opacity=:\n{svg}");
+    assert!(svg.contains("fill-opacity=\"0.502\"") && svg.contains("stroke-opacity=\"0.753\""), "must hoist fill/stroke-opacity separately:\n{svg}");
+    assert_eq!(svg.matches("-m0\"").count(), 1 + 10, "1 def id + 5*2 hrefs (xlink:href + href) for 5 circles:\n{svg}");
+    assert_eq!(svg.matches("<use ").count(), 5, "expected 5 <use> circle stamps:\n{svg}");
+    // 1 def <path> + 4 inline error-bar <path>s + 1 singleton <path> = 6 <path> elements.
+    assert_eq!(svg.matches("<path ").count(), 6, "2-cmd lines must stay inline <path>:\n{svg}");
+    assert!(
+        svg.contains("stroke=\"#0C782D\" stroke-width=\"2\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"/>"),
+        "singleton must remain inline:\n{svg}"
+    );
+}
+
+#[test]
+fn marker_defs_respect_output_byte_and_path_command_budgets() {
+    use curvebook_chart::{ChartScene, FillPaint, PointPt, ScenePrimitive, build_marker_path};
+    use curvebook_palette::{MarkerShape, Rgba8};
+
+    use super::{MAX_SVG_PATH_COMMANDS, SvgError, SvgExportOptions, render_svg_with_limits};
+
+    let mut small_budget_scene = ChartScene::new("svg-mdef-budget", "Marker Budget", 200.0, 200.0, None);
+    for i in 0..40u32 {
+        small_budget_scene.primitives.push(ScenePrimitive::Path {
+            path: build_marker_path(PointPt::new(10.0 + f64::from(i) * 4.0, 50.0), 3.0, MarkerShape::Circle),
+            fill: Some(FillPaint::solid(Rgba8::rgb(0, 114, 178))),
+            stroke: None,
+            clip: None,
+        });
+    }
+    let err = render_svg_with_limits(&small_budget_scene, &SvgExportOptions::default(), &[], 400).expect_err("must enforce tight byte budget");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "expected ResourceLimit, got {err:?}");
+
+    // Even when markers reuse `<defs>`, cumulative `MAX_SVG_PATH_COMMANDS` must remain strictly enforced.
+    let mut cmd_scene = ChartScene::new("svg-mdef-cmds", "Marker Cmds", 200.0, 200.0, None);
+    let circle = build_marker_path(PointPt::new(20.0, 20.0), 3.0, MarkerShape::Circle);
+    let cmds_per_circle = circle.commands.len();
+    let count = (MAX_SVG_PATH_COMMANDS / cmds_per_circle) + 1;
+    let prim = ScenePrimitive::Path { path: circle, fill: Some(FillPaint::solid(Rgba8::BLACK)), stroke: None, clip: None };
+    cmd_scene.primitives.resize(count, prim);
+    let err =
+        render_svg_with_limits(&cmd_scene, &SvgExportOptions::default(), &[], 64 * 1024 * 1024).expect_err("must enforce MAX_SVG_PATH_COMMANDS");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "expected ResourceLimit on path commands, got {err:?}");
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ParsedPathSeg {
+    M(f64, f64),
+    L(f64, f64),
+    Q(f64, f64, f64, f64),
+    C(f64, f64, f64, f64, f64, f64),
+    Z,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PaintState {
+    fill: Option<String>,
+    fill_opacity: Option<String>,
+    fill_rule: Option<String>,
+    stroke: Option<String>,
+    stroke_opacity: Option<String>,
+    stroke_width: Option<String>,
+    stroke_dasharray: Option<String>,
+    stroke_linecap: Option<String>,
+    stroke_linejoin: Option<String>,
+    clip_path: Option<String>,
+}
+
+impl PaintState {
+    fn apply_attrs(&mut self, attrs: &std::collections::HashMap<String, String>) {
+        for (dst, key) in [
+            (&mut self.fill, "fill"),
+            (&mut self.fill_opacity, "fill-opacity"),
+            (&mut self.fill_rule, "fill-rule"),
+            (&mut self.stroke, "stroke"),
+            (&mut self.stroke_opacity, "stroke-opacity"),
+            (&mut self.stroke_width, "stroke-width"),
+            (&mut self.stroke_dasharray, "stroke-dasharray"),
+            (&mut self.stroke_linecap, "stroke-linecap"),
+            (&mut self.stroke_linejoin, "stroke-linejoin"),
+            (&mut self.clip_path, "clip-path"),
+        ] {
+            if let Some(v) = attrs.get(key) {
+                *dst = Some(v.clone());
+            }
+        }
+    }
+}
+
+struct ReconstructedShape {
+    segs: Vec<ParsedPathSeg>,
+    paint: PaintState,
+    clip_rect: Option<curvebook_chart::RectPt>,
+}
+
+fn parse_svg_d_to_abs_segs(d: &str, dx: f64, dy: f64) -> Vec<ParsedPathSeg> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in d.chars() {
+        if matches!(ch, 'M' | 'L' | 'H' | 'h' | 'V' | 'v' | 'Q' | 'C' | 'Z') {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            tokens.push(ch.to_string());
+        } else if ch.is_ascii_whitespace() || ch == ',' {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    let (mut out, mut cx, mut cy, mut sx, mut sy, mut i) = (Vec::new(), 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0_usize);
+    let num = |toks: &[String], idx: usize| toks[idx].parse::<f64>().expect("numeric path token");
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "M" => {
+                (cx, cy) = (num(&tokens, i + 1), num(&tokens, i + 2));
+                (sx, sy) = (cx, cy);
+                out.push(ParsedPathSeg::M(cx + dx, cy + dy));
+                i += 3;
+            }
+            "L" => {
+                (cx, cy) = (num(&tokens, i + 1), num(&tokens, i + 2));
+                out.push(ParsedPathSeg::L(cx + dx, cy + dy));
+                i += 3;
+            }
+            "H" | "h" => {
+                let v = num(&tokens, i + 1);
+                cx = if tokens[i] == "h" { cx + v } else { v };
+                out.push(ParsedPathSeg::L(cx + dx, cy + dy));
+                i += 2;
+            }
+            "V" | "v" => {
+                let v = num(&tokens, i + 1);
+                cy = if tokens[i] == "v" { cy + v } else { v };
+                out.push(ParsedPathSeg::L(cx + dx, cy + dy));
+                i += 2;
+            }
+            "Q" => {
+                let (qx, qy) = (num(&tokens, i + 1), num(&tokens, i + 2));
+                (cx, cy) = (num(&tokens, i + 3), num(&tokens, i + 4));
+                out.push(ParsedPathSeg::Q(qx + dx, qy + dy, cx + dx, cy + dy));
+                i += 5;
+            }
+            "C" => {
+                let (c1x, c1y, c2x, c2y) = (num(&tokens, i + 1), num(&tokens, i + 2), num(&tokens, i + 3), num(&tokens, i + 4));
+                (cx, cy) = (num(&tokens, i + 5), num(&tokens, i + 6));
+                out.push(ParsedPathSeg::C(c1x + dx, c1y + dy, c2x + dx, c2y + dy, cx + dx, cy + dy));
+                i += 7;
+            }
+            "Z" => {
+                (cx, cy) = (sx, sy);
+                out.push(ParsedPathSeg::Z);
+                i += 1;
+            }
+            other => panic!("unexpected path command `{other}` in `{d}`"),
+        }
+    }
+    out
+}
+
+fn reconstruct_svg_shapes(svg: &str) -> (Vec<ReconstructedShape>, usize, usize) {
+    use std::collections::{HashMap, HashSet};
+
+    use curvebook_chart::RectPt;
+    use quick_xml::events::Event;
+    use quick_xml::{Reader as XmlReader, XmlVersion};
+
+    let mut reader = XmlReader::from_str(svg);
+    let mut in_defs = false;
+    let mut current_clip_id: Option<String> = None;
+    let mut defs_paths: HashMap<String, String> = HashMap::new();
+    let mut defs_clips: HashMap<String, RectPt> = HashMap::new();
+    let mut all_ids: HashSet<String> = HashSet::new();
+    let mut paint_stack: Vec<PaintState> = vec![PaintState::default()];
+    let mut shapes = Vec::new();
+    let mut use_count = 0_usize;
+
+    let parse_attrs = |e: &quick_xml::events::BytesStart<'_>| -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        for raw in e.attributes().flatten() {
+            let k = raw.key.as_ref().to_owned();
+            let v = raw.normalized_value(XmlVersion::Implicit1_0).expect("attr value").into_owned();
+            map.insert(k, v);
+        }
+        map
+    };
+
+    loop {
+        match reader.read_event().expect("parse xml") {
+            Event::Start(e) => {
+                let tag = e.name().as_ref().to_owned();
+                let attrs = parse_attrs(&e);
+                if let Some(id) = attrs.get("id") {
+                    assert!(all_ids.insert(id.clone()), "duplicate SVG id `{id}`");
+                }
+                match tag.as_str() {
+                    "defs" => in_defs = true,
+                    "clipPath" if in_defs => current_clip_id = attrs.get("id").cloned(),
+                    "g" if !in_defs => {
+                        assert!(!attrs.contains_key("opacity"), "paint/group <g> must NEVER emit group opacity=: {attrs:?}");
+                        let mut next = paint_stack.last().cloned().unwrap_or_default();
+                        next.apply_attrs(&attrs);
+                        paint_stack.push(next);
+                    }
+                    _ => {}
+                }
+            }
+            Event::Empty(e) => {
+                let tag = e.name().as_ref().to_owned();
+                let attrs = parse_attrs(&e);
+                if let Some(id) = attrs.get("id") {
+                    assert!(all_ids.insert(id.clone()), "duplicate SVG id `{id}`");
+                }
+                if in_defs {
+                    if tag == "path" {
+                        defs_paths.insert(attrs["id"].clone(), attrs["d"].clone());
+                    } else if tag == "rect"
+                        && let Some(cid) = &current_clip_id
+                    {
+                        defs_clips.insert(
+                            cid.clone(),
+                            RectPt::new(
+                                attrs["x"].parse().expect("clip x"),
+                                attrs["y"].parse().expect("clip y"),
+                                attrs["width"].parse().expect("clip w"),
+                                attrs["height"].parse().expect("clip h"),
+                            ),
+                        );
+                    }
+                } else if tag == "path" || tag == "use" {
+                    let mut eff = paint_stack.last().cloned().unwrap_or_default();
+                    eff.apply_attrs(&attrs);
+                    let clip_rect = eff
+                        .clip_path
+                        .as_deref()
+                        .and_then(|s| s.strip_prefix("url(#").and_then(|t| t.strip_suffix(')')))
+                        .map(|cid| *defs_clips.get(cid).unwrap_or_else(|| panic!("dangling clip-path #{cid}")));
+                    let segs = if tag == "path" {
+                        parse_svg_d_to_abs_segs(&attrs["d"], 0.0, 0.0)
+                    } else {
+                        use_count += 1;
+                        assert_eq!(attrs.get("xlink:href"), attrs.get("href"), "<use> xlink:href and href must match");
+                        let target_id = attrs["href"].strip_prefix('#').expect("<use> href must start with #");
+                        let local_d = defs_paths.get(target_id).unwrap_or_else(|| panic!("dangling <use> ref #{target_id}"));
+                        let ux: f64 = attrs.get("x").map_or(0.0, |v| v.parse().expect("use x"));
+                        let uy: f64 = attrs.get("y").map_or(0.0, |v| v.parse().expect("use y"));
+                        parse_svg_d_to_abs_segs(local_d, ux, uy)
+                    };
+                    shapes.push(ReconstructedShape { segs, paint: eff, clip_rect });
+                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                "defs" => in_defs = false,
+                "clipPath" => current_clip_id = None,
+                "g" if !in_defs => {
+                    let _ = paint_stack.pop();
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    (shapes, defs_paths.len(), use_count)
+}
+
+#[test]
+fn svg_marker_defs_and_paint_grouping_structural_equivalence_across_shapes_and_styles() {
+    use curvebook_chart::{
+        ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint,
+        TextAnchor, emit_marker,
+    };
+    use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, OKABE_ITO_BLUE, OKABE_ITO_VERMILION, Rgba8};
+    use curvebook_text::RichText;
+
+    use crate::{SvgExportOptions, render_svg, validate_svg_structure};
+
+    let mut scene = ChartScene::new("r42-4-equiv", "Structural Equivalence", 400.0, 320.0, Some(Rgba8::WHITE));
+    let plot_clip = RectPt::new(30.0, 20.0, 340.0, 260.0);
+
+    let circle_style = MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Filled,
+        size_pt: 6.0,
+        fill_color: OKABE_ITO_BLUE.with_alpha(140),
+        stroke_color: Rgba8::rgba(20, 30, 40, 200),
+        stroke_width_pt: 1.25,
+    };
+    for i in 0..8u32 {
+        emit_marker(&mut scene.primitives, PointPt::new(50.123 + f64::from(i) * 19.37, 45.678 + f64::from(i) * 7.11), &circle_style, Some(plot_clip));
+    }
+
+    let diamond_style = MarkerStyle {
+        shape: MarkerShape::Diamond,
+        fill_mode: MarkerFillMode::Filled,
+        size_pt: 7.0,
+        fill_color: OKABE_ITO_VERMILION,
+        stroke_color: Rgba8::BLACK,
+        stroke_width_pt: 0.75,
+    };
+    for i in 0..6u32 {
+        emit_marker(
+            &mut scene.primitives,
+            PointPt::new(60.5 + f64::from(i) * 23.25, 110.25 + f64::from(i % 3) * 12.125),
+            &diamond_style,
+            Some(plot_clip),
+        );
+    }
+
+    let star_style = MarkerStyle {
+        shape: MarkerShape::Star,
+        fill_mode: MarkerFillMode::Open,
+        size_pt: 8.0,
+        fill_color: Rgba8::BLACK,
+        stroke_color: Rgba8::rgba(0, 158, 115, 180),
+        stroke_width_pt: 1.0,
+    };
+    for i in 0..6u32 {
+        emit_marker(&mut scene.primitives, PointPt::new(70.0 + f64::from(i) * 28.4, 165.3 + f64::from(i) * 4.2), &star_style, Some(plot_clip));
+    }
+
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Barrier"),
+        anchor_pt: PointPt::new(200.0, 20.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 9.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    scene.primitives.push(ScenePrimitive::PushClip { rect: plot_clip });
+    for i in 0..3u32 {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(50.0 + f64::from(i) * 40.0, 200.0, 12.0, 12.0)),
+            fill: Some(FillPaint { color: Rgba8::rgba(230, 159, 0, 160), fill_rule: FillRule::EvenOdd }),
+            stroke: Some(StrokePaint { color: Rgba8::BLACK, width_pt: 1.5, dash: LineDashStyle::Dashed, cap: LineCap::Round, join: LineJoin::Bevel }),
+            clip: None,
+        });
+    }
+    scene.primitives.push(ScenePrimitive::PopClip);
+
+    for (idx, mode) in
+        [MarkerFillMode::SemiFilledTop, MarkerFillMode::SemiFilledBottom, MarkerFillMode::SemiFilledLeft, MarkerFillMode::SemiFilledRight]
+            .into_iter()
+            .enumerate()
+    {
+        let sf_style = MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: mode,
+            size_pt: 6.0,
+            fill_color: OKABE_ITO_BLUE,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 1.0,
+        };
+        for j in 0..3u32 {
+            emit_marker(&mut scene.primitives, PointPt::new(60.0 + (idx as f64) * 70.0 + f64::from(j) * 18.0, 240.0), &sf_style, Some(plot_clip));
+        }
+    }
+
+    let expected_paths: Vec<_> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill, stroke, clip } => {
+                let af = fill.filter(|f| f.color.a > 0);
+                let ast = stroke.as_ref().filter(|s| s.color.a > 0 && s.width_pt > 0.0);
+                (!path.is_empty() && (af.is_some() || ast.is_some())).then_some((path, af, ast, *clip))
+            }
+            _ => None,
+        })
+        .collect();
+
+    for precision in [2_u8, 3_u8] {
+        // Exact origin translation bounds drift to <= 0.5 * 10^-prec (origin) + 0.5 * 10^-prec (local vertex) = 1.0 * 10^-prec.
+        let tol = 10.0_f64.powi(-i32::from(precision)) + 1e-9;
+        for pretty in [true, false] {
+            let svg = render_svg(&scene, &SvgExportOptions { precision, pretty, ..SvgExportOptions::default() }).expect("render equiv svg");
+            validate_svg_structure(&svg).expect("valid equiv svg");
+
+            let (reconstructed, def_count, use_count) = reconstruct_svg_shapes(&svg);
+            assert_eq!(def_count, 2, "expected exactly 2 promoted defs (1 Circle + 1 Star, got {def_count})");
+            assert_eq!(use_count, 8 + 6 + 24, "expected all 38 Circle/Star/SemiFilled instances to emit <use> (got {use_count})");
+            assert_eq!(reconstructed.len(), expected_paths.len(), "shape count mismatch (prec={precision}, pretty={pretty})");
+
+            for (shape_idx, ((exp_path, exp_fill, exp_stroke, exp_clip), got)) in expected_paths.iter().zip(reconstructed.iter()).enumerate() {
+                match exp_fill {
+                    Some(f) => {
+                        assert_eq!(got.paint.fill.as_deref(), Some(f.color.to_hex_rgb().as_str()), "shape {shape_idx} fill");
+                        if f.color.a < u8::MAX {
+                            let op: f64 = got.paint.fill_opacity.as_deref().expect("fill-opacity").parse().expect("f64");
+                            assert!((op - f64::from(f.color.a) / 255.0).abs() <= 0.001, "shape {shape_idx} fill-opacity");
+                        } else {
+                            assert!(got.paint.fill_opacity.is_none(), "shape {shape_idx} unexpected fill-opacity");
+                        }
+                        if f.fill_rule == FillRule::EvenOdd {
+                            assert_eq!(got.paint.fill_rule.as_deref(), Some("evenodd"), "shape {shape_idx} fill-rule");
+                        }
+                    }
+                    None => assert_eq!(got.paint.fill.as_deref(), Some("none"), "shape {shape_idx} fill=none"),
+                }
+                match exp_stroke {
+                    Some(st) => {
+                        assert_eq!(got.paint.stroke.as_deref(), Some(st.color.to_hex_rgb().as_str()), "shape {shape_idx} stroke");
+                        let sw: f64 = got.paint.stroke_width.as_deref().expect("stroke-width").parse().expect("f64");
+                        assert!((sw - st.width_pt).abs() <= 1e-3, "shape {shape_idx} stroke-width");
+                        if st.color.a < u8::MAX {
+                            let op: f64 = got.paint.stroke_opacity.as_deref().expect("stroke-opacity").parse().expect("f64");
+                            assert!((op - f64::from(st.color.a) / 255.0).abs() <= 0.001, "shape {shape_idx} stroke-opacity");
+                        } else {
+                            assert!(got.paint.stroke_opacity.is_none(), "shape {shape_idx} unexpected stroke-opacity");
+                        }
+                    }
+                    None => assert_eq!(got.paint.stroke.as_deref(), Some("none"), "shape {shape_idx} stroke=none"),
+                }
+                if let Some(ec) = exp_clip {
+                    let gc = got.clip_rect.unwrap_or_else(|| panic!("shape {shape_idx} missing clip_rect"));
+                    assert!(
+                        (gc.x - ec.x).abs() <= tol
+                            && (gc.y - ec.y).abs() <= tol
+                            && (gc.width - ec.width).abs() <= tol
+                            && (gc.height - ec.height).abs() <= tol,
+                        "shape {shape_idx} clip mismatch: exp={ec:?}, got={gc:?}"
+                    );
+                }
+                assert_eq!(got.segs.len(), exp_path.commands.len(), "shape {shape_idx} cmd len mismatch");
+                for (ci, (ecmd, gseg)) in exp_path.commands.iter().zip(got.segs.iter()).enumerate() {
+                    match (*ecmd, gseg) {
+                        (PathCmd::MoveTo(p), &ParsedPathSeg::M(gx, gy)) | (PathCmd::LineTo(p), &ParsedPathSeg::L(gx, gy)) => {
+                            assert!((gx - p.x).abs() <= tol && (gy - p.y).abs() <= tol, "shape {shape_idx} cmd {ci} coord drift");
+                        }
+                        (PathCmd::QuadTo { control, to }, &ParsedPathSeg::Q(q1, q2, tx, ty)) => {
+                            assert!(
+                                (q1 - control.x).abs() <= tol
+                                    && (q2 - control.y).abs() <= tol
+                                    && (tx - to.x).abs() <= tol
+                                    && (ty - to.y).abs() <= tol
+                            );
+                        }
+                        (PathCmd::CubicTo { c1, c2, to }, &ParsedPathSeg::C(x1, y1, x2, y2, tx, ty)) => {
+                            assert!(
+                                (x1 - c1.x).abs() <= tol
+                                    && (y1 - c1.y).abs() <= tol
+                                    && (x2 - c2.x).abs() <= tol
+                                    && (y2 - c2.y).abs() <= tol
+                                    && (tx - to.x).abs() <= tol
+                                    && (ty - to.y).abs() <= tol,
+                                "shape {shape_idx} cmd {ci} cubic drift"
+                            );
+                        }
+                        (PathCmd::Close, &ParsedPathSeg::Z) => {}
+                        other => panic!("shape {shape_idx} cmd {ci} kind mismatch: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+}

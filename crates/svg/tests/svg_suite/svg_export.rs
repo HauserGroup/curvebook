@@ -857,7 +857,9 @@ fn svg_clip_registry_dedups_negative_zero_rounding_and_scales_deterministically(
     let dedup_svg = render_svg(&dedup_scene, &opts_p2).expect("render dedup svg");
     validate_svg_structure(&dedup_svg).expect("valid dedup svg");
     assert_eq!(dedup_svg.matches("<clipPath ").count(), 2, "expected 2 deduplicated clipPaths:\n{dedup_svg}");
-    assert_eq!(dedup_svg.matches("clip-path=\"url(#").count(), 4);
+    // Consecutive identical-paint paths sharing each deduplicated clip are hoisted into 2 `<g clip-path="...">` wrappers covering all 4 `<path>`s.
+    assert_eq!(dedup_svg.matches("clip-path=\"url(#").count(), 2, "expected 2 hoisted clip-path <g> wrappers:\n{dedup_svg}");
+    assert_eq!(dedup_svg.matches("<path ").count(), 4, "all 4 clipped line paths must still be emitted:\n{dedup_svg}");
 
     // 2. 500 distinct clip rects referenced twice each emit 500 deterministic `<clipPath>` entries in order.
     let mut many_scene = ChartScene::new("clip-many", "Many Clips", 600.0, 600.0, None);
@@ -1124,4 +1126,75 @@ fn svg_transparent_bg_does_not_stall_layer_cursor_when_layer_starts_before_start
     validate_svg_structure(&svg).expect("valid SVG");
     assert!(svg.contains("<image "), "subsequent raster layer must still be rasterized: {svg}");
     assert_eq!(svg.matches("<path ").count(), 0, "skipped bg + rasterized markers must emit 0 vector <path>s: {svg}");
+}
+
+#[test]
+fn svg_ten_thousand_point_scatter_achieves_large_size_reduction_and_valid_refs() {
+    use std::collections::HashSet;
+
+    use curvebook_chart::emit_marker;
+    use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle};
+
+    let plot_clip = RectPt::new(40.0, 20.0, 420.0, 280.0);
+    let mut scene = ChartScene::new("r42-4-10k-scatter", "10k Scatter", 500.0, 340.0, Some(Rgba8::WHITE));
+    let marker = MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Filled,
+        size_pt: 5.0,
+        fill_color: OKABE_ITO_BLUE,
+        stroke_color: Rgba8::BLACK,
+        stroke_width_pt: 0.75,
+    };
+    let n = 10_000_usize;
+    for i in 0..n {
+        let t = (i as f64) / (n as f64);
+        let x = 45.0 + ((i * 73) % 410) as f64 + t * 0.9;
+        let y = 25.0 + ((i * 137) % 270) as f64 + (t * 17.0).sin() * 0.4;
+        emit_marker(&mut scene.primitives, PointPt::new(x, y), &marker, Some(plot_clip));
+    }
+
+    let opts = SvgExportOptions { rasterize_layers: false, ..SvgExportOptions::default() };
+    let grouped_svg = render_svg(&scene, &opts).expect("render 10k grouped svg");
+    validate_svg_structure(&grouped_svg).expect("valid 10k grouped svg");
+    assert!(grouped_svg.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""));
+    assert!(!grouped_svg.contains("<symbol"), "marker defs must use <path>, not <symbol>");
+
+    // Verify every id="..." is strictly unique and every #href / url(#...) resolves to a defined ID.
+    let mut ids = HashSet::new();
+    for chunk in grouped_svg.split(" id=\"").skip(1) {
+        let id = chunk.split('"').next().expect("closing quote");
+        assert!(ids.insert(id.to_owned()), "duplicate SVG id `{id}`");
+    }
+    for chunk in grouped_svg.split("href=\"#").skip(1) {
+        let target = chunk.split('"').next().expect("closing quote");
+        assert!(ids.contains(target), "dangling href #{target}");
+    }
+    for chunk in grouped_svg.split("url(#").skip(1) {
+        let target = chunk.split(')').next().expect("closing paren");
+        assert!(ids.contains(target), "dangling clip-path url(#{target})");
+    }
+
+    // Measure ungrouped equivalent by rendering one isolated marker path.
+    let mut single_scene = ChartScene::new("r42-4-10k-single", "10k Single", 500.0, 340.0, Some(Rgba8::WHITE));
+    emit_marker(&mut single_scene.primitives, PointPt::new(123.456, 178.901), &marker, Some(plot_clip));
+    let single_svg = render_svg(&single_scene, &opts).expect("render single marker svg");
+    let single_path_line_len = single_svg.lines().find(|l| l.contains("fill=\"#0072B2\"")).expect("marker path line").len() + 1;
+    let est_ungrouped_bytes = single_path_line_len * n;
+
+    let use_count = grouped_svg.matches("<use ").count();
+    let def_count = grouped_svg.matches("<path id=\"").count();
+    assert_eq!(use_count, n, "all 10,000 identical circles should reuse <defs> (got {use_count})");
+    assert_eq!(def_count, 1, "10,000 identical circles should collapse into exactly 1 <defs> path (got {def_count})");
+
+    let ratio = (est_ungrouped_bytes as f64) / (grouped_svg.len() as f64);
+    assert!(
+        ratio >= 3.5,
+        "expected >= 3.5x SVG byte reduction on 10,000-point scatter (est ungrouped={est_ungrouped_bytes} B, grouped={} B, ratio={ratio:.2}x)",
+        grouped_svg.len()
+    );
+
+    let compact_opts = SvgExportOptions { pretty: false, rasterize_layers: false, ..SvgExportOptions::default() };
+    let compact_svg = render_svg(&scene, &compact_opts).expect("render 10k compact svg");
+    validate_svg_structure(&compact_svg).expect("valid 10k compact svg");
+    assert!(compact_svg.len() < grouped_svg.len(), "pretty=false must be even smaller than pretty=true");
 }
