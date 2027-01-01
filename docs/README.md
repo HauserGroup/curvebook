@@ -45,7 +45,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Licences](licences.md) | Dependency and asset licence policy (contributor credits live in [CONTRIBUTING.md](../CONTRIBUTING.md#6-licensing-attribution--security)) |
 | [Integrated development plan](development-plan.md) | Start here for the release boundary, parallel claims and evidence shared by science, desktop and figures. |
 | [Capability specifications](specs/README.md) | Prospective clean-room capability specifications (`Before 1.0` / `After 1.0` binary scope), U13/DP2.5 admission test, and explicit product boundaries & non-goals (distinct from as-built `implementation/` references and the claimable [`ROADMAP.md`](ROADMAP.md) PR queue) |
-| Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), [GUI layout specification](implementation/gui-layout-spec.md), and [scripting and automation](implementation/scripting-and-automation.md) |
+| Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), [GUI layout specification](implementation/gui-layout-spec.md), [scripting and automation](implementation/scripting-and-automation.md), and [desktop, interop & editor engineering notes](implementation/desktop-and-interop-notes.md) |
 
 ## Status & evidence
 
