@@ -180,19 +180,29 @@ fn export_fidelity_cropped_raster_preflight_matches_the_saved_figure() {
     let id = SheetId::new("publication");
     doc.add_layout_sheet(LayoutSheet::new(id.clone(), "Publication", spec).expect("layout")).expect("add layout");
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let state = &mut app.canvas_dialogs.export_figure;
-    state.format = ExportFigureFormat::Png;
-    state.crop_to_content = true;
-    state.dpi = 144;
-    state.set_width_preserving_aspect(140, 576.0 / 432.0);
-    let dimensions = (state.width_px, state.height_px);
+    for (width_px, warns_about_text) in [(140, false), (20, true)] {
+        let state = &mut app.canvas_dialogs.export_figure;
+        state.format = ExportFigureFormat::Png;
+        state.crop_to_content = true;
+        state.dpi = 144;
+        state.set_width_preserving_aspect(width_px, 576.0 / 432.0);
+        let dimensions = (state.width_px, state.height_px);
 
-    let issues = collect_export_preflight_issues(&Context::default(), &app, &[(id.clone(), dimensions)], false, 144);
-    let (command, params) = export_figure_command_and_params_at_size(&app, true, &id, dimensions);
-    let exported = app.execute_command(command, params).expect("export layout");
-    let png_height = exported.payload["height_px"].as_u64().expect("raster height");
-    assert!(png_height > 3 * u64::from(dimensions.1), "fixture needs a substantially taller crop: {png_height}");
-    let reports_small_text = |text: &str| text.contains("min_font_size");
-    assert!(!exported.warnings.iter().any(|message| reports_small_text(message)), "the actual PNG is legible: {:?}", exported.warnings);
-    assert!(!issues.iter().any(|(code, _)| reports_small_text(code)), "preflight warned about small text that the export preserves: {issues:?}");
+        let issues = collect_export_preflight_issues(&Context::default(), &app, &[(id.clone(), dimensions)], false, 144);
+        let (command, params) = export_figure_command_and_params_at_size(&app, true, &id, dimensions);
+        let exported = app.execute_command(command, params).expect("export layout");
+        let png_height = exported.payload["height_px"].as_u64().expect("raster height");
+        assert!(png_height > 3 * u64::from(dimensions.1), "fixture needs a substantially taller crop: {png_height}");
+        assert_eq!(
+            exported.warnings.iter().any(|message| message.starts_with("min_font_size:")),
+            warns_about_text,
+            "small-type warning in the saved PNG at {width_px} px: {:?}",
+            exported.warnings
+        );
+        assert_eq!(
+            issues.iter().any(|(code, _)| code == "min_font_size"),
+            warns_about_text,
+            "small-type warning in preflight at {width_px} px: {issues:?}"
+        );
+    }
 }
