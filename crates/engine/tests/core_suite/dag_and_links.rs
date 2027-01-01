@@ -725,21 +725,7 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
                 && !lin.tabs.is_empty()
                 && !lin.fitted_curves.is_empty()
         );
-        let pw = (0, 1, "A".into(), "B".into(), Some(1.0), 0.01, false, true);
-        lin.pairwise_comparisons.push(PairwiseComparisonRecord {
-            group_a: pw.0,
-            group_b: pw.1,
-            label_a: pw.2,
-            label_b: pw.3,
-            estimate_diff: pw.4,
-            raw_p_or_q: pw.5,
-            is_fdr_q: pw.6,
-            significant: pw.7,
-            ci_lower: None,
-            ci_upper: None,
-            ci_coverage: None,
-            standard_error: None,
-        });
+        lin.pairwise_comparisons.push(PairwiseComparisonRecord::unestimated((0, 1), ("A".into(), "B".into()), Some(1.0), 0.01, false, true));
         lin.checklist.push(ChecklistItem {
             assumption: "Stale item".into(),
             status: ChecklistStatus::Pass,

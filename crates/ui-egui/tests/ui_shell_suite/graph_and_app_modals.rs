@@ -715,20 +715,7 @@ fn aud_10_13_31_and_13_16_17_format_axes_overlays_and_heatmap_graph_modals() -> 
 // ===========================================================================
 
 fn pw_rec(a: usize, b: usize, diff: f64, p: f64, sig: bool) -> PairwiseComparisonRecord {
-    PairwiseComparisonRecord {
-        group_a: a,
-        group_b: b,
-        label_a: format!("G{a}"),
-        label_b: format!("G{b}"),
-        estimate_diff: Some(diff),
-        raw_p_or_q: p,
-        is_fdr_q: false,
-        significant: sig,
-        ci_lower: None,
-        ci_upper: None,
-        ci_coverage: None,
-        standard_error: None,
-    }
+    PairwiseComparisonRecord::unestimated((a, b), (format!("G{a}"), format!("G{b}")), Some(diff), p, false, sig)
 }
 
 fn cell_f64(cell: &ResultCell) -> f64 {

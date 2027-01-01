@@ -116,19 +116,15 @@ fn make_full_project_app() -> Result<UiApp, Box<dyn std::error::Error>> {
                 remediation: None,
             }];
             rs.pairwise_comparisons = (0..7)
-                .map(|i| PairwiseComparisonRecord {
-                    group_a: 0,
-                    group_b: (i % 2) + 1,
-                    label_a: String::from("Control"),
-                    label_b: format!("Dose {}", i + 1),
-                    estimate_diff: Some(2.5 + i as f64),
-                    raw_p_or_q: 0.004,
-                    is_fdr_q: false,
-                    significant: true,
-                    ci_lower: None,
-                    ci_upper: None,
-                    ci_coverage: None,
-                    standard_error: None,
+                .map(|i| {
+                    PairwiseComparisonRecord::unestimated(
+                        (0, (i % 2) + 1),
+                        ("Control".into(), format!("Dose {}", i + 1)),
+                        Some(2.5 + i as f64),
+                        0.004,
+                        false,
+                        true,
+                    )
                 })
                 .collect();
             rs.tabs = vec![
