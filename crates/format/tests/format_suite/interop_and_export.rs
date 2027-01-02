@@ -42,9 +42,8 @@ fn xml_parser_handles_bom_comments_cdata_entities_and_security_bounds() {
     assert_eq!(parse_xml("<Root>a&#9;b&#10;c&#13;d&#32;e</Root>").unwrap().plain_text(), "a\tb\nc\rd e");
 }
 
-#[test]
-fn pzfx_importer_covers_all_eight_table_types_exclusions_and_info_constants() {
-    let pzfx = pzfx_doc(
+fn interchange_table_fixture() -> String {
+    pzfx_doc(
         r#"<Title>Multi-Table Assay</Title>
   <InfoSequence><Info ID="info-main"><Title>Experiment Metadata</Title>
     <Constant><Name>HotNM</Name><Value>2.5</Value><Units>nM</Units></Constant>
@@ -89,8 +88,12 @@ fn pzfx_importer_covers_all_eight_table_types_exclusions_and_info_constants() {
     <Table ID="t-unk" TableType="CustomFuture"><Title>Fallback</Title><YColumn><Title>A</Title><Subcolumn><d>1</d></Subcolumn></YColumn></Table>
   </TableSequence>
   <AnalysisSequence><Analysis ID="an-1"/></AnalysisSequence>"#,
-    );
-    let report = import_pzfx_str(&pzfx).unwrap();
+    )
+}
+
+#[test]
+fn pzfx_importer_covers_all_eight_table_types_exclusions_and_info_constants() {
+    let report = import_pzfx_str(&interchange_table_fixture()).unwrap();
     let doc = &report.document;
     assert_eq!((doc.title.as_str(), doc.info_sheets.len(), doc.data_sheets.len()), ("Multi-Table Assay", 1, 9));
     assert_eq!(doc.info_sheets[0].get_constant("HotNM").unwrap().value.as_finite_f64(), Some(2.5));
@@ -120,6 +123,52 @@ fn pzfx_importer_covers_all_eight_table_types_exclusions_and_info_constants() {
     assert_eq!((mv.variables[0].role, mv.variables[1].role), (VariableRole::Categorical, VariableRole::Continuous));
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::UnsupportedTableType));
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::IgnoredSection));
+}
+
+#[test]
+fn export_fidelity_interchange_reopens_all_table_archetypes() {
+    use curvebook_format::prism::export_prism_bytes;
+    use curvebook_format::pzfx::{export_pzfx_bytes, import_pzfx_bytes};
+
+    let mut source = import_pzfx_str(&interchange_table_fixture()).unwrap().document;
+    source.data_sheets.truncate(8); // The ninth table deliberately has an unknown external type.
+    let pzfx = export_pzfx_bytes(&source).expect("eight supported table archetypes must export to .pzfx");
+    let prism = export_prism_bytes(&source).expect("eight supported table archetypes must export to .prism");
+    let reopened = [
+        (".pzfx", import_pzfx_bytes(&pzfx.bytes).expect("exported .pzfx must reopen").document),
+        (".prism", import_prism_bytes(&prism.bytes).expect("exported .prism must reopen").document),
+    ];
+    for (format, document) in reopened {
+        assert_eq!(document.data_sheets.len(), source.data_sheets.len(), "{format}: exported sheet count");
+        for (original, restored) in source.data_sheets.iter().zip(&document.data_sheets) {
+            let label = &original.title;
+            let original_table = &original.archetype;
+            let restored_table = &restored.archetype;
+            assert_eq!(restored.kind(), original.kind(), "{format}: {label}: table kind");
+            assert_eq!(restored.title, *label, "{format}: sheet title");
+            assert_eq!(restored_table.row_count(), original_table.row_count(), "{format}: {label}: row count");
+            assert_eq!(restored_table.column_count(), original_table.column_count(), "{format}: {label}: column count");
+            for row in 0..original_table.row_count() {
+                for col in 0..original_table.column_count() {
+                    for subcol in 0..3 {
+                        let coord = CellCoord { row, col, subcol };
+                        let signature = |cell: &Cell| (cell.value.clone(), cell.excluded);
+                        assert_eq!(
+                            restored_table.data_cell(coord).map(signature),
+                            original_table.data_cell(coord).map(signature),
+                            "{format}: {label}: data at {coord:?}"
+                        );
+                    }
+                }
+                let signature = |cell: &Cell| (cell.value.clone(), cell.excluded);
+                assert_eq!(
+                    restored_table.x_or_time_cell(row, 0).map(signature),
+                    original_table.x_or_time_cell(row, 0).map(signature),
+                    "{format}: {label}: X/time at row {row}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -198,7 +247,7 @@ fn result_sheet_tidy_csv_and_structured_json_export() {
     });
     res.checklist.push(ChecklistItem {
         assumption: String::from("Normality of residuals"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.98")),
         explanation: String::from("Residuals consistent with Gaussian distribution"),
         remediation: None,
@@ -217,7 +266,19 @@ fn result_sheet_tidy_csv_and_structured_json_export() {
     assert!(tidy_rows.iter().any(|r| r[2] == "scalar" && r[6] == "R2" && r[9] == "0.942"));
     assert!(tidy_rows.iter().any(|r| r[2] == "pairwise_comparison" && r[16] == "true"));
     assert!(tidy_rows.iter().any(|r| r[2] == "curve_point" && r[14] == "45"));
-    assert!(tidy_rows.iter().any(|r| r[2] == "checklist" && r[17] == "Pass"));
+    assert!(tidy_rows.iter().any(|r| r[2] == "checklist" && r[17] == "Info"));
+
+    for options in [CsvOptions::csv(), CsvOptions::tsv()] {
+        let headerless = CsvOptions { include_column_titles: false, ..options.clone() };
+        for (with_header, without_header) in [
+            (export_result_tab_csv(&res.tabs[0], &options), export_result_tab_csv(&res.tabs[0], &headerless)),
+            (export_result_sheet_tidy_csv(&res, &options), export_result_sheet_tidy_csv(&res, &headerless)),
+        ] {
+            let full = parse_delimited_records(&with_header, &options).unwrap();
+            let body = parse_delimited_records(&without_header, &headerless).unwrap();
+            assert_eq!(body.as_slice(), &full[1..], "omitting titles must remove only the first row");
+        }
+    }
 
     let parsed: serde_json::Value = serde_json::from_str(&export_result_sheet_json(&res, true).unwrap()).unwrap();
     assert_eq!((&parsed["id"], &parsed["scalars"][0]["key"]), (&json!("anova-1"), &json!("R2")));

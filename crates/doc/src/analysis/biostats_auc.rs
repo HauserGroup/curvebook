@@ -23,13 +23,12 @@ impl Default for AucBaseline {
 /// How replicate subcolumns on an `XY` table are handled by [`AreaUnderCurveSpec`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum AucReplicateMode {
-    /// Integrate the per-row mean curve without an AUC standard error (default when
-    /// `independent_time_points == false` on legacy saved projects).
+    /// Integrate the per-row mean curve without an AUC standard error (default).
     #[default]
     #[serde(alias = "row_mean_only", alias = "row_means", alias = "row_mean")]
     RowMeanOnly,
     /// Integrate the per-row mean curve and propagate analytical Bailer (1988) standard errors
-    /// assuming independent cohorts/subjects at each time point (`independent_time_points == true`).
+    /// assuming independent cohorts/subjects at each time point.
     #[serde(alias = "independent_cohorts_bailer", alias = "independent_cohorts", alias = "bailer")]
     IndependentCohortsBailer,
     /// Integrate each replicate subcolumn independently as a longitudinal subject trajectory
@@ -51,15 +50,9 @@ pub struct AreaUnderCurveSpec {
     /// Optional upper *X* integration bound (linearly interpolated when falling between sampled knots).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_max: Option<f64>,
-    /// Whether replicate time-point means come from independent cohorts/subjects (Bailer 1988).
-    /// Legacy flag kept synchronized with [`Self::replicate_mode`]: when `replicate_mode` is `None`,
-    /// `true` maps to [`AucReplicateMode::IndependentCohortsBailer`] and `false` to [`AucReplicateMode::RowMeanOnly`].
+    /// Replicate handling mode on `XY` tables (default [`AucReplicateMode::RowMeanOnly`]).
     #[serde(default)]
-    pub independent_time_points: bool,
-    /// Explicit replicate handling mode on `XY` tables (`None` resolves from
-    /// [`Self::independent_time_points`] so legacy saved projects and scripts never shift silently).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replicate_mode: Option<AucReplicateMode>,
+    pub replicate_mode: AucReplicateMode,
     /// Minimum peak height above baseline required to retain a peak (default `0.0`).
     #[serde(default)]
     pub min_peak_height: f64,
@@ -69,21 +62,15 @@ pub struct AreaUnderCurveSpec {
 }
 
 impl AreaUnderCurveSpec {
-    /// Resolve the effective [`AucReplicateMode`], honoring explicit [`Self::replicate_mode`]
-    /// and falling back to legacy [`Self::independent_time_points`] (`SP4.3`).
+    /// Return the active [`AucReplicateMode`] (`SP4.3`).
     #[must_use]
     pub const fn effective_replicate_mode(&self) -> AucReplicateMode {
-        if let Some(mode) = self.replicate_mode {
-            return mode;
-        }
-        if self.independent_time_points { AucReplicateMode::IndependentCohortsBailer } else { AucReplicateMode::RowMeanOnly }
+        self.replicate_mode
     }
 
-    /// Update [`Self::replicate_mode`] while keeping legacy [`Self::independent_time_points`]
-    /// synchronized (`true` iff [`AucReplicateMode::IndependentCohortsBailer`]).
+    /// Update [`Self::replicate_mode`].
     pub const fn set_replicate_mode(&mut self, mode: AucReplicateMode) {
-        self.replicate_mode = Some(mode);
-        self.independent_time_points = matches!(mode, AucReplicateMode::IndependentCohortsBailer);
+        self.replicate_mode = mode;
     }
 }
 
@@ -93,8 +80,7 @@ impl Default for AreaUnderCurveSpec {
             baseline: AucBaseline::default(),
             x_min: None,
             x_max: None,
-            independent_time_points: false,
-            replicate_mode: None,
+            replicate_mode: AucReplicateMode::default(),
             min_peak_height: 0.0,
             min_area_fraction: 0.0,
         }

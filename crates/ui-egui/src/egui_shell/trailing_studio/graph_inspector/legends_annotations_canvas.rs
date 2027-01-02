@@ -325,7 +325,7 @@ pub(super) fn render_annotations_tab(
         intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": gs.id.as_str() }));
     }
 
-    super::caption_section::render_live_caption_section(ui, doc, gs, ctx_in, meta, intents);
+    super::caption_section::render_live_caption_section(ui, app, gs, &mut state.graph_inspector.live_caption, ctx_in, meta, intents);
 
     // Pairwise Significance & CLD (`R10.51`)
     ui.add_space(tokens.metrics.space_sm);

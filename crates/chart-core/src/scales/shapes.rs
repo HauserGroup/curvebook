@@ -86,35 +86,6 @@ pub(super) fn render_line_or_arrow_annotation(params: &LineOrArrowParams, style:
         return;
     }
 
-    if style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 && width_pt.is_none() {
-        // Preserve pre-R24.5 saved arrow geometry under F2.11.
-        let stroke = StrokePaint { color, width_pt: style.arrow_pt, dash, cap: LineCap::Round, join: LineJoin::Round };
-        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
-        let dx = p1.x - p0.x;
-        let dy = p1.y - p0.y;
-        let len = dx.hypot(dy);
-        if len > 1e-6 {
-            let ux = dx / len;
-            let uy = dy / len;
-            let nx = -uy;
-            let ny = ux;
-            let head_len = 7.0_f64.min(len * 0.6);
-            let half_w = 3.0_f64;
-            let base_x = p1.x - ux * head_len;
-            let base_y = p1.y - uy * head_len;
-            let head = Path2D {
-                commands: vec![
-                    PathCmd::MoveTo(p1),
-                    PathCmd::LineTo(PointPt::new(base_x + nx * half_w, base_y + ny * half_w)),
-                    PathCmd::LineTo(PointPt::new(base_x - nx * half_w, base_y - ny * half_w)),
-                    PathCmd::Close,
-                ],
-            };
-            scene.primitives.push(ScenePrimitive::Path { path: head, fill: Some(FillPaint::solid(color)), stroke: None, clip: None });
-        }
-        return;
-    }
-
     draw_arrow(&mut scene.primitives, p0, p1, color, resolved_w, dash, None);
 }
 

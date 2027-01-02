@@ -143,40 +143,29 @@ pub struct ResolvedSurvivalStatusCoding {
 }
 
 impl ResolvedSurvivalStatusCoding {
-    /// Resolve effective status coding from optional legacy numeric fields and optional typed overrides.
+    /// Resolve effective status coding from optional typed overrides and fallback policy.
     #[must_use]
-    pub fn from_spec(
-        event_code: Option<f64>,
-        censored_code: Option<f64>,
-        status_codes: Option<&SurvivalStatusCodes>,
-        treat_other_as: SurvivalOtherValuePolicy,
-    ) -> Self {
+    pub fn from_spec(status_codes: Option<&SurvivalStatusCodes>, treat_other_as: SurvivalOtherValuePolicy) -> Self {
         let has_typed_override = status_codes.is_some_and(|sc| sc.event.is_some() || sc.censored.is_some());
-        let event = status_codes.and_then(|sc| sc.event.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)));
-        let censored = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)));
-        let legacy_strict =
-            !has_typed_override && event_code.is_none() && censored_code.is_none() && treat_other_as == SurvivalOtherValuePolicy::Exclude;
+        let event = SurvivalStatusCodes::effective_event(status_codes);
+        let censored = SurvivalStatusCodes::effective_censored(status_codes);
+        let legacy_strict = !has_typed_override && treat_other_as == SurvivalOtherValuePolicy::Exclude;
         Self { event, censored, treat_other_as, legacy_strict }
     }
 
-    /// Resolve effective status coding for a [`curvebook_doc::SurvivalTable`], honoring the table's
-    /// stored integer codes when the analysis spec uses legacy defaults.
+    /// Resolve effective status coding for a [`curvebook_doc::SurvivalTable`]. Each code the analysis
+    /// leaves unset is the table's own stored code, whatever else the analysis sets (`CB-2121`).
     #[must_use]
     pub fn for_survival_table(
         table: &curvebook_doc::SurvivalTable,
-        event_code: Option<f64>,
-        censored_code: Option<f64>,
         status_codes: Option<&SurvivalStatusCodes>,
         treat_other_as: SurvivalOtherValuePolicy,
     ) -> Self {
         let has_typed_override = status_codes.is_some_and(|sc| sc.event.is_some() || sc.censored.is_some());
-        let use_table_defaults =
-            !has_typed_override && event_code.is_none() && censored_code.is_none() && treat_other_as == SurvivalOtherValuePolicy::Exclude;
-        let (eff_ev, eff_cens) =
-            if use_table_defaults { (Some(table.event_code as f64), Some(table.censored_code as f64)) } else { (event_code, censored_code) };
-        let mut resolved = Self::from_spec(eff_ev, eff_cens, status_codes, treat_other_as);
-        resolved.legacy_strict = use_table_defaults;
-        resolved
+        let use_table_defaults = !has_typed_override && treat_other_as == SurvivalOtherValuePolicy::Exclude;
+        let event = status_codes.and_then(|sc| sc.event.clone()).unwrap_or(SurvivalStatusCode::Number(table.event_code as f64));
+        let censored = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or(SurvivalStatusCode::Number(table.censored_code as f64));
+        Self { event, censored, treat_other_as, legacy_strict: use_table_defaults }
     }
 
     /// Return `true` when either configured code matches text tokens.

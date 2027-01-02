@@ -22,6 +22,10 @@ use super::descriptive_outlier::{
 };
 use super::helpers::{render_dataset_checklist, render_df_method_picker, resolve_source_data_sheet};
 use super::linear_regression::{render_linear_regression_design, render_simple_logistic_design};
+use super::term_glossary::{
+    bland_altman_mode_definition, levene_center_definition, roc_ci_definition, roc_scope_definition, sum_of_squares_definition,
+    two_group_method_definition,
+};
 
 pub(super) fn render_misc_stats_design(
     ui: &mut Ui,
@@ -68,6 +72,7 @@ pub(super) fn render_misc_stats_design(
             render_outlier_design(ui, rcx, state, spec, out);
         }
         AnalysisKind::BlandAltman(ba) => {
+            let locale = tokens.locale;
             let (mut form, intents) = rcx.split_form(ui);
             form.section_title_with_tooltip(
                 "Bland-Altman Comparison",
@@ -75,8 +80,10 @@ pub(super) fn render_misc_stats_design(
             );
             if let Some(pct) = form.radio_grid(
                 [
-                    RadioItem::new("edit.ba.diff", "Difference (A - B) vs Average", false),
-                    RadioItem::new("edit.ba.pct", "Percentage difference 100*(A-B)/Mean", true),
+                    RadioItem::new("edit.ba.diff", "Difference (A - B) vs Average", false)
+                        .with_definition(bland_altman_mode_definition(locale, false)),
+                    RadioItem::new("edit.ba.pct", "Percentage difference 100*(A-B)/Mean", true)
+                        .with_definition(bland_altman_mode_definition(locale, true)),
                 ],
                 |&v| ba.percent_difference == v,
             ) {
@@ -91,6 +98,7 @@ pub(super) fn render_misc_stats_design(
             render_pvalue_stack_design(ui, rcx, spec, ps);
         }
         AnalysisKind::LeveneTest(lt) => {
+            let locale = tokens.locale;
             let (mut form, intents) = rcx.split_form(ui);
             form.section_title_with_tooltip(
                 "Deviations measured from each group's",
@@ -98,8 +106,10 @@ pub(super) fn render_misc_stats_design(
             );
             if let Some(center) = form.radio_grid(
                 [
-                    RadioItem::new("edit.levene.center.median", "Median (Brown-Forsythe, robust; recommended)", LeveneCenter::Median),
-                    RadioItem::new("edit.levene.center.mean", "Mean (Levene's original test)", LeveneCenter::Mean),
+                    RadioItem::new("edit.levene.center.median", "Median (Brown-Forsythe, robust; recommended)", LeveneCenter::Median)
+                        .with_definition(levene_center_definition(locale, LeveneCenter::Median)),
+                    RadioItem::new("edit.levene.center.mean", "Mean (Levene's original test)", LeveneCenter::Mean)
+                        .with_definition(levene_center_definition(locale, LeveneCenter::Mean)),
                 ],
                 |&c| lt.center == c,
             ) {
@@ -172,9 +182,12 @@ pub(super) fn render_misc_stats_design(
             );
             if let Some(method) = form.radio_grid(
                 [
-                    RadioItem::new("edit.roc.delong", "DeLong et al. (1988) structural components", RocCiMethod::DeLong),
-                    RadioItem::new("edit.roc.hanley", "Hanley & McNeil (1982) approximation", RocCiMethod::HanleyMcNeil),
-                    RadioItem::new("edit.roc.newcombe", "Newcombe (2006) score interval", RocCiMethod::Newcombe),
+                    RadioItem::new("edit.roc.delong", "DeLong et al. (1988) structural components", RocCiMethod::DeLong)
+                        .with_definition(roc_ci_definition(locale, RocCiMethod::DeLong)),
+                    RadioItem::new("edit.roc.hanley", "Hanley & McNeil (1982) approximation", RocCiMethod::HanleyMcNeil)
+                        .with_definition(roc_ci_definition(locale, RocCiMethod::HanleyMcNeil)),
+                    RadioItem::new("edit.roc.newcombe", "Newcombe (2006) score interval", RocCiMethod::Newcombe)
+                        .with_definition(roc_ci_definition(locale, RocCiMethod::Newcombe)),
                 ],
                 |&m| r.ci_method == m,
             ) {
@@ -220,12 +233,14 @@ pub(super) fn render_misc_stats_design(
                         "edit.roc.scope.external",
                         "External / independent validation (report CI & P)",
                         curvebook_doc::RocEvaluationScope::ExternalValidation,
-                    ),
+                    )
+                    .with_definition(roc_scope_definition(locale, curvebook_doc::RocEvaluationScope::ExternalValidation)),
                     RadioItem::new(
                         "edit.roc.scope.apparent",
                         "Apparent / in-sample predictions (omit CI & P)",
                         curvebook_doc::RocEvaluationScope::ApparentInSample,
-                    ),
+                    )
+                    .with_definition(roc_scope_definition(locale, curvebook_doc::RocEvaluationScope::ApparentInSample)),
                 ],
                 |&s| eff_scope == s,
             ) {
@@ -284,8 +299,10 @@ fn render_ancova_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx
     );
     if let Some(ss) = form.radio_grid(
         [
-            RadioItem::new("edit.ancova.ss.type3", tr(locale, "ancova.ss.type3"), SumOfSquaresType::TypeIII),
-            RadioItem::new("edit.ancova.ss.type1", tr(locale, "ancova.ss.type1"), SumOfSquaresType::TypeI),
+            RadioItem::new("edit.ancova.ss.type3", tr(locale, "ancova.ss.type3"), SumOfSquaresType::TypeIII)
+                .with_definition(sum_of_squares_definition(locale, SumOfSquaresType::TypeIII)),
+            RadioItem::new("edit.ancova.ss.type1", tr(locale, "ancova.ss.type1"), SumOfSquaresType::TypeI)
+                .with_definition(sum_of_squares_definition(locale, SumOfSquaresType::TypeI)),
         ],
         |&s| anc.ss_type == s,
     ) {
@@ -555,9 +572,11 @@ fn render_row_t_design(
             RadioItem::new("edit.row_t.lognormal.none", tr(locale, "row_t.lognormal.none"), LognormalRowTestMode::None)
                 .with_enablement(ln_en.clone()),
             RadioItem::new("edit.row_t.lognormal.lognormal", tr(locale, "row_t.lognormal.lognormal"), LognormalRowTestMode::Lognormal)
-                .with_enablement(ln_en.clone()),
+                .with_enablement(ln_en.clone())
+                .with_definition(two_group_method_definition(locale, curvebook_doc::TwoGroupMethod::LognormalWelchT)),
             RadioItem::new("edit.row_t.lognormal.ratio_paired", tr(locale, "row_t.lognormal.ratio_paired"), LognormalRowTestMode::RatioPaired)
-                .with_enablement(ln_en),
+                .with_enablement(ln_en)
+                .with_definition(two_group_method_definition(locale, curvebook_doc::TwoGroupMethod::RatioPairedT)),
         ],
         |&val| m.lognormal_mode == val,
     ) && mode != m.lognormal_mode

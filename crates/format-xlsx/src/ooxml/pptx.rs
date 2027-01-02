@@ -180,7 +180,7 @@ fn add_single_slide(
 
     let clean_title = slide.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let placement = compute_figure_placement(slide_size, clean_title.is_some(), native_w, native_h);
-    let slide_xml = build_slide_xml(clean_title, &slide.figure.name, slide_size, &placement, &media_refs)?;
+    let slide_xml = build_slide_xml(clean_title, &slide.figure.name, slide.figure.description.as_deref(), slide_size, &placement, &media_refs)?;
 
     pkg.add_part(format!("ppt/slides/slide{slide_num}.xml"), Some(CT_SLIDE), slide_xml)?;
     pkg.add_part(format!("ppt/slides/_rels/slide{slide_num}.xml.rels"), None, build_rels_xml(&slide_rels)?)?;
@@ -243,6 +243,7 @@ fn build_presentation_xml(slide_rel_ids: &[(u32, String)], slide_size: PptxSlide
 fn build_slide_xml(
     title: Option<&str>,
     figure_name: &str,
+    figure_description: Option<&str>,
     slide_size: PptxSlideSize,
     placement: &SlidePlacement,
     media: &SlideMediaRefs,
@@ -260,7 +261,7 @@ fn build_slide_xml(
         next_shape_id = next_shape_id.saturating_add(1);
     }
 
-    write_picture_shape(&mut w, next_shape_id, figure_name, placement, media)?;
+    write_picture_shape(&mut w, next_shape_id, figure_name, figure_description, placement, media)?;
 
     w.end("p:spTree")?;
     w.end("p:cSld")?;
@@ -376,11 +377,13 @@ fn write_picture_shape(
     w: &mut OoxmlXmlWriter,
     shape_id: u32,
     figure_name: &str,
+    figure_description: Option<&str>,
     placement: &SlidePlacement,
     media: &SlideMediaRefs,
 ) -> Result<(), FormatError> {
     let id_s = shape_id.to_string();
     let display_name = if figure_name.trim().is_empty() { "Figure" } else { figure_name };
+    let descr = figure_description.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(display_name);
     let x_s = placement.x.to_string();
     let y_s = placement.y.to_string();
     let cx_s = placement.cx.to_string();
@@ -388,7 +391,7 @@ fn write_picture_shape(
 
     w.start("p:pic", &[])?;
     w.start("p:nvPicPr", &[])?;
-    w.empty("p:cNvPr", &[("id", &id_s), ("name", display_name), ("descr", display_name)])?;
+    w.empty("p:cNvPr", &[("id", &id_s), ("name", display_name), ("descr", descr)])?;
     w.start("p:cNvPicPr", &[])?;
     w.empty("a:picLocks", &[("noChangeAspect", "1")])?;
     w.end("p:cNvPicPr")?;

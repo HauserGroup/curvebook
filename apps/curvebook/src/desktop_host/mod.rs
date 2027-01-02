@@ -40,8 +40,7 @@ pub use file_ops::{
 #[cfg(test)]
 pub(crate) use file_ops::{export_entry_is_occupied_in_dir, plan_all_tables_export_names_in_dir};
 pub use kept_recovery::{
-    KeptRecoveryWorkEntry, MAX_KEPT_RECOVERY_AGE_MS, MAX_KEPT_RECOVERY_ENTRIES, prune_kept_recovery_work, prune_kept_recovery_work_with,
-    scan_kept_recovery_work, scan_kept_recovery_work_with,
+    KeptRecoveryWorkEntry, MAX_KEPT_RECOVERY_AGE_MS, prune_kept_recovery_work_with, scan_kept_recovery_work, scan_kept_recovery_work_with,
 };
 pub use recovery::{
     CONCURRENT_OPEN_NOTICE_PREFIX, DEFAULT_IDLE_LEASE_RENEW_INTERVAL, LeaseKeepaliveRegistry, OpenedRecoverySession,

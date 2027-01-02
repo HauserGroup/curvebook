@@ -208,17 +208,32 @@ pub(crate) fn append_enabled_command_tools(state: &McpServerState, out: &mut Vec
     }
 }
 
+const REPORT_INCLUDE_AUDIT_SUMMARY: &str =
+    "Single-call Markdown summary of what ran, settings, sample sizes/exclusions, result tables, assumption checklist, and pre-flight audit notices";
+
 fn build_command_tool_definition(spec: &'static CommandSpec) -> ToolDefinition {
-    let description = if spec.summary.trim().is_empty() {
+    let mut description = if spec.summary.trim().is_empty() {
         format!("[{}] {}", spec.id, spec.label)
     } else {
         format!("[{}] {} — {}", spec.id, spec.label, spec.summary)
     };
+    let mut input_schema = compact_json_schema((spec.input_schema)());
+    if spec.id == "result.generateReport" {
+        description = format!("[{}] {} — {REPORT_INCLUDE_AUDIT_SUMMARY} (pass `include_audit: true`).", spec.id, spec.label);
+        if let Some(prop) = input_schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .and_then(|props| props.get_mut("include_audit"))
+            .and_then(Value::as_object_mut)
+        {
+            prop.insert(String::from("description"), Value::String(format!("{REPORT_INCLUDE_AUDIT_SUMMARY} (default: false).")));
+        }
+    }
     ToolDefinition {
         name: command_id_to_mcp_tool_name(spec.id),
         title: Some(spec.label.to_owned()),
         description,
-        input_schema: compact_json_schema((spec.input_schema)()),
+        input_schema,
         output_schema: None,
         annotations: ToolAnnotations::from_effects(spec.effects),
     }

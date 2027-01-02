@@ -41,7 +41,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
 
 #[test]
 fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
     // A v13 project carries none of the v14 fields; migration must open it with their defaults.
     let mut v13_doc = styled_project()?;
@@ -308,5 +308,226 @@ fn schema_v13_figures_stay_vector_after_migration() -> TestResult {
         let expected = if stored == Some(json!(2_500)) { Some(2_500) } else { Some(0) };
         assert_eq!(upgraded.graph_sheets[0].spec.rasterize_dense_scatter_threshold, expected, "{stored:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn schema_v11_to_v12_migration_stamps_unified_v1_materializes_defaults_and_refuses_future() -> TestResult {
+    use curvebook_chart::compile_graph;
+    use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles, SizePt, SmallNErrorBars};
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
+
+    // 1. Build a representative v11 project with per-element values and compile before migration.
+    let mut doc = super::schema_and_migrations::base_image_project();
+    let gs = &mut doc.graph_sheets[0];
+    gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+    gs.spec.title = String::from("Legacy Figure");
+    gs.spec.custom_title = true;
+    gs.spec.figure_style = FigureStyle::unified_v1();
+    if let Some(series) = gs.spec.series.first_mut()
+        && let Some(eb) = series.y_error_bars.as_mut()
+    {
+        eb.stroke_width_pt = Some(1.75);
+        eb.cap_width_pt = Some(5.5);
+        eb.small_n = SmallNErrorBars::Show;
+    }
+    let pre_scene = compile_graph(&doc.graph_sheets[0], &doc)?;
+
+    // 2. Synthesize a schema-v11 document JSON without `figure_style`, `canvas_size_pt`, `custom_title`, or `small_n`.
+    let mut v11_val = serde_json::to_value(&doc)?;
+    v11_val["schema_version"] = json!(11);
+    v11_val.as_object_mut().unwrap().remove("figure_style");
+    for g in v11_val["graph_sheets"].as_array_mut().unwrap() {
+        let spec_obj = g["spec"].as_object_mut().unwrap();
+        spec_obj.remove("figure_style");
+        spec_obj.remove("canvas_size_pt");
+        spec_obj.remove("custom_title");
+        for s in spec_obj["series"].as_array_mut().unwrap() {
+            if let Some(eb) = s.get_mut("y_error_bars").and_then(serde_json::Value::as_object_mut) {
+                eb.remove("small_n");
+            }
+        }
+    }
+
+    // 3. Migrate via archive open (11 -> CURRENT_SCHEMA_VERSION).
+    let v11_zip = super::common::build_archive_zip_from_value(&v11_val, 11);
+    let migrated = open_project_bytes(&v11_zip)?;
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(migrated.figure_style.is_none());
+    assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
+    assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
+    assert_eq!(migrated.graph_sheets[0].spec.canvas_size_pt, SizePt::new(360.0, 260.0));
+    assert_eq!(migrated.graph_sheets[0].spec.title, "Legacy Figure");
+    assert!(migrated.graph_sheets[0].spec.custom_title);
+    let eb_after = migrated.graph_sheets[0].spec.series[0].y_error_bars.as_ref().unwrap();
+    assert_eq!(eb_after.stroke_width_pt, Some(1.75));
+    assert_eq!(eb_after.cap_width_pt, Some(5.5));
+    assert_eq!(eb_after.small_n, SmallNErrorBars::Show);
+
+    let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
+    assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");
+
+    // 3b. Explicit `"LegacyV1"` stamped in 0.x archives also opens cleanly as `UnifiedV1`.
+    let mut legacy_val = serde_json::to_value(&migrated)?;
+    legacy_val["graph_sheets"][0]["spec"]["figure_style"]["profile"] = json!("LegacyV1");
+    let legacy_zip = super::common::build_archive_zip_from_value(&legacy_val, CURRENT_SCHEMA_VERSION);
+    let from_legacy_tag = open_project_bytes(&legacy_zip)?;
+    assert_eq!(from_legacy_tag.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
+
+    // 4. Save at current schema and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
+    let saved_v12 = save_project_bytes(&migrated)?;
+    let reopened = open_project_bytes(&saved_v12)?;
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
+    let after_reopen_scene = compile_graph(&reopened.graph_sheets[0], &reopened)?;
+    assert_eq!(pre_scene, after_reopen_scene, "v12 save + reopen must produce identical ChartScene");
+
+    let mut with_proj_style = reopened;
+    with_proj_style.figure_style = Some(FigureStyle {
+        profile: FigureStyleProfile::UnifiedV1,
+        type_roles: FigureTypeRoles { title_pt: Some(13.0), ..FigureTypeRoles::default() },
+        ..FigureStyle::unified_v1()
+    });
+    let saved_with_style = save_project_bytes(&with_proj_style)?;
+    let reopened_with_style = open_project_bytes(&saved_with_style)?;
+    assert_eq!(reopened_with_style.figure_style, with_proj_style.figure_style);
+
+    // 5. Forward-safety refusal: schema_version > CURRENT_SCHEMA_VERSION must be rejected cleanly.
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&migrated)?;
+    future_val["schema_version"] = json!(future_ver);
+    let err = open_project_bytes(&super::common::build_archive_zip_from_value(&future_val, future_ver)).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future_ver, max_supported: CURRENT_SCHEMA_VERSION });
+
+    Ok(())
+}
+
+#[test]
+fn schema_v19_to_v20_migrates_all_six_legacy_fields() -> TestResult {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AucReplicateMode, CorrelationMethod, GroupedTable, ModelComparisonMethod,
+        ModelComparisonQuestion, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ResultSheet, RmSphericityCorrection,
+        SubcolumnMode, SurvivalAnalysisSpec, SurvivalStatusCode, SurvivalStatusCodes, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("V19 Legacy Hygiene")?;
+    let xy = DataSheet::new("ds-xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4)?))?;
+    let col = DataSheet::new("ds-col", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4)?))?;
+    let grp = DataSheet::new("ds-grp", "Grp", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3)?))?;
+    doc.add_data_sheet(xy)?;
+    doc.add_data_sheet(col)?;
+    doc.add_data_sheet(grp)?;
+
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("r-auc", "ds-xy", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default()))?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-corr",
+        "ds-col",
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-rm",
+        "ds-col",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-km",
+        "ds-col",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: Default::default(),
+            mv_time_column: Some(0),
+            mv_status_column: Some(1),
+            mv_group_column: None,
+            status_codes: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group: None,
+            display_metric: None,
+        }),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-nl",
+        "ds-xy",
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("four_pl"))),
+    )?)?)?;
+
+    // Synthesize a schema-v19 JSON document carrying all 6 legacy fields.
+    let mut v19 = serde_json::to_value(&doc)?;
+    v19["schema_version"] = json!(19);
+    // 5. GroupedTable::replicate_stacking
+    v19["data_sheets"][2]["archetype"]["Grouped"]["replicate_stacking"] = json!("Stacked");
+    // 1. AreaUnderCurveSpec::independent_time_points
+    let auc_obj = v19["result_sheets"][0]["analysis"]["kind"]["AreaUnderCurve"].as_object_mut().ok_or("auc")?;
+    auc_obj.remove("replicate_mode");
+    auc_obj.insert(String::from("independent_time_points"), json!(true));
+    // 2. CorrelationMatrix::spearman_rank
+    let corr_obj = v19["result_sheets"][1]["analysis"]["kind"]["Multivariate"]["CorrelationMatrix"].as_object_mut().ok_or("corr")?;
+    corr_obj.remove("method");
+    corr_obj.insert(String::from("spearman_rank"), json!(true));
+    // 3. OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }
+    let rm_obj = v19["result_sheets"][2]["analysis"]["kind"]["OneWayAnova"].as_object_mut().ok_or("rm")?;
+    rm_obj.insert(String::from("method"), json!({ "RepeatedMeasures": { "geisser_greenhouse": true } }));
+    rm_obj.insert(String::from("sphericity_correction"), json!(null));
+    // 4. SurvivalAnalysisSpec::KaplanMeier::{event_code, censored_code}
+    let km_obj = v19["result_sheets"][3]["analysis"]["kind"]["Survival"]["KaplanMeier"].as_object_mut().ok_or("km")?;
+    km_obj.remove("status_codes");
+    km_obj.insert(String::from("event_code"), json!(2.0));
+    km_obj.insert(String::from("censored_code"), json!(9.0));
+    // 6. NonlinearFitSpec::comparison
+    let nl_obj = v19["result_sheets"][4]["analysis"]["kind"]["NonlinearRegression"].as_object_mut().ok_or("nl")?;
+    nl_obj.insert(String::from("comparison"), json!({ "Aicc": { "alternative_equation_id": "three_pl" } }));
+
+    let v19_zip = super::common::build_archive_zip_from_value(&v19, 19);
+    let migrated = open_project_bytes(&v19_zip)?;
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+
+    match &migrated.result_sheets[0].analysis.kind {
+        AnalysisKind::AreaUnderCurve(a) => assert_eq!(a.replicate_mode, AucReplicateMode::IndependentCohortsBailer),
+        other => return Err(format!("expected AreaUnderCurve, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[1].analysis.kind {
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) => assert_eq!(*method, CorrelationMethod::Spearman),
+        other => return Err(format!("expected CorrelationMatrix, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[2].analysis.kind {
+        AnalysisKind::OneWayAnova(ow) => {
+            assert_eq!(ow.method, OneWayMethod::RepeatedMeasures);
+            assert_eq!(ow.sphericity_correction, RmSphericityCorrection::GreenhouseGeisser);
+        }
+        other => return Err(format!("expected OneWayAnova, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[3].analysis.kind {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { status_codes, .. }) => {
+            assert_eq!(
+                *status_codes,
+                Some(SurvivalStatusCodes { event: Some(SurvivalStatusCode::Number(2.0)), censored: Some(SurvivalStatusCode::Number(9.0)) })
+            );
+        }
+        other => return Err(format!("expected KaplanMeier, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[4].analysis.kind {
+        AnalysisKind::NonlinearRegression(nl) => {
+            assert_eq!(
+                nl.effective_comparison(),
+                Some((
+                    ModelComparisonMethod::Aicc,
+                    ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("three_pl") }
+                ))
+            );
+        }
+        other => return Err(format!("expected NonlinearRegression, got {other:?}").into()),
+    }
+
+    // Round-trip save + reopen at v20 preserves everything cleanly.
+    let reopened = open_project_bytes(&save_project_bytes(&migrated)?)?;
+    assert_eq!(reopened, migrated);
     Ok(())
 }

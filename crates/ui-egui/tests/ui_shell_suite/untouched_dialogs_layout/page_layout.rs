@@ -143,7 +143,7 @@ fn generate_non_default_layout_specs(g1: &SheetId, g2: &SheetId, asset_id: &str)
     cases.push((String::from("cb2064_shared_legend_and_protrusion_grid"), cb2064));
 
     // Seeded non-default combinations covering freeform vs grid, every unit/orientation,
-    // explicit legend position, transparent vs tinted background, LegacyV1 vs UnifiedV1, etc.
+    // explicit legend position, transparent vs tinted background, etc.
     let mut rng = DetRng::new(0xC0DE_2064_0001);
     let units = [PhysicalUnit::Millimeters, PhysicalUnit::Centimeters, PhysicalUnit::Inches, PhysicalUnit::Points];
     let badges = [PanelBadgeStyle::UpperCaseLetters, PanelBadgeStyle::LowerCaseLetters, PanelBadgeStyle::None];
@@ -197,7 +197,7 @@ fn generate_non_default_layout_specs(g1: &SheetId, g2: &SheetId, asset_id: &str)
                     badge_override: None,
                 },
             ],
-            style_profile: if idx % 2 == 0 { FigureStyleProfile::UnifiedV1 } else { FigureStyleProfile::LegacyV1 },
+            style_profile: FigureStyleProfile::UnifiedV1,
             share_linked_grid_labels: rng.next_bool(),
             row_labels: if idx % 2 == 0 { vec![format!("Row {idx}")] } else { Vec::new() },
             col_labels: if idx % 2 == 1 { vec![format!("Col {idx}A"), format!("Col {idx}B")] } else { Vec::new() },

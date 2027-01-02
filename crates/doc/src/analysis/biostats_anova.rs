@@ -21,10 +21,7 @@ pub enum OneWayMethod {
     /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951). Retained for saved projects and explicit sensitivity comparisons.
     BrownForsytheAndWelch,
     /// One-way repeated-measures ANOVA across matched subject rows (`ColumnDesignHint::PairedRepeatedMeasures`).
-    RepeatedMeasures {
-        /// When `true`, multiplies omnibus `(df_treatment, df_residual)` by the Greenhouse–Geisser sphericity estimate `epsilon_hat` (Greenhouse & Geisser 1959; Huynh–Feldt `epsilon_tilde` is also reported in diagnostics); when `false`, assumes compound symmetry (`epsilon = 1`).
-        geisser_greenhouse: bool,
-    },
+    RepeatedMeasures,
     /// Nonparametric Kruskal–Wallis one-way analysis of variance by ranks with tie correction (Kruskal & Wallis 1952).
     KruskalWallis,
     /// Nonparametric Friedman rank test across complete matched subject blocks (Friedman 1937).
@@ -39,11 +36,7 @@ pub enum OneWayMethod {
     #[serde(alias = "lognormal_welch_bf")]
     LognormalWelchBf,
     /// Repeated-measures one-way ANOVA (or REML mixed model) on natural-log-transformed strictly positive observations (`ln(Y)`).
-    LognormalRepeatedMeasures {
-        /// When `true`, multiplies omnibus `(df_treatment, df_residual)` by the Greenhouse–Geisser sphericity estimate `epsilon_hat`.
-        #[serde(default)]
-        geisser_greenhouse: bool,
-    },
+    LognormalRepeatedMeasures,
     /// Heteroscedastic one-way ANOVA on trimmed means using Winsorized variances and Welch-type degrees of freedom (Wilcox 2017, §7.1).
     #[serde(alias = "trimmed_means_anova", alias = "trimmed_anova", alias = "yuen_anova", alias = "t1way")]
     TrimmedMeansAnova,
@@ -66,9 +59,7 @@ impl OneWayMethod {
     pub const fn default_all_pairs_multiplicity(self) -> MultiplicityMethod {
         match self {
             Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf => MultiplicityMethod::GamesHowell,
-            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures { .. } | Self::LognormalRepeatedMeasures { .. } => {
-                MultiplicityMethod::TukeyHsd
-            }
+            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures | Self::LognormalRepeatedMeasures => MultiplicityMethod::TukeyHsd,
             Self::KruskalWallis | Self::Friedman => MultiplicityMethod::DunnRankSum,
             Self::TrimmedMeansAnova => MultiplicityMethod::HolmBonferroni,
         }
@@ -91,15 +82,13 @@ impl OneWayMethod {
                     selected_pairs: None,
                 }
             }
-            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures { .. } | Self::LognormalRepeatedMeasures { .. } => {
-                MultiplicitySpec {
-                    method: MultiplicityMethod::Dunnett { control_column },
-                    threshold: 0.05,
-                    report_confidence_intervals: true,
-                    control_column: None,
-                    selected_pairs: None,
-                }
-            }
+            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures | Self::LognormalRepeatedMeasures => MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column },
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: None,
+                selected_pairs: None,
+            },
             Self::KruskalWallis | Self::Friedman => MultiplicitySpec {
                 method: MultiplicityMethod::DunnRankSum,
                 threshold: 0.05,
@@ -147,11 +136,10 @@ pub struct OneWayAnovaSpec {
     /// Proportion trimmed from each tail in `[0.0, 0.5)` for [`OneWayMethod::TrimmedMeansAnova`] (default `0.20`; Wilcox 2017).
     #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
     pub trim_proportion: f64,
-    /// Optional primary sphericity epsilon correction (`None`, `GreenhouseGeisser`, or `HuynhFeldt`)
+    /// Primary sphericity epsilon correction (`None`, `GreenhouseGeisser`, or `HuynhFeldt`)
     /// for repeated-measures one-way ANOVA (Greenhouse & Geisser 1959; Huynh & Feldt 1976).
-    /// When `None`, falls back to the legacy `geisser_greenhouse` flag on `method`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sphericity_correction: Option<RmSphericityCorrection>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sphericity_correction: RmSphericityCorrection,
     /// Optional explicit baseline/reference group for vs-control comparisons (`R39.7`).
     ///
     /// When `None`, preserves historic `multiplicity.control_column` behavior. Missing targets
@@ -185,28 +173,16 @@ impl OneWayAnovaSpec {
             compute_effect_sizes: true,
             multiplicity: MultiplicitySpec { method: method.default_all_pairs_multiplicity(), ..MultiplicitySpec::default() },
             trim_proportion: DEFAULT_TRIM_PROPORTION,
-            sphericity_correction: None,
+            sphericity_correction: RmSphericityCorrection::None,
             reference_group: None,
             fit_reml_on_missing: true,
         }
     }
 
-    /// Resolve the effective primary [`RmSphericityCorrection`] for repeated-measures one-way ANOVA.
-    ///
-    /// Honors an explicit [`Self::sphericity_correction`] when `Some`, otherwise falls back to the
-    /// legacy `geisser_greenhouse` boolean on [`OneWayMethod::RepeatedMeasures`] /
-    /// [`OneWayMethod::LognormalRepeatedMeasures`].
+    /// Return the primary [`RmSphericityCorrection`] for repeated-measures one-way ANOVA.
     #[must_use]
     pub const fn effective_sphericity_correction(&self) -> RmSphericityCorrection {
-        if let Some(corr) = self.sphericity_correction {
-            return corr;
-        }
-        match self.method {
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => {
-                RmSphericityCorrection::GreenhouseGeisser
-            }
-            _ => RmSphericityCorrection::None,
-        }
+        self.sphericity_correction
     }
 }
 
@@ -915,18 +891,14 @@ impl SurvivalStatusCode {
     }
 }
 
-/// Optional additive typed event/censor status codes for survival analyses (`R39.23`, `SC-A6.4`).
-///
-/// Legacy numeric `event_code`/`censored_code` fields remain untouched on existing files so they
-/// reopen verbatim without mutation. When a slot here is `Some`, it supersedes the corresponding
-/// legacy numeric field.
+/// Optional typed event/censor status codes for survival analyses (`R39.23`, `SC-A6.4`).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SurvivalStatusCodes {
-    /// Typed event status code override (`None` falls back to `event_code` or `1.0`).
+    /// Typed event status code override (`None` defaults to `1.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<SurvivalStatusCode>,
-    /// Typed censored status code override (`None` falls back to `censored_code` or `0.0`).
+    /// Typed censored status code override (`None` defaults to `0.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub censored: Option<SurvivalStatusCode>,
 }
@@ -938,16 +910,28 @@ impl SurvivalStatusCodes {
         self.event.is_none() && self.censored.is_none()
     }
 
-    /// Effective event code, falling back to `legacy` and then `1.0`.
+    /// Effective event code, defaulting to `1.0`.
     #[must_use]
-    pub fn resolve_event(&self, legacy: Option<f64>) -> SurvivalStatusCode {
-        self.event.clone().unwrap_or_else(|| SurvivalStatusCode::Number(legacy.unwrap_or(1.0)))
+    pub fn resolve_event(&self) -> SurvivalStatusCode {
+        self.event.clone().unwrap_or(SurvivalStatusCode::Number(1.0))
     }
 
-    /// Effective censored code, falling back to `legacy` and then `0.0`.
+    /// Effective censored code, defaulting to `0.0`.
     #[must_use]
-    pub fn resolve_censored(&self, legacy: Option<f64>) -> SurvivalStatusCode {
-        self.censored.clone().unwrap_or_else(|| SurvivalStatusCode::Number(legacy.unwrap_or(0.0)))
+    pub fn resolve_censored(&self) -> SurvivalStatusCode {
+        self.censored.clone().unwrap_or(SurvivalStatusCode::Number(0.0))
+    }
+
+    /// Effective event code from an optional [`SurvivalStatusCodes`], defaulting to `1.0`.
+    #[must_use]
+    pub fn effective_event(codes: Option<&Self>) -> SurvivalStatusCode {
+        codes.map_or(SurvivalStatusCode::Number(1.0), Self::resolve_event)
+    }
+
+    /// Effective censored code from an optional [`SurvivalStatusCodes`], defaulting to `0.0`.
+    #[must_use]
+    pub fn effective_censored(codes: Option<&Self>) -> SurvivalStatusCode {
+        codes.map_or(SurvivalStatusCode::Number(0.0), Self::resolve_censored)
     }
 
     /// Return the first non-finite numeric code field path relative to `prefix`, if any.
@@ -1016,16 +1000,10 @@ pub enum SurvivalAnalysisSpec {
         /// Optional zero-based categorical cohort/arm column index when running on a [`TableKind::MultipleVariables`] sheet; `None` analyzes a single pooled cohort or uses `SurvivalTable::cohorts`.
         #[serde(default)]
         mv_group_column: Option<usize>,
-        /// Optional custom numeric code representing an observed event (defaults to `1.0` when `None`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        event_code: Option<f64>,
-        /// Optional custom numeric code representing right-censoring (defaults to `0.0` when `None`; swapping with `event_code` enables reverse-KM follow-up).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        censored_code: Option<f64>,
-        /// Optional additive typed status codes (numeric or text) superseding `event_code`/`censored_code` when set (`R39.23`).
+        /// Optional typed status codes (numeric or text; defaults to `1.0` event / `0.0` censored when `None`; `R39.23`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status_codes: Option<SurvivalStatusCodes>,
-        /// Policy applied to numeric status values matching neither `event_code` nor `censored_code`.
+        /// Policy applied to status values matching neither event nor censored code.
         #[serde(default, skip_serializing_if = "is_default")]
         treat_other_as: SurvivalOtherValuePolicy,
         /// When `true`, reports the ratio of median survival times and its confidence interval for two-group comparisons.
@@ -1080,16 +1058,10 @@ pub enum SurvivalAnalysisSpec {
         /// Confidence-interval method (`Wald` or `ProfileLikelihood`) for hazard ratios and coefficients.
         #[serde(default, skip_serializing_if = "is_default")]
         ci_method: RegressionCiMethod,
-        /// Optional custom numeric code representing an observed event (defaults to `1.0` when `None`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        event_code: Option<f64>,
-        /// Optional custom numeric code representing right-censoring (defaults to `0.0` when `None`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        censored_code: Option<f64>,
-        /// Optional additive typed status codes (numeric or text) superseding `event_code`/`censored_code` when set (`R39.23`).
+        /// Optional typed status codes (numeric or text; defaults to `1.0` event / `0.0` censored when `None`; `R39.23`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status_codes: Option<SurvivalStatusCodes>,
-        /// Policy applied to numeric status values matching neither `event_code` nor `censored_code`.
+        /// Policy applied to status values matching neither event nor censored code.
         #[serde(default, skip_serializing_if = "is_default")]
         treat_other_as: SurvivalOtherValuePolicy,
     },

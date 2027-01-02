@@ -118,11 +118,26 @@ pub(crate) fn apply_study_design_defaults_for_new_analysis(doc: &ProjectDocument
 
     match &mut spec.kind {
         AnalysisKind::TwoGroupComparison(tg) => {
+            // The default must never redirect a comparison the caller spelled out (`CB-2123`):
+            // one-sample tests have no groups, and named columns are compared as named unless they
+            // are the allocation column plus one response.
             if !has_explicit("mv_group_column")
                 && tg.mv_group_column.is_none()
+                && !tg.method.is_one_sample()
                 && let Some(col) = valid_col(sd.allocation.as_ref())
+                && tg.mv_response_column != Some(col)
             {
-                tg.mv_group_column = Some(col);
+                match *spec.selected_data_sets.as_slice() {
+                    [] => tg.mv_group_column = Some(col),
+                    [a, b] if (a == col) != (b == col) => {
+                        let response = if a == col { b } else { a };
+                        if tg.mv_response_column.is_none_or(|r| r == response) {
+                            tg.mv_group_column = Some(col);
+                            tg.mv_response_column = Some(response);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         AnalysisKind::CompetingRisks(cr) => {

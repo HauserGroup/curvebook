@@ -46,7 +46,8 @@ pub(super) use helpers::{
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
 pub(in crate::egui_shell) use term_glossary::{
     AnovaTerm, TwoGroupOptionTerm, anova_term_definition, fit_compare_definition, fit_method_definition, fit_weighting_definition,
-    multiplicity_term_definition, outlier_method_definition, render_method_reference_panel, two_group_method_definition, two_group_option_definition,
+    multiplicity_term_definition, outlier_method_definition, power_correlation_definition, power_survival_definition,
+    power_two_proportions_definition, render_method_reference_panel, two_group_method_definition, two_group_option_definition,
 };
 pub(in crate::egui_shell) use two_group_robust::{TrimPercentFieldCtx, render_trim_percent_input};
 
@@ -470,10 +471,7 @@ impl StatsModalPredicateCache {
         };
         match &spec.kind {
             curvebook_doc::AnalysisKind::OneWayAnova(a) => {
-                if !matches!(
-                    a.method,
-                    curvebook_doc::OneWayMethod::RepeatedMeasures { .. } | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
-                ) {
+                if !matches!(a.method, curvebook_doc::OneWayMethod::RepeatedMeasures | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures) {
                     return false;
                 }
                 if a.mixed_effects_reml || a.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry {

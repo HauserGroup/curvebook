@@ -26,10 +26,11 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: Some(1.0),
-            censored_code: Some(1.0), // duplicate code must trigger validation error
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)), // duplicate code must trigger validation error
+            }),
             ratio_median_ci: true,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -81,10 +82,11 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: Default::default(),
-            event_code: Some(2.0),
-            censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Censor,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
+            }),
         }),
     )
     .unwrap();
@@ -120,8 +122,6 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
                 mv_time_column: Some(0),
                 mv_status_column: Some(1),
                 mv_group_column: Some(2),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
                 status_codes: Some(curvebook_doc::SurvivalStatusCodes { event: Some(ev), censored: Some(cen) }),
                 ratio_median_ci: false,

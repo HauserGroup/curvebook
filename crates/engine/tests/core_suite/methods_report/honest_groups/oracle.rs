@@ -1212,7 +1212,7 @@ fn analysis_is_paired_or_rm(kind: &AnalysisKind) -> bool {
         ),
         AnalysisKind::MultipleRowTTests(mr) => mr.paired || matches!(mr.lognormal_mode, LognormalRowTestMode::RatioPaired),
         AnalysisKind::OneWayAnova(ow) => {
-            matches!(ow.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman)
+            matches!(ow.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman)
         }
         AnalysisKind::FactorialAnova(fac) => {
             fac.repeated_measures != RepeatedMeasuresDesign::None || fac.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&f| f))

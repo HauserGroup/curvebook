@@ -2205,7 +2205,10 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
             return Err(format!("expected AreaUnderCurve spec, got {:?}", rs.analysis.kind));
         };
         ensure(
-            spec.baseline == AucBaseline::FirstPoint && spec.x_min == Some(0.0) && spec.x_max == Some(20.0) && spec.independent_time_points,
+            spec.baseline == AucBaseline::FirstPoint
+                && spec.x_min == Some(0.0)
+                && spec.x_max == Some(20.0)
+                && spec.replicate_mode == curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
             "unexpected AUC spec",
         )?;
         assert_close_res(rs.lookup_scalar("NetArea", Some(0)).ok_or("missing NetArea A01")?, 0.0, 1e-9, "FirstPoint A01 NetArea")?;
@@ -2268,7 +2271,7 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
     let ref_spec = ReferenceSpec::for_result(auc_res_id.clone(), move |session| {
         session.execute("table.importXlsx", json!({ "path": xlsx_path_str, "skip_rows": 2, "fill_merged_cells": true, "split_by_column": 0, "extract_preamble_info": true, "has_header": true, "header_rows": 1 })).map_err(err_str)?;
         let sig_id = session.document().data_sheets.iter().find(|d| d.title.contains("Signal")).map(|d| d.id.as_str().to_owned()).ok_or("oracle missing Signal")?;
-        session.execute("analysis.run", json!({ "source_sheet_id": sig_id, "kind": "transform.auc", "baseline": 0.0, "x_min": 0.0, "x_max": 20.0, "independent_time_points": false, "min_peak_height": 0.0, "min_area_fraction": 0.0 })).map_err(err_str)?;
+        session.execute("analysis.run", json!({ "source_sheet_id": sig_id, "kind": "transform.auc", "baseline": 0.0, "x_min": 0.0, "x_max": 20.0, "replicate_mode": "row_mean_only", "min_peak_height": 0.0, "min_area_fraction": 0.0 })).map_err(err_str)?;
         Ok(())
     })
     .scalar("NetArea", Some(0), 1e-9, 1e-9)
@@ -3079,7 +3082,6 @@ fn fa_sec15_import_paste_tidy_pivot_graph_type_palette_unlink_and_result_copy() 
 fn fa_sec15_i18n_localization_quality_and_dead_scaffolding_removed() {
     for &loc in &LOCALES[1..] {
         assert!(!tr(loc, "menu.file.import_reshape").contains("Tidy Long"), "{loc} retained Tidy Long");
-        assert!(!tr(loc, "cmd.ui.result.applyRemediation").contains("QOL-7"), "{loc} leaked QOL-7");
     }
     for &loc in &["de", "es", "fr", "pt-BR", "it", "nl", "pl", "tr", "da"] {
         assert!(!tr(loc, "pw.section.sensitivity").contains("Alpha x Power"), "{loc} sensitivity");

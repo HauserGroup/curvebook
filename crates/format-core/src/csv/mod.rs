@@ -7,8 +7,8 @@ mod export;
 mod import;
 
 pub use export::{
-    ExcludedExportMode, count_excluded_cells, export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, format_cell_token,
-    measure_datasheet_csv_bytes,
+    ExcludedExportMode, count_excluded_cells, export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, format_cell_grid_delimited,
+    format_cell_token, measure_datasheet_csv_bytes,
 };
 pub use import::{
     CsvFilteredImportSpec, CsvMultiImportResult, collapse_merged_header_rows, detect_xy_x_subcolumn_header, import_csv_sheets_with_filter,

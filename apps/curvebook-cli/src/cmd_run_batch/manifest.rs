@@ -98,9 +98,16 @@ pub(super) fn parse_batch_manifest(raw_text: &str, resolver: &PathResolver) -> R
     }
 
     validate_batch_manifest_version(&val).map_err(|err| match err {
-        FormatError::UnsupportedSchemaVersion { version, max_supported } => CliError::Schema(format!(
-            "unsupported batch manifest schema version {version} (max supported: {max_supported}; expected `{BATCH_SCHEMA_V1}`)"
-        )),
+        FormatError::UnsupportedSchemaVersion { version, max_supported } => {
+            let guidance = if version > max_supported {
+                format!("; schema v{version} requires a newer CurveBook — visit https://curvebook.org to find the newest version for your platform")
+            } else {
+                String::new()
+            };
+            CliError::Schema(format!(
+                "unsupported batch manifest schema version {version} (max supported: {max_supported}; expected `{BATCH_SCHEMA_V1}`{guidance})"
+            ))
+        }
         FormatError::UnsupportedFormat { reason } | FormatError::Json(reason) => CliError::Schema(reason),
         other => CliError::Schema(other.to_string()),
     })?;

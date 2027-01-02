@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
     AnalysisSpec, Cell, CellCoord, CellExclusionNote, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, DocError, GroupedTable, HookSource,
-    InfoSheet, MAX_TITLE_BYTES, MultipleVariablesTable, PartsOfWholeTable, PlateCellOrigin, ReplicateStacking, ResultCell, ResultScalarEntry,
-    ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, VariableSource, XyTable,
-    default_column_label, parse_column_title_numeric_hook, truncate_utf8_to_bytes, validate_title,
+    InfoSheet, MAX_TITLE_BYTES, MultipleVariablesTable, PartsOfWholeTable, PlateCellOrigin, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
+    ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, VariableSource, XyTable, default_column_label,
+    parse_column_title_numeric_hook, truncate_utf8_to_bytes, validate_title,
 };
 use curvebook_math::normalize_zero;
 
@@ -235,7 +235,6 @@ pub fn clone_analyzable_shell(source: &TableArchetype, spec: AnalyzableShellSpec
             out_g.column_factor_title = g.column_factor_title.clone();
             out_g.row_titles = g.row_titles.clone();
             out_g.row_numeric_spacing = g.row_numeric_spacing.clone();
-            out_g.replicate_stacking = ReplicateStacking::SideBySide;
             Ok(Some(TableArchetype::Grouped(out_g)))
         }
         TableArchetype::Column(c) => {

@@ -727,12 +727,15 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
     let mut imp_rs = doc_imp.result_sheet(&SheetId::new("r-t")).unwrap().clone();
     imp_rs.id = SheetId::new("r-imp");
     imp_rs.analysis.id = SheetId::new("r-imp");
+    imp_rs.producer_revision = None; // an imported result never carries a native revision
     imp_rs.provenance = curvebook_doc::ResultProvenance::Imported {
         source_format: String::from("pzfx"),
         original_kind_label: String::from("Normalize"),
         reason: String::from("imported test snapshot"),
     };
     imp_rs.status = ResultStatus::Imported;
+    imp_rs.producer_revision = None;
+    imp_rs.legacy_advisory_origin = None;
     imp_rs.analysis.kind = curvebook_doc::AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
         zero_anchor: NormalizeAnchor::Hooked(HookSource::InfoConstant {
             info_sheet_id: Some(SheetId::new("missing-inf-sec")),

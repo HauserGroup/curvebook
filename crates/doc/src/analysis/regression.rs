@@ -472,48 +472,6 @@ impl FitFlagRules {
     }
 }
 
-/// Model-comparison configuration (`Extra-sum-of-squares F` vs `AICc` vs `LikelihoodRatioTest`; §2.4).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ModelComparisonSpec {
-    /// Nested extra-sum-of-squares *F*-test comparing the simpler null model (`alternative_equation_id`) against the fuller model (`F = ((SS_1 - SS_2)/(df_1 - df_2)) / (SS_2 / df_2)`; Motulsky & Christopoulos 2004).
-    ExtraSumOfSquaresF {
-        /// Built-in equation ID of the competing/null model.
-        alternative_equation_id: String,
-    },
-    /// Small-sample corrected Akaike Information Criterion (`AICc`) evidence ratio and Akaike weights valid for nested or non-nested models (Burnham & Anderson 2002).
-    Aicc {
-        /// Built-in equation ID of the competing model.
-        alternative_equation_id: String,
-    },
-    /// Nested deviance likelihood-ratio chi-square test (`Delta D ~ chi^2_{df_1 - df_2}`, used with [`FitMethod::PoissonDeviance`]).
-    LikelihoodRatioTest {
-        /// Built-in equation ID of the competing nested model.
-        alternative_equation_id: String,
-    },
-}
-
-impl ModelComparisonSpec {
-    /// Statistical criterion represented by this legacy model-comparison specification.
-    #[must_use]
-    pub const fn method(&self) -> ModelComparisonMethod {
-        match self {
-            Self::ExtraSumOfSquaresF { .. } => ModelComparisonMethod::ExtraSumOfSquaresF,
-            Self::Aicc { .. } => ModelComparisonMethod::Aicc,
-            Self::LikelihoodRatioTest { .. } => ModelComparisonMethod::LikelihoodRatioTest,
-        }
-    }
-
-    /// Alternative built-in equation ID stored in this legacy model-comparison specification.
-    #[must_use]
-    pub fn alternative_equation_id(&self) -> &str {
-        match self {
-            Self::ExtraSumOfSquaresF { alternative_equation_id }
-            | Self::Aicc { alternative_equation_id }
-            | Self::LikelihoodRatioTest { alternative_equation_id } => alternative_equation_id.as_str(),
-        }
-    }
-}
-
 /// Inequality relation enforced between two fitted parameters by [`RelationalConstraint`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum RelationalConstraintOp {
@@ -763,8 +721,6 @@ pub struct NonlinearFitSpec {
     /// Warn when the reported unweighted R squared is below this threshold in [0, 1].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flag_r_squared_below: Option<f64>,
-    /// Optional competing model comparison (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`); `None` fits a single model.
-    pub comparison: Option<ModelComparisonSpec>,
     /// When `true`, evaluates two-sided delta-method confidence bands along each [`crate::FittedCurveOverlay`] at [`AnalysisSpec::confidence_level`].
     pub confidence_bands: bool,
     /// When `true`, evaluates two-sided single-observation prediction bands along each [`crate::FittedCurveOverlay`] at [`AnalysisSpec::confidence_level`].
@@ -903,7 +859,6 @@ impl NonlinearFitSpec {
             profile_likelihood_ci: true,
             identify_unstable_parameters: false,
             flag_r_squared_below: None,
-            comparison: None,
             confidence_bands: true,
             prediction_bands: false,
             interpolate_unknowns: false,
@@ -966,19 +921,13 @@ impl NonlinearFitSpec {
         self.show_standard_errors.unwrap_or(!self.profile_likelihood_ci)
     }
 
-    /// Resolve the effective `(ModelComparisonMethod, ModelComparisonQuestion)` pair when either
-    /// `comparison_question` or legacy `comparison` is configured.
+    /// Resolve the effective `(ModelComparisonMethod, ModelComparisonQuestion)` pair when
+    /// `comparison_question` is configured.
     #[must_use]
     pub fn effective_comparison(&self) -> Option<(ModelComparisonMethod, ModelComparisonQuestion)> {
-        if let Some(question) = &self.comparison_question {
-            let method = self
-                .comparison_method
-                .or_else(|| self.comparison.as_ref().map(ModelComparisonSpec::method))
-                .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
-            return Some((method, question.clone()));
-        }
-        self.comparison.as_ref().map(|spec| {
-            (spec.method(), ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: spec.alternative_equation_id().to_owned() })
+        self.comparison_question.as_ref().map(|question| {
+            let method = self.comparison_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
+            (method, question.clone())
         })
     }
 

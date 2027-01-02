@@ -223,8 +223,6 @@ pub(crate) enum SheetTargetKind {
     /// Only a layout sheet that is on screen as the active sheet, with no fallback.
     ActiveLayout,
     Renderable,
-    /// Only a graph or layout sheet that is on screen as the active sheet, with no fallback.
-    ActiveRenderable,
     Result,
     /// Only a result sheet that is on screen as the active sheet, with no fallback.
     ActiveResult,
@@ -235,7 +233,7 @@ pub(crate) enum SheetTargetKind {
 impl SheetTargetKind {
     #[must_use]
     pub(crate) const fn is_active_only(self) -> bool {
-        matches!(self, Self::ActiveData | Self::ActiveMv | Self::ActiveGraph | Self::ActiveLayout | Self::ActiveRenderable | Self::ActiveResult)
+        matches!(self, Self::ActiveData | Self::ActiveMv | Self::ActiveGraph | Self::ActiveLayout | Self::ActiveResult)
     }
 }
 
@@ -253,7 +251,6 @@ pub(crate) fn resolve_sheet_target(doc: &ProjectDocument, kind: SheetTargetKind)
         SheetTargetKind::Layout => resolve_layout_sheet_id(doc),
         SheetTargetKind::ActiveLayout => active_layout_sheet_id(doc),
         SheetTargetKind::Renderable => resolve_renderable_sheet_id(doc),
-        SheetTargetKind::ActiveRenderable => active_renderable_sheet_id(doc),
         SheetTargetKind::Result => resolve_result_sheet_id(doc),
         SheetTargetKind::ActiveResult => active_result_sheet_id(doc),
         SheetTargetKind::ResultOrData => resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)),

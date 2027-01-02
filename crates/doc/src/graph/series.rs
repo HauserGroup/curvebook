@@ -63,14 +63,27 @@ pub enum WhiskerMethod {
     Percentile1To99,
 }
 
-/// Deterministic replicate point overlay on bars, boxes, and violins.
+/// Deterministic replicate point overlay on bars, boxes, violins, and XY scatter replicates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum ReplicateOverlayStyle {
     /// Symmetric collision-avoiding horizontal beeswarm spread (deterministic; zero random jitter).
     #[default]
+    #[serde(alias = "deterministic_beeswarm", alias = "beeswarm")]
     DeterministicBeeswarm,
+    /// Bounded deterministic quasi-random horizontal jitter (`F4.2` reproducible).
+    #[serde(alias = "deterministic_jitter", alias = "jitter")]
+    DeterministicJitter,
     /// Vertically aligned column centered on the category's horizontal anchor.
+    #[serde(alias = "aligned_column", alias = "aligned")]
     AlignedColumn,
+}
+
+const fn default_xy_replicate_spread() -> ReplicateOverlayStyle {
+    ReplicateOverlayStyle::AlignedColumn
+}
+
+const fn is_aligned_column(style: &ReplicateOverlayStyle) -> bool {
+    matches!(style, ReplicateOverlayStyle::AlignedColumn)
 }
 
 /// Curve interpolation rule for XY connecting lines (`docs/implementation/graphing-and-layouts.md` §2.1).
@@ -465,9 +478,14 @@ pub struct SeriesSpec {
     pub style_overrides: SeriesStyleOverrideFlags,
     /// When `true` on a full symmetric [`GraphicalDataObject::Violin`], superimposes all
     /// individual observations using deterministic beeswarm placement (`FIG-A2`).
-    /// Omitted (`false`) on saved graphs so `LegacyV1` and saved `UnifiedV1` scenes remain unchanged.
+    /// Omitted (`false`) on saved graphs so saved `UnifiedV1` scenes remain unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub violin_show_all_points: bool,
+    /// Horizontal point-spread strategy for individual XY replicate markers sharing an X coordinate
+    /// (`AlignedColumn` by default so continuous XY curves stay on exact X; opt-in `DeterministicBeeswarm`
+    /// or `DeterministicJitter` spreads overlapping replicates horizontally).
+    #[serde(default = "default_xy_replicate_spread", skip_serializing_if = "is_aligned_column")]
+    pub replicate_spread: ReplicateOverlayStyle,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).

@@ -252,3 +252,150 @@ fn windows_system_root_validation_enforces_local_drive_roots_and_fallback() {
     ]);
     assert_eq!(fallback_default, r"C:\Windows");
 }
+
+#[test]
+fn windows_explorer_raw_arg_handles_spaces_commas_unc_roots_and_rejects_unsafe_chars() {
+    use super::{ProcessArg, build_windows_reveal_command, format_windows_explorer_raw_arg};
+    use crate::PlatformError;
+
+    // File path with spaces: `/select,` stays outside quotes so explorer.exe parses the switch.
+    assert_eq!(
+        format_windows_explorer_raw_arg(r"C:\Users\Jane Doe\OneDrive - Lab\fig.png", false).expect("file with spaces"),
+        r#"/select,"C:\Users\Jane Doe\OneDrive - Lab\fig.png""#,
+    );
+
+    // File path with commas: quotes prevent explorer.exe from splitting on `,`.
+    assert_eq!(format_windows_explorer_raw_arg(r"C:\data\plate_1,2,3.svg", false).expect("file with commas"), r#"/select,"C:\data\plate_1,2,3.svg""#,);
+
+    // Verbatim UNC path with spaces and commas.
+    assert_eq!(
+        format_windows_explorer_raw_arg(r"\\?\UNC\server\share\my folder\fig 1,2.png", false).expect("UNC verbatim file"),
+        r#"/select,"\\server\share\my folder\fig 1,2.png""#,
+    );
+
+    // Verbatim local drive path with spaces.
+    assert_eq!(
+        format_windows_explorer_raw_arg(r"\\?\C:\Users\Jane Doe\fig.png", false).expect("verbatim drive file"),
+        r#"/select,"C:\Users\Jane Doe\fig.png""#,
+    );
+
+    // Directory path with spaces (with and without trailing backslash).
+    assert_eq!(
+        format_windows_explorer_raw_arg(r"C:\Users\Jane Doe\OneDrive - Lab", true).expect("dir with spaces"),
+        r#""C:\Users\Jane Doe\OneDrive - Lab""#,
+    );
+    assert_eq!(
+        format_windows_explorer_raw_arg(r"C:\Users\Jane Doe\OneDrive - Lab\", true).expect("dir with trailing slash"),
+        r#""C:\Users\Jane Doe\OneDrive - Lab""#,
+    );
+
+    // Directory path with commas and no spaces.
+    assert_eq!(format_windows_explorer_raw_arg(r"C:\data\run_1,2", true).expect("dir with commas"), r#""C:\data\run_1,2""#,);
+
+    // Drive roots stay unquoted so trailing `\` never precedes a closing `"`.
+    assert_eq!(format_windows_explorer_raw_arg(r"C:\", true).expect("drive root"), r"C:\");
+    assert_eq!(format_windows_explorer_raw_arg(r"\\?\C:\", true).expect("verbatim drive root"), r"C:\");
+    assert_eq!(format_windows_explorer_raw_arg(r"D:\\\", true).expect("multi-slash drive root"), r"D:\");
+
+    // Command builder attaches the formatted string as a raw Windows argument.
+    let cmd = build_windows_reveal_command(r"\\?\UNC\server\share\my folder\fig 1,2.png", false).expect("build explorer cmd");
+    assert_eq!(cmd.program, "explorer.exe");
+    assert_eq!(cmd.args, vec![ProcessArg::Raw(String::from(r#"/select,"\\server\share\my folder\fig 1,2.png""#))]);
+
+    // Reject embedded double quotes, NUL, CR, LF, and empty paths.
+    for bad in [
+        r#"C:\Users\bad"name\fig.png"#,
+        "C:\\Users\\bad\0name\\fig.png",
+        "C:\\Users\\bad\rname\\fig.png",
+        "C:\\Users\\bad\nname\\fig.png",
+        "",
+        r"\\?\",
+    ] {
+        for is_dir in [false, true] {
+            let err = format_windows_explorer_raw_arg(bad, is_dir).unwrap_err();
+            assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for `{bad:?}` (is_dir={is_dir}), got {err:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gap_04_01_discard_output_does_not_enforce_idle_timeout_and_respects_wall_timeout() {
+    use std::time::{Duration, Instant};
+
+    use super::ProcessCommand;
+    use crate::{PlatformError, TimeoutKind};
+
+    // With `discard_output()`, zero bytes can ever arrive on stdout/stderr, so `idle_timeout`
+    // must NOT truncate `wall_timeout` while a launcher is still running.
+    let ok = ProcessCommand::new("sh")
+        .args(["-c", "sleep 0.25"])
+        .wall_timeout(Duration::from_secs(3))
+        .idle_timeout(Duration::from_millis(60))
+        .discard_output()
+        .run()
+        .expect("discard_output must not fire idle timeout before wall timeout");
+    assert!(ok.success);
+
+    // `wall_timeout` still terminates a hung `discard_output()` child promptly.
+    let wall_start = Instant::now();
+    let err = ProcessCommand::new("sh")
+        .args(["-c", "sleep 5"])
+        .wall_timeout(Duration::from_millis(120))
+        .idle_timeout(Duration::from_millis(40))
+        .discard_output()
+        .run()
+        .unwrap_err();
+    assert!(matches!(err, PlatformError::TimedOut { kind: TimeoutKind::Wall, limit_ms: 120, .. }), "unexpected err: {err:?}");
+    assert!(wall_start.elapsed() < Duration::from_secs(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn gap_04_02_child_guard_clears_pgid_on_disarm_and_windows_reap_policy() {
+    use std::time::{Duration, Instant};
+
+    use super::ChildGuard;
+
+    let child = std::process::Command::new("sh")
+        .args(["-c", "exit 0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn short-lived child");
+    let mut guard = ChildGuard::new(child);
+    assert!(guard.pgid.is_some());
+    // Simulate Windows post-reap guard policy: clearing pgid prevents signaling a reused PID.
+    guard.clear_pgid_after_reap(true);
+    assert!(guard.pgid.is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while guard.try_wait().expect("try_wait").is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    guard.disarm();
+    assert!(guard.pgid.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_output_launcher_with_background_child_returns_promptly() {
+    use std::time::{Duration, Instant};
+
+    use super::ProcessCommand;
+
+    // Simulates `xdg-open` spawning a background file manager that inherits stdio:
+    // with `discard_output()`, stdio is `/dev/null` so the launcher exits immediately
+    // instead of waiting for pipe EOF and hitting wall timeout.
+    let start = Instant::now();
+    let out = ProcessCommand::new("sh")
+        .args(["-c", "(sleep 0.4) & exit 0"])
+        .discard_output()
+        .wall_timeout(Duration::from_secs(3))
+        .idle_timeout(Duration::from_secs(3))
+        .run()
+        .expect("launcher with discard_output must succeed immediately");
+    assert!(out.success);
+    assert!(start.elapsed() < Duration::from_millis(300), "discard_output launcher waited on background child: {:?}", start.elapsed());
+}

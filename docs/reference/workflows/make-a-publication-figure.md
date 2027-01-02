@@ -18,7 +18,7 @@ Combine two finished graphs into one manuscript-ready two-panel figure. By the e
 The built-in project pairs two linked experiments in one file:
 
 - **Panel A (Inhibitor Dose-Response, XY table):** Nine log10 concentrations for **Compound A** and **Compound B** in triplicate (the same table used in [Fit a dose-response curve and find the EC50](dose-response-curve-ec50.md)), plotted with 4PL curves and 95% confidence ribbons.
-- **Panel B (Endpoint Efficacy Summary, Column table):** Residual activity (%) at 100 nM (*n* = 6 per group), analyzed with one-way ANOVA and Tukey brackets:
+- **Panel B (Endpoint Efficacy Summary, Column table):** Residual activity (%) at 100 nM (*n* = 6 per group, normalized to mean Vehicle = 100%—disclose whether normalization was used only for display or entered the statistical test), analyzed with one-way ANOVA (CurveBook defaults to **Welch's ANOVA** with **Games–Howell**; ordinary one-way ANOVA with **Tukey HSD** assumes equal population variances beforehand):
 
 | Vehicle | Compound A | Compound B |
 |---:|---:|---:|
@@ -41,7 +41,7 @@ The built-in project pairs two linked experiments in one file:
 
 1. Open **Endpoint Efficacy at 100 nM** from the **Project Navigator** (in **Finished Example**, or after running one-way ANOVA on **Endpoint Efficacy Summary**).
 2. Click a thumbnail in the graph-type gallery on the toolbar, or choose **Change › Change Graph Type…** (**More…**).
-3. With six replicates per group, keep **Scatter Dot Plot + Crossbar** (or switch to **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot**) so every observation stays visible.
+3. With six replicates per group, keep **Scatter Dot Plot + Crossbar** (the data-first default) — or, if a journal requests another summary layout, switch to **Bar with Individual Points** or **Box and Whiskers (Tukey / Min-Max)** so every observation stays visible (reserve **Violin Plot** for larger groups where individual points become too dense to count).
 4. Keep **95% CI** error bars to show precision of the mean, or switch to **SD** to show biological spread. Click **OK**.
 
 **You should see:** the efficacy graph redrawn with all individual points clearly visible.
@@ -83,6 +83,12 @@ The built-in project pairs two linked experiments in one file:
 
 ## Reading the results & exporting {#reading-results}
 
+- **Figure caption & disclosure checklist:** Before submitting your exported figure, verify that the figure and its caption include:
+  - **Sample size and unit:** State the independent sample size *n* per group and the experimental unit (for example, "*n* = 6 independent wells per group").
+  - **Interval definitions:** Name the exact interval type and level for every panel (for example, "Panel A: 95% confidence band for the 4PL fit; Panel B: mean and 95% CI"). Never use bare `±` without stating SD, SEM, or CI.
+  - **Statistical annotations:** For Panel B comparison brackets, report numeric *P* values, the test name, and the multiplicity adjustment (and α if using stars or compact letters). If you annotate only a subset of the family's comparisons on the figure, state how many are shown (for example, "2 of 3 comparisons shown") and the selection rule in the caption while keeping the full family in the results table.
+  - **Omissions and normalization:** Note any excluded or missing observations (with counts and reasons) and identify the normalization reference (for example, mean Vehicle = 100%) and whether it affected the analysis or only the display.
+  - **Accessible description:** Pair the figure with concise plain-language alt text stating what each panel compares, the scales, and the main numerical results.
 - **Error-bar choice:** Report **SD** for biological variability, **95% CI** for precision of the mean, and **median with IQR** for skewed distributions.
 - **Accessible color:** Pair Curvebook, Okabe–Ito, or Paul Tol palettes with distinct marker shapes or dashes so every series stays distinct in grayscale print.
 - **Export formats {#exporting}:**

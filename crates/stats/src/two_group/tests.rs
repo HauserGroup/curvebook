@@ -390,6 +390,23 @@ fn tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_
         assert!(chk.explanation.contains("1 rows omitted with blank/missing subject ID"), "got {}", chk.explanation);
     }
 
+    // `CB-2140`: an excluded row without a subject ID is one omitted row, not two.
+    let mut anonymous = ordered_rows.to_vec();
+    anonymous.push(("", "Pre", Some(1.0), true));
+    let tg = TwoGroupSpec {
+        method: TwoGroupMethod::PairedT,
+        mv_group_column: Some(1),
+        mv_response_column: Some(2),
+        subject_variable: Some(0),
+        ..TwoGroupSpec::default()
+    };
+    let omitted = |rows: &[_]| {
+        let sheet = make_mv_sheet(rows);
+        let spec = AnalysisSpec::new(SheetId::new("r-anon"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+        run_two_group_analysis(&sheet, &spec, &tg).unwrap().paired_observation_accounting().unwrap().rows_omitted()
+    };
+    assert_eq!(omitted(&anonymous), omitted(&ordered_rows) + 1);
+
     // Reversing direction flips the paired mean difference sign cleanly.
     let tg_fwd = TwoGroupSpec {
         method: TwoGroupMethod::PairedT,
@@ -439,4 +456,78 @@ fn tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_
     let msg = run_two_group_analysis(&s_ord, &sp_no_subj, &tg_no_subj).expect_err("missing subject column must fail").to_string();
     assert!(msg.contains("subject or block ID column"), "expected plain remediation, got: {msg}");
     assert!(!msg.contains("paired_method_on_mv_categorical_grouping"), "must not leak raw key: {msg}");
+}
+
+#[test]
+fn mv_paired_excluded_subject_id_not_double_counted_as_missing_id() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, MultipleVariablesTable, SheetId, TableArchetype, VariableRole};
+
+    let build_sheet = |s3_post_subj: Cell, s3_post_resp: Cell| -> DataSheet {
+        let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
+        mv.variables[0].title = String::from("Subject");
+        mv.variables[0].lock_role(VariableRole::Label);
+        mv.variables[1].title = String::from("Group");
+        mv.variables[1].lock_role(VariableRole::Categorical);
+        mv.variables[2].title = String::from("Response");
+        mv.variables[2].lock_role(VariableRole::Continuous);
+        let rows = [
+            (Cell::text("S1"), Cell::text("Pre"), Cell::number(10.0)),
+            (Cell::text("S1"), Cell::text("Post"), Cell::number(14.0)),
+            (Cell::text("S2"), Cell::text("Pre"), Cell::number(20.0)),
+            (Cell::text("S2"), Cell::text("Post"), Cell::number(25.0)),
+            (Cell::text("S3"), Cell::text("Pre"), Cell::number(30.0)),
+            (s3_post_subj, Cell::text("Post"), s3_post_resp),
+        ];
+        for (r, (sc, gc, rc)) in rows.into_iter().enumerate() {
+            mv.variables[0].cells[r] = sc;
+            mv.variables[1].cells[r] = gc;
+            mv.variables[2].cells[r] = rc;
+        }
+        DataSheet::new(SheetId::new("mv-f3"), "MV F3", TableArchetype::MultipleVariables(mv)).unwrap()
+    };
+
+    let tg = TwoGroupSpec { method: TwoGroupMethod::PairedT, subject_variable: Some(0), ..TwoGroupSpec::default() };
+    let spec = AnalysisSpec::new(SheetId::new("res-f3"), SheetId::new("mv-f3"), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+
+    // Case 1: Excluded subject ID on S3 Post -> 1 excluded row + 1 orphaned partner = 2 omitted rows,
+    // and never reported as blank/missing subject ID.
+    let mut excluded_s3 = Cell::text("S3");
+    excluded_s3.excluded = true;
+    let ds_excl = build_sheet(excluded_s3, Cell::number(35.0));
+    let res_excl = run_two_group_analysis(&ds_excl, &spec, &tg).unwrap();
+    let paired_acc = res_excl.paired_observation_accounting().expect("paired accounting");
+    assert_eq!(paired_acc.pairs_analyzed, 2);
+    assert_eq!(paired_acc.omitted_excluded, 1);
+    assert_eq!(paired_acc.omitted_non_numeric, 0);
+    assert_eq!(paired_acc.omitted_missing_partner, 1);
+    assert_eq!(paired_acc.rows_omitted(), 2);
+    let obs_acc = res_excl.observation_accounting().expect("observation accounting");
+    assert_eq!(obs_acc.excluded_cells, 1);
+    assert_eq!(obs_acc.omitted_excluded, 1);
+    assert_eq!(obs_acc.omitted_missing, 1);
+    assert_eq!(obs_acc.rows_omitted(), 2);
+    let footnotes = res_excl.tabs.first().map(|t| t.footnotes.join(" ")).unwrap_or_default();
+    assert!(!footnotes.contains("blank/missing subject ID"), "excluded ID must not be called blank/missing: {footnotes}");
+    let pairing_check = res_excl.checklist.iter().find(|c| c.assumption.contains("subject pairing")).expect("pairing checklist");
+    assert_eq!(pairing_check.diagnostic_metric.as_deref(), Some("pairs = 2, incomplete = 1, missing_id = 0"));
+
+    // Case 2: Genuinely blank subject ID on S3 Post -> 0 excluded + 2 missing-partner (1 blank ID + 1 orphan).
+    let ds_blank = build_sheet(Cell::empty(), Cell::number(35.0));
+    let res_blank = run_two_group_analysis(&ds_blank, &spec, &tg).unwrap();
+    let paired_blank = res_blank.paired_observation_accounting().expect("paired accounting");
+    assert_eq!(paired_blank.pairs_analyzed, 2);
+    assert_eq!(paired_blank.omitted_excluded, 0);
+    assert_eq!(paired_blank.omitted_missing_partner, 2);
+    assert_eq!(paired_blank.rows_omitted(), 2);
+    let footnotes_blank = res_blank.tabs.first().map(|t| t.footnotes.join(" ")).unwrap_or_default();
+    assert!(footnotes_blank.contains("1 rows omitted with blank/missing subject ID"), "{footnotes_blank}");
+
+    // Case 3: Blank subject ID combined with excluded response on the same row -> counted once as excluded.
+    let ds_both = build_sheet(Cell::empty(), Cell::excluded_number(35.0));
+    let res_both = run_two_group_analysis(&ds_both, &spec, &tg).unwrap();
+    let paired_both = res_both.paired_observation_accounting().expect("paired accounting");
+    assert_eq!(paired_both.pairs_analyzed, 2);
+    assert_eq!(paired_both.omitted_excluded, 1);
+    assert_eq!(paired_both.omitted_missing_partner, 1);
+    assert_eq!(paired_both.rows_omitted(), 2);
 }

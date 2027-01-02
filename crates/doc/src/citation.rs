@@ -232,6 +232,7 @@ impl SoftwareCitation {
         }
         let _ = writeln!(out, "repository-code: {}", self.repository_url);
         let _ = writeln!(out, "url: {}", self.website_url);
+        let _ = writeln!(out, "# Single SPDX ID required by Zenodo; dual-licensed {}", self.license_expression);
         let _ = writeln!(out, "license: {}", self.cff_license);
         let _ = writeln!(out, "version: {}", version.trim());
         let _ = writeln!(out, "date-released: {}", self.release_date);

@@ -704,19 +704,17 @@ fn active_mv_km_numbering(mv: &MultipleVariablesTable, selected: &[usize], surv:
         mv_group_column,
         mv_status_columns,
         mv_group_columns,
-        event_code,
-        censored_code,
+        status_codes,
         ..
     } = surv
     else {
         return None;
     };
-    let (mv_time_column, mv_status_column, mv_group_column, event_code, censored_code) =
-        (*mv_time_column, *mv_status_column, *mv_group_column, *event_code, *censored_code);
+    let (mv_time_column, mv_status_column, mv_group_column) = (*mv_time_column, *mv_status_column, *mv_group_column);
     let pool = mv_selected_pool(selected, mv.variables.len());
     let explicit_groups: Vec<usize> = if !mv_group_columns.is_empty() { mv_group_columns.clone() } else { mv_group_column.into_iter().collect() };
-    let ev = event_code.unwrap_or(1.0);
-    let cen = censored_code.unwrap_or(0.0);
+    let ev_code = curvebook_doc::SurvivalStatusCodes::effective_event(status_codes.as_ref());
+    let cen_code = curvebook_doc::SurvivalStatusCodes::effective_censored(status_codes.as_ref());
     let is_binary_status = |col: usize| -> bool {
         let Some(var) = mv.variables.get(col) else {
             return false;
@@ -726,9 +724,9 @@ fn active_mv_km_numbering(mv: &MultipleVariablesTable, selected: &[usize], surv:
         }
         let mut saw = false;
         for c in &var.cells {
-            if let Some(v) = c.active_number() {
+            if c.active_number().is_some() || c.active_text().is_some() {
                 saw = true;
-                if (v - ev).abs() > 1e-9 && (v - cen).abs() > 1e-9 {
+                if !ev_code.matches_cell(c) && !cen_code.matches_cell(c) {
                     return false;
                 }
             }

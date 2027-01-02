@@ -12,6 +12,16 @@ use super::candidates::same_analysis_family;
 use super::{AnalyzeDialogState, AnalyzeDuplicateChoice};
 
 impl AnalyzeDialogState {
+    /// Resolve the effective correlation coefficient from the dialog state.
+    #[must_use]
+    pub const fn effective_corr_method(&self) -> CorrelationMethod {
+        match self.corr_method {
+            Some(method) => method,
+            None if self.corr_spearman_rank => CorrelationMethod::Spearman,
+            None => CorrelationMethod::Pearson,
+        }
+    }
+
     /// Synthesize the configured [`AnalysisKind`] from the currently selected catalog entry and
     /// variable/equation choices.
     #[must_use]
@@ -140,9 +150,8 @@ impl AnalyzeDialogState {
                 *standardize = self.pca_standardize;
                 *pcr_outcome_column = if matches!(id, "stats.pcr" | "pcr") { self.mv_corr.pcr_outcome_column } else { None };
             }
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method }) => {
-                *method = self.corr_method;
-                *spearman_rank = self.corr_spearman_rank || self.corr_method == Some(CorrelationMethod::Spearman);
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) => {
+                *method = self.effective_corr_method();
             }
             AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { imputations_m, response_column, predictor_columns, .. }) => {
                 *imputations_m = self.imputation_m.max(1);
@@ -512,7 +521,7 @@ mod tests {
         az.selected_entry_id = Some(String::from("stats.one_way_anova"));
         let kind = az.build_analysis_kind().expect("one-way kind");
         assert!(kind.is_compatible_with(TableKind::Grouped));
-        assert!(matches!(&kind, AnalysisKind::OneWayAnova(s) if matches!(s.method, OneWayMethod::RepeatedMeasures { .. })), "{kind:?}");
+        assert!(matches!(&kind, AnalysisKind::OneWayAnova(s) if matches!(s.method, OneWayMethod::RepeatedMeasures)), "{kind:?}");
 
         az.source_table_kind = Some(TableKind::Column);
         let kind = az.build_analysis_kind().expect("one-way kind");
@@ -529,7 +538,7 @@ mod tests {
             az.open_for_data_sheet(&sheet);
             az.select_catalog_entry("stats.one_way_anova");
             let Some(AnalysisKind::OneWayAnova(one_way)) = az.build_analysis_kind() else { panic!("one-way kind") };
-            let expected = if matched { OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } } else { OneWayMethod::WelchAnova };
+            let expected = if matched { OneWayMethod::RepeatedMeasures } else { OneWayMethod::WelchAnova };
             assert_eq!(one_way.method, expected);
             az.select_catalog_entry("stats.two_group");
             let Some(AnalysisKind::TwoGroupComparison(two_group)) = az.build_analysis_kind() else { panic!("two-group kind") };

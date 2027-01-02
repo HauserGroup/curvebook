@@ -1,6 +1,6 @@
 //! Cartesian chrome rendering: axes, frames, ticks, break ornaments, thresholds, and titles.
 
-use curvebook_doc::{AxisThreshold, BreakOrnament, FigureStyleProfile, FramePreset, GraphSheet, ProjectDocument, SheetId};
+use curvebook_doc::{AxisThreshold, BreakOrnament, FramePreset, GraphSheet, ProjectDocument, SheetId};
 use curvebook_palette::Rgba8;
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText};
 
@@ -62,11 +62,10 @@ pub fn render_cartesian_chrome_full(
     }
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let allow_mult = !matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let x_add = resolve_segmented_additional_ticks(x_axis, &graph.spec.x_axis, &policy, doc, primary_opt, allow_mult);
-    let y_add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, primary_opt, allow_mult);
+    let x_add = resolve_segmented_additional_ticks(x_axis, &graph.spec.x_axis, &policy, doc, primary_opt, true);
+    let y_add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, primary_opt, true);
     let y2_add = match (y2_axis, graph.spec.y2_axis.as_ref()) {
-        (Some(y2), Some(y2_spec)) => resolve_segmented_additional_ticks(y2, y2_spec, &policy, doc, primary_opt, allow_mult),
+        (Some(y2), Some(y2_spec)) => resolve_segmented_additional_ticks(y2, y2_spec, &policy, doc, primary_opt, true),
         _ => Vec::new(),
     };
     let x_spans: Vec<(f64, f64)> = x_axis.segments.iter().map(|s| (s.span_start_pt, s.span_end_pt)).collect();
@@ -202,7 +201,6 @@ pub fn render_cartesian_chrome_full(
             &FrameSpinesCtx {
                 plot_rect: r,
                 preset: graph.spec.frame_preset,
-                profile: style.profile,
                 x_axis,
                 y_axis,
                 y2_axis,
@@ -304,15 +302,11 @@ fn emit_cartesian_axis_titles(scene: &mut ChartScene, graph: &GraphSheet, doc: &
         let min_x = (title_left_ext + 3.0).min(r.x * 0.5);
         let max_x = (r.x - title_right_ext - 2.0).max(min_x);
         let mut y_title_x = if ctx.has_cat_y { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
-        if crate::cartesian::effective_aspect_mode(&graph.spec, ctx.style.profile, None, None) != curvebook_doc::AspectMode::Auto {
+        if crate::cartesian::effective_aspect_mode(&graph.spec, None, None) != curvebook_doc::AspectMode::Auto {
             let policy = LocaleNumberPolicy::default();
             let y_lbls: Vec<(f64, String)> = ctx
                 .y_axis
-                .preview_tick_labels_with_multiplier(
-                    &policy,
-                    !matches!(ctx.style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
-                    ctx.typography,
-                )
+                .preview_tick_labels_with_multiplier(&policy, true, ctx.typography)
                 .into_iter()
                 .enumerate()
                 .map(|(i, s)| (i as f64, s))
@@ -413,12 +407,12 @@ fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>,
             && !label.trim().is_empty()
         {
             let rich = expand_doc_text(label, ctx.doc, ctx.info_id);
-            let (anchor_pt, anchor) = crate::cartesian::place_threshold_label(r, pos, is_x, &rich, ctx.style.threshold_label_pt, ctx.typography);
+            let (anchor_pt, anchor) = crate::cartesian::place_threshold_label(r, pos, is_x, &rich, ctx.style.annotation_pt, ctx.typography);
             primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,
                 anchor_pt,
                 anchor,
-                font_size_pt: ctx.style.threshold_label_pt,
+                font_size_pt: ctx.style.annotation_pt,
                 rotation_deg: 0.0,
                 color: th.color,
             }));
@@ -429,7 +423,6 @@ fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>,
 struct FrameSpinesCtx<'a> {
     plot_rect: RectPt,
     preset: FramePreset,
-    profile: FigureStyleProfile,
     x_axis: &'a SegmentedAxis,
     y_axis: &'a SegmentedAxis,
     y2_axis: Option<&'a SegmentedAxis>,
@@ -468,9 +461,8 @@ fn emit_frame_spines(primitives: &mut Vec<ScenePrimitive>, ctx: &FrameSpinesCtx<
     let x_stroke = StrokePaint::solid(Rgba8::BLACK, ctx.x_axis.stroke_width_pt);
     let y_stroke = StrokePaint::solid(Rgba8::BLACK, ctx.y_axis.stroke_width_pt);
     let right_stroke = ctx.y2_axis.map_or(y_stroke, |y2| StrokePaint::solid(Rgba8::BLACK, y2.stroke_width_pt));
-    let extend_corners = !matches!(ctx.profile, FigureStyleProfile::LegacyV1);
-    let left_ext = half_corner_ext_pt(extend_corners, y_stroke.width_pt);
-    let right_ext = half_corner_ext_pt(extend_corners, right_stroke.width_pt);
+    let left_ext = half_corner_ext_pt(true, y_stroke.width_pt);
+    let right_ext = half_corner_ext_pt(true, right_stroke.width_pt);
 
     match ctx.preset {
         FramePreset::OpenL => {
@@ -607,7 +599,6 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     let minor_span = tick_span_offsets(axis.tick_direction, 2.2, 1.0);
     let mut major_pts = Vec::new();
     if let Some(ticks) = categorical_ticks {
-        let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut mapped_cats: Vec<(f64, &str)> = Vec::with_capacity(ticks.len());
         for (pos_val, label) in ticks {
             if let Some((_, x_pt)) = axis.map_value(*pos_val) {
@@ -615,7 +606,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
             }
         }
         let (eff_angle, drop_pt, name_pt) =
-            resolve_categorical_x_tick_layout(axis.tick_angle_deg, axis.show_tick_labels, &mapped_cats, style.tick_pt, legacy_v1, typography);
+            resolve_categorical_x_tick_layout(axis.tick_angle_deg, axis.show_tick_labels, &mapped_cats, style.tick_pt, typography);
         let rotated = eff_angle.abs() > 15.0;
         let anchor = if rotated { TextAnchor::End } else { TextAnchor::Middle };
         let label_y = if rotated { spine_y + 10.0 } else { spine_y + 13.0 };
@@ -646,8 +637,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
         return (major_pts, if rotated { drop_pt } else { 0.0 });
     }
 
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let allow_mult = !legacy_v1 && axis.segments.len() == 1 && axis.show_tick_labels;
+    let allow_mult = axis.segments.len() == 1 && axis.show_tick_labels;
     let mut max_num_drop = 0.0_f64;
     let mut max_tick_right_pt = plot_rect.right();
     let mut emitted_mult = None;
@@ -681,13 +671,13 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
         let half_w = |rich: &RichText| 0.5 * curvebook_text::measure_text_pt_with_typography(rich, style.tick_pt, typography, None).width_pt;
         let mut labels: Vec<XTickLabel> =
             majors.into_iter().map(|(value, x_pt, rich)| XTickLabel { value, x_pt, half_w: half_w(&rich), rich, shown: true }).collect();
-        if !legacy_v1 && seg.major_tick_interval.is_none() && axis.tick_angle_deg == 0.0 {
+        if seg.major_tick_interval.is_none() && axis.tick_angle_deg == 0.0 {
             let thinning = clear_label_thinning(&labels.iter().map(|l| (l.value, l.x_pt, l.half_w)).collect::<Vec<_>>(), 1.0);
             labels.iter_mut().enumerate().for_each(|(i, l)| l.shown = thinning.shows(i));
         }
         segment_labels.push(labels);
     }
-    if !legacy_v1 && axis.tick_angle_deg == 0.0 {
+    if axis.tick_angle_deg == 0.0 {
         clear_labels_across_breaks(&mut segment_labels);
     }
     for labels in segment_labels {
@@ -791,8 +781,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
         return major_pts;
     }
 
-    let legacy_v1 = matches!(ctx.style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let allow_mult = !legacy_v1 && axis.segments.len() == 1 && axis.show_tick_labels;
+    let allow_mult = axis.segments.len() == 1 && axis.show_tick_labels;
     let mut emitted_mult = None;
     for seg in &axis.segments {
         let label_spec = crate::scales::SegmentTickLabelSpec {
@@ -818,7 +807,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        let thinning = if legacy_v1 || seg.major_tick_interval.is_some() || axis.tick_angle_deg != 0.0 {
+        let thinning = if seg.major_tick_interval.is_some() || axis.tick_angle_deg != 0.0 {
             LabelThinning::NONE
         } else {
             // Digits are about 0.72 em tall.
@@ -870,8 +859,8 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{
-        AxisSegment, AxisSpec, BreakOrnament, Cell, DataSheet, FigureStyle, FigureStyleProfile, FramePreset, GraphSheet, ProjectDocument, SheetId,
-        SizePt, SubcolumnMode, TableArchetype, XyTable,
+        AxisSegment, AxisSpec, BreakOrnament, Cell, DataSheet, FigureStyle, FramePreset, GraphSheet, ProjectDocument, SheetId, SizePt, SubcolumnMode,
+        TableArchetype, XyTable,
     };
 
     use super::*;
@@ -906,7 +895,7 @@ mod tests {
         out
     }
 
-    fn build_xy_fixture(profile: FigureStyleProfile, preset: FramePreset, with_y2: bool) -> (ProjectDocument, GraphSheet) {
+    fn build_xy_fixture(preset: FramePreset, with_y2: bool) -> (ProjectDocument, GraphSheet) {
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
         for (i, (x, y)) in [(-2.0, -4.0), (0.0, 0.0), (4.0, 6.0)].into_iter().enumerate() {
             xy.x_cells[i] = vec![Cell::number(x)];
@@ -915,10 +904,7 @@ mod tests {
         let ds = DataSheet::new(SheetId::new("ds-spine"), "Data", TableArchetype::Xy(xy)).expect("ds");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-spine"), &ds).expect("gs");
         gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
-        gs.spec.figure_style = match profile {
-            FigureStyleProfile::LegacyV1 => FigureStyle::legacy_v1(),
-            FigureStyleProfile::UnifiedV1 => FigureStyle::unified_v1(),
-        };
+        gs.spec.figure_style = FigureStyle::unified_v1();
         gs.spec.frame_preset = preset;
         gs.spec.x_axis.segments[0].min = Some(-4.0);
         gs.spec.x_axis.segments[0].max = Some(6.0);
@@ -950,7 +936,7 @@ mod tests {
         let y2_w = 0.8;
 
         // 1. OpenL: bottom X extends left by 0.5 * y_w, right by 0.0; left Y unextended.
-        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::OpenL, false);
+        let (doc, gs) = build_xy_fixture(FramePreset::OpenL, false);
         let sc = crate::compile_graph(&gs, &doc).expect("compile OpenL");
         let r = sc.plot_rect_pt;
         let lines = extract_axes_group_lines(&sc);
@@ -967,7 +953,7 @@ mod tests {
         assert_near(lines[1].p1.y, r.y, "OpenL left Y p1.y");
 
         // 2a. PlainBoxed without y2: right spine uses y_w; both X spines extend by (0.5*y_w, 0.5*y_w).
-        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::PlainBoxed, false);
+        let (doc, gs) = build_xy_fixture(FramePreset::PlainBoxed, false);
         let sc = crate::compile_graph(&gs, &doc).expect("compile PlainBoxed");
         let r = sc.plot_rect_pt;
         let lines = extract_axes_group_lines(&sc);
@@ -982,7 +968,7 @@ mod tests {
         assert_near(lines[3].width_pt, y_w, "PlainBoxed right Y width");
 
         // 2b. PlainBoxed with distinct y2 stroke width: right spine uses y2_w and right corners extend by 0.5*y2_w.
-        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::PlainBoxed, true);
+        let (doc, gs) = build_xy_fixture(FramePreset::PlainBoxed, true);
         let sc = crate::compile_graph(&gs, &doc).expect("compile PlainBoxed+Y2");
         let r = sc.plot_rect_pt;
         let lines = extract_axes_group_lines(&sc);
@@ -1000,7 +986,7 @@ mod tests {
         assert_near(lines[3].p1.y, r.y, "PlainBoxed+Y2 right Y2 p1.y");
 
         // 3. DualYSecondaryRight: bottom X extends (0.5*y_w, 0.5*y2_w), right spine uses y2_w.
-        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::DualYSecondaryRight, true);
+        let (doc, gs) = build_xy_fixture(FramePreset::DualYSecondaryRight, true);
         let sc = crate::compile_graph(&gs, &doc).expect("compile DualY");
         let r = sc.plot_rect_pt;
         let lines = extract_axes_group_lines(&sc);
@@ -1011,7 +997,7 @@ mod tests {
         assert_near(lines[2].width_pt, y2_w, "DualY right Y2 width");
 
         // 4. OffsetRangeTufte: spines offset by 4pt and trimmed to ticks with zero corner extension.
-        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::OffsetRangeTufte, false);
+        let (doc, gs) = build_xy_fixture(FramePreset::OffsetRangeTufte, false);
         let sc = crate::compile_graph(&gs, &doc).expect("compile Tufte");
         let r = sc.plot_rect_pt;
         let lines = extract_axes_group_lines(&sc);
@@ -1022,7 +1008,7 @@ mod tests {
         assert!(lines[1].p0.y <= r.bottom() + EPS && lines[1].p1.y >= r.y - EPS, "Tufte Y must not extend past plot_rect");
 
         // 5. OriginCrossing: unextended crosshairs at exact [r.x, r.right()] and [r.bottom(), r.y].
-        let (doc, gs) = build_xy_fixture(FigureStyleProfile::UnifiedV1, FramePreset::OriginCrossing, false);
+        let (doc, gs) = build_xy_fixture(FramePreset::OriginCrossing, false);
         let sc = crate::compile_graph(&gs, &doc).expect("compile OriginCrossing");
         let r = sc.plot_rect_pt;
         let lines = extract_axes_group_lines(&sc);
@@ -1031,32 +1017,6 @@ mod tests {
         assert_near(lines[0].p1.x, r.right(), "OriginCrossing X p1.x");
         assert_near(lines[1].p0.y, r.bottom(), "OriginCrossing Y p0.y");
         assert_near(lines[1].p1.y, r.y, "OriginCrossing Y p1.y");
-    }
-
-    #[test]
-    fn legacy_v1_preserves_zero_corner_extension_across_all_frame_presets() {
-        for (preset, with_y2, expected_h_count) in [
-            (FramePreset::OpenL, false, 1usize),
-            (FramePreset::PlainBoxed, true, 2),
-            (FramePreset::DualYSecondaryRight, true, 1),
-            (FramePreset::OriginCrossing, false, 1),
-            (FramePreset::OffsetRangeTufte, false, 1),
-        ] {
-            let (doc, gs) = build_xy_fixture(FigureStyleProfile::LegacyV1, preset, with_y2);
-            let sc = crate::compile_graph(&gs, &doc).expect("compile LegacyV1");
-            let r = sc.plot_rect_pt;
-            let lines = extract_axes_group_lines(&sc);
-            let horiz: Vec<SpineSeg> = lines.iter().copied().filter(|s| (s.p0.y - s.p1.y).abs() <= EPS).collect();
-            assert_eq!(horiz.len(), expected_h_count, "LegacyV1 {preset:?} horizontal spine count");
-            for seg in horiz {
-                if preset != FramePreset::OffsetRangeTufte {
-                    assert_near(seg.p0.x, r.x, &format!("LegacyV1 {preset:?} p0.x"));
-                    assert_near(seg.p1.x, r.right(), &format!("LegacyV1 {preset:?} p1.x"));
-                } else {
-                    assert!(seg.p0.x >= r.x - EPS && seg.p1.x <= r.right() + EPS);
-                }
-            }
-        }
     }
 
     #[test]
@@ -1087,7 +1047,6 @@ mod tests {
             &FrameSpinesCtx {
                 plot_rect: plot,
                 preset: FramePreset::PlainBoxed,
-                profile: FigureStyleProfile::UnifiedV1,
                 x_axis: &x_axis,
                 y_axis: &y_axis,
                 y2_axis: Some(&y2_axis),
@@ -1144,6 +1103,6 @@ mod tests {
         assert_near(half_corner_ext_pt(true, f64::NAN), 0.0, "NaN width");
         assert_near(half_corner_ext_pt(true, f64::INFINITY), 0.0, "Inf width");
         assert_near(half_corner_ext_pt(true, -2.0), 0.0, "negative width");
-        assert_near(half_corner_ext_pt(false, 2.0), 0.0, "LegacyV1 disabled");
+        assert_near(half_corner_ext_pt(false, 2.0), 0.0, "disabled");
     }
 }

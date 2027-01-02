@@ -196,7 +196,7 @@ fn linked_diagnostic_coordinates_drive_all_four_residual_plots_and_qq_identity_l
 }
 
 #[test]
-fn weighted_residuals_and_omitted_rows_respect_legacy_v1_and_rerank_qq_subsets() -> TestResult {
+fn weighted_residuals_and_omitted_rows_rerank_qq_subsets() -> TestResult {
     use curvebook_doc::{FigureStyleProfile, ResultCell, ResultTabKind};
 
     let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
@@ -252,19 +252,6 @@ fn weighted_residuals_and_omitted_rows_respect_legacy_v1_and_rerank_qq_subsets()
     assert_eq!(sc_qq_u.plotted_points.len(), 6);
     assert!(sc_qq_u.warnings.iter().any(|w| w.code == "diagnostic_rows_omitted"), "warnings: {:?}", sc_qq_u.warnings);
     assert!(plain_texts(&sc_qq_u).iter().any(|t| t == "Weighted Residual Quantiles"), "texts: {:?}", plain_texts(&sc_qq_u));
-
-    // LegacyV1 keeps raw Residual scale and raw "Residual" / "Residual Quantiles" titles (F2.11).
-    let mut g_legacy = linked_diag_graph("g-w-legacy", &ds, &fit_w.id, DiagnosticPlotKind::ResidualPlot);
-    g_legacy.spec.y_axis.title = String::from("Y");
-    g_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let sc_l = compile_graph(&g_legacy, &doc)?;
-    assert_eq!(sc_l.plotted_points.len(), 6);
-    assert!(plain_texts(&sc_l).iter().any(|t| t == "Residual"), "LegacyV1 must stay on raw Residual: {:?}", plain_texts(&sc_l));
-    assert!(
-        sc_l.plotted_points.iter().any(|p| p.value_summary.contains("-2")),
-        "LegacyV1 must plot raw residual -2: {:?}",
-        sc_l.plotted_points.iter().map(|p| &p.value_summary).collect::<Vec<_>>()
-    );
     Ok(())
 }
 
@@ -310,5 +297,49 @@ fn qq_subset_filter_reranks_blom_quantiles() -> TestResult {
     let z3 = parse_theoretical(&sc_sub.plotted_points[3].value_summary);
     assert!((z0 - expected_z0).abs() < 1e-2, "got {z0} vs {expected_z0} ({})", sc_sub.plotted_points[0].value_summary);
     assert!((z3 - expected_z3).abs() < 1e-2, "got {z3} vs {expected_z3} ({})", sc_sub.plotted_points[3].value_summary);
+    Ok(())
+}
+
+#[test]
+fn diagnostic_plots_do_not_borrow_the_x_title_of_their_table() -> TestResult {
+    let mut ds = xy_sheet("xy-dose");
+    let TableArchetype::Xy(xy) = &mut ds.archetype else { panic!("XY table") };
+    xy.x_title = String::from("Dose (mg)");
+    let fit = fit_result("fit-dose", &ds, true);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit.clone())?;
+    for kind in [
+        DiagnosticPlotKind::NormalQqPlot,
+        DiagnosticPlotKind::ActualVsPredictedPlot,
+        DiagnosticPlotKind::ResidualVsRowPlot,
+        DiagnosticPlotKind::HomoscedasticityPlot,
+        DiagnosticPlotKind::ResidualPlot,
+    ] {
+        let mut gs = linked_diag_graph("g-dose", &ds, &fit.id, kind);
+        gs.spec.x_axis.title = String::from("Dose (mg)");
+        let texts = plain_texts(&compile_graph(&gs, &doc)?);
+        assert!(!texts.iter().any(|t| t == "Dose (mg)"), "{kind:?} does not draw the dose on X: {texts:?}");
+        gs.spec.x_axis.title = String::from("My own title");
+        let texts = plain_texts(&compile_graph(&gs, &doc)?);
+        assert!(texts.iter().any(|t| t == "My own title"), "{kind:?} lost a title the user typed: {texts:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn linear_regression_residuals_can_be_drawn_against_the_predictor() -> TestResult {
+    let ds = xy_sheet("xy-lin");
+    let spec = AnalysisSpec::new(SheetId::new("fit-lin"), ds.id.clone(), AnalysisKind::LinearRegression(Default::default()))?;
+    let fit = execute_fit_analysis(&spec, &ds, &Default::default())?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit.clone())?;
+    let mut gs = linked_diag_graph("g-lin", &ds, &fit.id, DiagnosticPlotKind::ResidualPlot);
+    gs.spec.residual_x_axis = Some(curvebook_doc::ResidualPlotXAxis::Predictor);
+    let scene = compile_graph(&gs, &doc)?;
+    let (lo, hi) = scene.resolved_x_domain.expect("x domain");
+    // X runs from 1 to 6, the fitted values from about 2 to 12.
+    assert!(lo <= 1.0 && (6.0..9.0).contains(&hi), "residuals are not drawn against X: ({lo}, {hi})");
     Ok(())
 }

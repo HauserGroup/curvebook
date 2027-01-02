@@ -208,7 +208,7 @@ fn fill_pattern_applies_to_box_whisker_parts_of_whole_contingency_and_legacy_gat
     let plot = box_scene.plot_rect_pt;
     assert!(count_hatch_segments_in_bounds(&box_scene, (plot.x, plot.y, plot.right(), plot.bottom())) >= 2);
 
-    // 2. PartsOfWhole (Pie + Donut + StackedFractionBar) under MonochromePrint: UnifiedV1 hatches, LegacyV1 stays solid.
+    // 2. PartsOfWhole (Pie + Donut + StackedFractionBar) under MonochromePrint: UnifiedV1 hatches.
     let mut pow = PartsOfWholeTable::new(1, 3).expect("pow");
     pow.slice_labels = vec![String::from("S0"), String::from("S1"), String::from("S2")];
     pow.data_sets[0].cells[0][0] = Cell::number(40.0);
@@ -221,15 +221,9 @@ fn fill_pattern_applies_to_box_whisker_parts_of_whole_contingency_and_legacy_gat
         g_uni.spec.palette = PaletteId::MonochromePrint;
         g_uni.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
         g_uni.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout, show_center_total: false };
-        let s_uni = compile_guarded(doc_pow.clone(), g_uni.clone());
+        let s_uni = compile_guarded(doc_pow.clone(), g_uni);
         let hatch_uni = count_hatch_segments_in_bounds(&s_uni, (0.0, 0.0, s_uni.width_pt, s_uni.height_pt));
         assert!(hatch_uni > 0, "{layout:?} under MonochromePrint UnifiedV1 should emit hatch vectors");
-
-        let mut g_leg = g_uni;
-        g_leg.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-        let s_leg = compile_guarded(doc_pow.clone(), g_leg);
-        let hatch_leg = count_hatch_segments_in_bounds(&s_leg, (0.0, 0.0, s_leg.width_pt, s_leg.height_pt));
-        assert_eq!(hatch_leg, 0, "{layout:?} under LegacyV1 must preserve unhatched output");
     }
 
     // 3. Contingency stacked bars with explicit FillPattern

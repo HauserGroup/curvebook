@@ -923,7 +923,7 @@ mod tests {
         let mut spec = AnalysisSpec::new(
             "res-corr",
             "xy-1",
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
         )
         .expect("spec");
         spec.selected_data_sets = vec![0, 2];

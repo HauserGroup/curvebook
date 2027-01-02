@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/documentation-design.md §3 "Tutorial rules (T1–T11)". -->
 <!-- Verified GUI path (steps 1–7): human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save -->
-<!-- Expected values: log_agonist_vs_response_4pl fit of the dataset below through the engine that the verified path checks against; with the 98.5 replicate included LogEC50 = -7.2846, R squared = 0.95410, 21 points; with it excluded LogEC50 = -7.0031, R squared = 0.99980, EC50 = 9.930e-8 M, 20 points. -->
+<!-- Expected values: log_agonist_vs_response_4pl fit of the dataset below through the engine that the verified path checks against; with the 98.5 replicate included LogEC50 = -7.2846 (95% CI -7.5450 to -7.0371), Residual SD (Sy.x) = 9.674, R squared = 0.95410, 21 points; with it excluded LogEC50 = -7.0031 (95% CI -7.0242 to -6.9819), Residual SD (Sy.x) = 0.635, R squared = 0.99980, relative EC50 = 9.930e-8 M (95% CI 9.457e-8 to 1.043e-7 M), 20 points. -->
 
 In this tutorial you will analyze a complete dose-response experiment from raw numbers to a manuscript figure. You will build an XY table, fit a four-parameter logistic (4PL) curve, spot and exclude a bad replicate, and export a vector PDF.
 
@@ -71,36 +71,36 @@ An XY table pairs one X value per row with replicate Y values beside it. That la
 
 **You should see:** a new results sheet under **Results** in the **Project Navigator** on the left. CurveBook also attaches the fitted curve and its 95% confidence band to your linked graph.
 
-Check two numbers on the results sheet:
+Check the key numbers on the results sheet ($n = 21$ points):
 
-- On **Best-Fit Values & Confidence Intervals**, **LogEC50** is about −7.28.
-- On **Goodness of Fit**, **R squared** (*R*²) is about 0.954.
+- On **Best-Fit Values & Confidence Intervals**, **LogEC50** is about −7.28 (95% CI: −7.55 to −7.04).
+- On **Goodness of Fit**, residual SD ($s_{y\cdot x}$) is about 9.67% and *R*² is about 0.954.
 
 ---
 
-## Step 4: Spot and exclude the bad replicate {#data-and-exclusions}
+## Step 4: Exclude the documented bad replicate {#data-and-exclusions}
 
 <!-- Verified GUI path: human_wf_07_12::wf07_human_unpaired_student_and_welch_t_test_with_predicates (Cmd+E on one cell), human_wf_01_06::wf01_human_xy_dose_response_format_exclude_with_reason (4PL fit updates after a data edit) -->
 
-An *R*² of 0.954 is unusually low for a tight assay. Look at row 4 where X is −7. Two replicates read 52.1 and 50.7, while the middle replicate reads 98.5. That looks like a pipetting error.
+A residual SD of 9.67% is wide for this assay, and the graph shows one point far above the curve at −7. Your lab notebook confirms a pipetting double-dispense in that well (row 4, Y2, reading 98.5 versus 52.1 and 50.7).
 
-Instead of deleting the number, exclude it. Excluded values stay visible for audit trails, but every linked analysis ignores them.
+Instead of deleting the number, exclude it with a recorded reason. Excluded values stay visible for audit trails, but linked analyses ignore them.
 
 1. In the **Project Navigator**, click **Agonist assay** under **Data Tables**.
 2. Click the cell containing 98.5 (row 4, Y2).
-3. Press `Cmd/Ctrl+E`.
+3. Choose **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), enter `Pipetting double-dispense`, and click **OK**. (Press `Cmd/Ctrl+E` to toggle exclusion without a note.)
 
 ![Full CurveBook desktop window with the Project Navigator on the left and the Agonist assay table showing the 98.5 replicate struck through](../images/tutorial-step4-exclude-outlier.png)
 
-**You should see:** 98.5 shown struck through in italics. Pressing `Cmd/Ctrl+E` again includes it back at any time.
+**You should see:** 98.5 shown struck through in italics. Pressing `Cmd/Ctrl+E` includes it back at any time.
 
-Now click your results sheet in the **Project Navigator**. You do not need to rerun the fit: CurveBook recalculated everything automatically.
+Now click your results sheet in the **Project Navigator**. CurveBook recalculated the fit automatically ($n = 20$ active points):
 
-- **LogEC50** is now about −7.00.
-- **R squared** (*R*²) jumped to 0.9998.
-- On **Derived Values & Confidence Intervals**, **EC50** is about 9.9 × 10⁻⁸ M, or roughly 100 nM.
+- **LogEC50** is now about −7.00 (95% CI: −7.02 to −6.98).
+- Residual SD ($s_{y\cdot x}$) dropped to 0.64%, and *R*² rose to 0.9998.
+- On **Derived Values & Confidence Intervals**, the relative **EC50** (midpoint between fitted asymptotes) is about 9.9 × 10⁻⁸ M (95% CI: 9.5 × 10⁻⁸ to 1.04 × 10⁻⁷ M, or 95 to 104 nM).
 
-In real lab work, always record why you excluded a point. See [Cell exclusions](concepts.md#cell-exclusions).
+Comparing estimates and CIs before and after exclusion lets readers judge sensitivity. See [Cell exclusions](concepts.md#cell-exclusions).
 
 ---
 
@@ -154,7 +154,7 @@ In real lab work, always record why you excluded a point. See [Cell exclusions](
 ## Where next {#where-next}
 
 - **Compare two compounds and detect outliers automatically:** [Fit a dose-response curve and find the EC50](workflows/dose-response-curve-ec50.md).
-- **Combine curves and bar charts into one figure:** [Make a publication figure](workflows/make-a-publication-figure.md).
+- **Combine curves and group comparison plots into one figure:** [Make a publication figure](workflows/make-a-publication-figure.md).
 - **Learn project files, templates, and `.pzfx`/`.prism` import:** [Files and sharing](files.md).
 - **Explore menus and shortcuts:** [Using the desktop application](using-the-app.md) and the [Keyboard shortcuts registry](registry/shortcuts.html).
 - **Browse all statistical tests and models:** [Analyses](analyses.md) and [Curve fitting](fitting.md).

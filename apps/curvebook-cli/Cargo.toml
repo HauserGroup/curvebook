@@ -33,3 +33,6 @@ serde_json = { workspace = true }
 curvebook-testkit = { workspace = true }
 curvebook-ui-egui = { workspace = true, features = ["bundled-fonts", "test-support"] }
 xtask = { path = "../../xtask", default-features = false }
+
+[build-dependencies]
+winresource = { workspace = true }

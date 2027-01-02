@@ -626,7 +626,12 @@ impl CurveBookNativeApp {
                         task.window_id,
                         NoticeSeverity::Error,
                         "Background operation ended unexpectedly before returning a result.",
-                        Some(String::from("Your document was left unchanged. Please try the operation again.")),
+                        Some(format!(
+                            "Your document was left unchanged. Please try again, or {}",
+                            curvebook_engine::INTERNAL_BUG_REPORT_REMEDIATION
+                                .strip_prefix("Please ")
+                                .unwrap_or(curvebook_engine::INTERNAL_BUG_REPORT_REMEDIATION)
+                        )),
                         Some(key),
                     );
                     ctx.request_repaint();

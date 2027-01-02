@@ -153,6 +153,13 @@ impl<'a, T> CheckItem<'a, T> {
         self.tooltip = Some(tooltip);
         self
     }
+
+    /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[must_use]
+    pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
+        self.term_definition = Some(definition);
+        self
+    }
 }
 
 /// Resolved non-wrapping layout mode for modal choice groups (`I5.7`, `V7.4`, `V4.11`).
@@ -362,7 +369,6 @@ impl FormCtx<'_> {
     }
 
     /// Render a self-recording modal checkbox row with an explicit domain hover tooltip (`R31.10`).
-    #[allow(dead_code)]
     pub fn modal_checkbox_with_tooltip(
         &mut self,
         widget_id: &str,
@@ -394,7 +400,6 @@ impl FormCtx<'_> {
     }
 
     /// Render a self-recording modal radio row with an explicit domain hover tooltip (`R31.10`).
-    #[allow(dead_code)]
     pub fn modal_radio_with_tooltip(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement, tooltip: &str) -> bool {
         render_modal_choice_row(
             self.ui,

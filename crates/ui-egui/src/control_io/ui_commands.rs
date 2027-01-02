@@ -71,8 +71,8 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<(Option<&'st
             Some(&["result_sheet_id", "sheet_id", "sheetId", "format", "scope", "skip_os_clipboard"]),
             text_and_analyze::dispatch_ui_result_copy_methods_report,
         )),
-        "ui.result.applyRemediation" => {
-            Some((Some(&["result_sheet_id", "sheet_id", "sheetId"]), |app, p| text_and_analyze::dispatch_ui_result_apply_remediation(app, p)))
+        "ui.result.copyAiBundle" => {
+            Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "skip_os_clipboard"]), text_and_analyze::dispatch_ui_result_copy_ai_bundle))
         }
         "ui.result.inspectDiagnostics" => {
             Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "tab_id", "tab_index", "preserve_tab"]), |app, p| {
@@ -115,27 +115,6 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<(Option<&'st
         "ui.applyPipeline.open" => {
             Some((Some(&["sheet_id", "sheetId", "target_sheet_ids"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_pipeline_open(app, p))))
         }
-        "ui.graph.updateFigureStyle" => Some((Some(&["sheet_id", "all_graphs"]), |app, p| {
-            let mut params = if p.is_object() { p.clone() } else { json!({}) };
-            let explicit = params.as_object().is_some_and(|obj| obj.contains_key("all_graphs") || obj.contains_key("sheet_id"));
-            if !explicit {
-                if !super::host_routing::is_sheet_stage_interactive(app) {
-                    return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
-                }
-                let active_id =
-                    super::host_routing::active_renderable_sheet_id(app.session.document()).filter(|id| !app.session.document().is_sheet_frozen(id));
-                let Some(active) = active_id else {
-                    return Ok(json!({
-                        "applied": false,
-                        "reason": crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.graph.updateFigureStyle"),
-                    }));
-                };
-                if let Some(obj) = params.as_object_mut() {
-                    obj.insert(String::from("sheet_id"), json!(active.as_str()));
-                }
-            }
-            app.execute_command("graph.updateFigureStyle", params).map(|o| o.payload).map_err(ControlCallError::from)
-        })),
         "ui.export.tableCsv.open" => Some((Some(&["sheet_id", "sheetId", "source_sheet_id"]), |app, p| {
             map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::DataTable))
         })),

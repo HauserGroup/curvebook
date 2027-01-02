@@ -32,6 +32,7 @@ pub(super) use pca_biplot::compile_pca_biplot;
 pub(super) use residual_vs_row::compile_residual_vs_row_plot;
 pub(super) use residuals_qq::{compile_lognormal_qq_plot, compile_normal_qq_plot, compile_residual_plot};
 pub(super) use roc_forest::{compile_forest_plot, compile_roc_curve};
+pub(super) use scatter_common::without_inherited_x_title;
 pub(super) use volcano_ba::{compile_bland_altman, compile_volcano};
 
 pub(super) fn volcano_thresholds(spec: &curvebook_doc::GraphSpec, is_difference_units: bool) -> (Option<(f64, f64)>, f64) {

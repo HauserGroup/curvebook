@@ -6,6 +6,12 @@
 
 If you have not installed `curvebook-cli` yet, see [Install CurveBook](../get-started.md). The [CLI Reference Registry](../registry/cli.html) and `curvebook-cli --help` both draw their command names, usage lines, flags, defaults, and exit codes from the same typed catalog.
 
+## Inspect a result in one call {#inspect-result-one-call}
+
+- Run `curvebook-cli report study.curvebook --sheet <result-id> --include-audit` (or omit `--sheet` to summarize the first result sheet).
+- Direct engine-command equivalent: `curvebook-cli result.generateReport --in study.curvebook --result-sheet-id <result-id> --include-audit`.
+- Emits a single-call Markdown summary of what ran, settings, sample sizes/exclusions, result tables, assumption checklist, and pre-flight audit notices.
+
 ## Where `curvebook-cli` is installed {#install-locations}
 
 Every desktop installer includes `curvebook-cli`. The Homebrew cask on macOS symlinks `curvebook-cli` onto your `PATH` automatically, and `./install.sh` on Linux installs both binaries into `~/.local/bin` (add `~/.local/bin` to your `PATH` if it is not already present); direct `.dmg`, Microsoft Store, and `.msi` installs do not modify `PATH`.
@@ -52,6 +58,7 @@ Every subcommand accepts `-h` or `--help`. Each one runs as a single call that g
 
 - `info <file> [--list-sheets] [--json]` — Lists the tables, info sheets, analyses, graphs, and layouts in an archive or project file (or worksheet tabs in an `.xlsx` workbook). Defaults: `--list-sheets` `false`, `--json` `false`.
 - `audit <file> [--format text|json|markdown] [--workdir <dir>] [--json]` — Runs read-only pre-flight statistical and data-hygiene audit checks on a `.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, or `.prism` project without modifying the file. Defaults: `--format` `text`, `--workdir` unconstrained, `--json` `false` (passing `--json` emits JSON regardless of `--format`).
+- `report <file> [--sheet <id>] [--format markdown|plain|latex] [--scope full|methods] [--figure <id>] [--include-audit] [--out <file>] [--workdir <dir>] [--json]` — Generates a methods or full analysis report for a result sheet via `result.generateReport`; pass `--include-audit` for a single-call summary with sheet-scoped pre-flight audit notices. Defaults: `--sheet` first result sheet, `--format` `markdown`, `--scope` `full`, `--include-audit` `false`, `--out` stdout, `--workdir` unconstrained, `--json` `false`.
 - `commands [--group <group>] [--json]` — Lists the registered engine commands with their schemas, effects, and shortcuts (see the [Engine Command Registry](../registry/commands.html)). Defaults: `--group` all groups, `--json` `false`.
 - `<command-id> [--in <file>] [--out <file>] [--workdir <dir>] [--json] [--<param> <val> ...]` — Runs any engine command directly. Its parameters become flags typed by the command's schema (`--no-<param>` sets a boolean flag to `false`). Defaults: `--in` fresh empty session, `--out` none (in-memory only), `--workdir` unconstrained, `--json` `false`.
 - `run <script> [--workdir <dir>] [--json]` — Runs a stream of commands, written as NDJSON or as a JSON array, without the desktop window. Use `-` as the script name to read from standard input. Defaults: `--workdir` unconstrained, `--json` `false`.

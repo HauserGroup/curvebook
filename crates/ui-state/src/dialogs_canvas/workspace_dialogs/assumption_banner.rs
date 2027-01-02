@@ -85,7 +85,7 @@ pub fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_pa
     let raw = item.explanation.trim();
     if raw.is_empty() {
         let status_label = match item.status {
-            curvebook_doc::ChecklistStatus::Pass | curvebook_doc::ChecklistStatus::Info => "Info",
+            curvebook_doc::ChecklistStatus::Info => "Info",
             curvebook_doc::ChecklistStatus::Warn => "Warning",
             curvebook_doc::ChecklistStatus::Violated => "Violated",
         };
@@ -121,7 +121,7 @@ pub fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_pa
             match item.status {
                 ChecklistStatus::Violated => "violation",
                 ChecklistStatus::Warn => "caution",
-                ChecklistStatus::Info | ChecklistStatus::Pass => "an inconclusive or small-sample limitation",
+                ChecklistStatus::Info => "an inconclusive or small-sample limitation",
             },
             metric_part
         );
@@ -153,7 +153,6 @@ const fn checklist_severity_rank(status: ChecklistStatus) -> u8 {
         ChecklistStatus::Violated => 3,
         ChecklistStatus::Warn => 2,
         ChecklistStatus::Info => 1,
-        ChecklistStatus::Pass => 0,
     }
 }
 
@@ -236,7 +235,6 @@ impl AssumptionDiagnosticBanner {
             ChecklistStatus::Violated => "assumption violated",
             ChecklistStatus::Warn => "assumption warning",
             ChecklistStatus::Info => "inconclusive / sample-size limitation",
-            ChecklistStatus::Pass => "informational",
         };
         let summary = if flagged_items.len() > 1 {
             format!("{} ({status_label}; {} checks flagged)", flagged.assumption, flagged_items.len())

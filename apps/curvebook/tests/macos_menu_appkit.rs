@@ -56,6 +56,19 @@ fn main() -> Result<(), String> {
             window_submenu.title()
         ));
     }
+    let help_submenu = top_items
+        .iter()
+        .filter_map(|item| item.submenu())
+        .find(|sub| sub.title().to_string() == "Help")
+        .ok_or_else(|| String::from("Help submenu missing from NSApplication::mainMenu()"))?;
+    let registered_help_menu = ns_app.helpMenu().ok_or_else(|| String::from("NSApplication::helpMenu() is None after MacNativeMenuHost install"))?;
+    if !std::ptr::eq(&*registered_help_menu, &*help_submenu) {
+        return Err(format!(
+            "NSApplication::helpMenu() (`{}`) does not match mainMenu Help submenu (`{}`)",
+            registered_help_menu.title(),
+            help_submenu.title()
+        ));
+    }
 
     // Verify fallback branch 2 (synthesizing Window before Help when `menu.window` is absent)
     // still registers `NSApplication::windowsMenu()` under localized titles.

@@ -266,6 +266,10 @@ pub enum UiIntent {
     },
     /// Hide the quiet project-wide reopen stale/change rollup banner for this session (`R36.10`, `DP6`).
     DismissReopenRollup,
+    /// Snooze the `.prism`/`.pzfx` default-handler tip for 5 more opens.
+    SnoozeExternalDefaultHandlerTip,
+    /// Permanently dismiss the `.prism`/`.pzfx` default-handler tip banner.
+    DismissExternalDefaultHandlerTip,
     DismissExternalFileChanged,
     /// Hide the figure-export warning notice in the status footer (`R0.36`).
     DismissFigureExportWarning,
@@ -289,8 +293,13 @@ pub enum UiIntent {
     /// Open CurveBook's allowlisted citation URL (DOI or repository) in the OS browser (`R14.7`).
     OpenCitationUrl,
     OpenRepositoryUrl,
+    OpenWindowsDefaultApps,
     OpenHelpEmail,
     OpenManualWebsite,
+    /// Open an exact-match allowlisted CurveBook external URL (e.g. a [`ManualTopic`](crate::ManualTopic) deep-link).
+    OpenAllowlistedUrl {
+        url: String,
+    },
     OpenReleasesWebsite,
     OpenGitHubIssues,
     OpenHelpLinksModal,
@@ -1100,14 +1109,18 @@ impl UiIntent {
             | Self::OpenInspector
             | Self::DismissDiagnosticBanner { .. }
             | Self::DismissReopenRollup
+            | Self::SnoozeExternalDefaultHandlerTip
+            | Self::DismissExternalDefaultHandlerTip
             | Self::DismissExternalFileChanged
             | Self::DismissFigureExportWarning
             | Self::DismissStatusBanner
             | Self::PublishNotice { .. }
             | Self::OpenCitationUrl
             | Self::OpenRepositoryUrl
+            | Self::OpenWindowsDefaultApps
             | Self::OpenHelpEmail
             | Self::OpenManualWebsite
+            | Self::OpenAllowlistedUrl { .. }
             | Self::OpenReleasesWebsite
             | Self::OpenGitHubIssues
             | Self::OpenHelpLinksModal

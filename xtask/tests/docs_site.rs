@@ -387,6 +387,17 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     }
     stub_guides(sorted_entries(&ref_dir.join("analyses"))?)?;
     fs::write(ref_dir.join("analyses.md"), analyses).map_err(|e| e.to_string())?;
+    for spec in curvebook_ui_egui::MANUAL_TOPIC_URLS {
+        let src = sim.join(spec.source_doc);
+        if src.is_file() {
+            let mut body = fs::read_to_string(&src).map_err(|e| e.to_string())?;
+            let marker = format!("{{#{}}}", spec.anchor);
+            if !body.contains(&marker) {
+                body.push_str(&format!("\n## {} {marker}\n\nRef.\n", spec.anchor));
+                fs::write(&src, body).map_err(|e| e.to_string())?;
+            }
+        }
+    }
 
     for args in [
         &["init"][..],

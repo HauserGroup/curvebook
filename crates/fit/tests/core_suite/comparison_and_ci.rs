@@ -6,8 +6,9 @@ use crate::common::{
     xy_sheet_replicates, xy_sheet_single,
 };
 use curvebook_doc::{
-    Cell, ChecklistStatus, CiBound, ConfidenceLevel, DataSheet, ErrorCode, FitMethod, ModelComparisonSpec, NonlinearFitSpec, ParameterRule,
-    ParameterScope, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SubcolumnMode, TableArchetype, WeightingScheme, XyTable,
+    Cell, ChecklistStatus, CiBound, ConfidenceLevel, DataSheet, ErrorCode, FitMethod, ModelComparisonMethod, ModelComparisonQuestion,
+    NonlinearFitSpec, ParameterRule, ParameterScope, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SubcolumnMode, TableArchetype,
+    WeightingScheme, XyTable,
 };
 use curvebook_fit::diagnostics::{compare_models_f_test, compute_profile_likelihood_cis};
 use curvebook_fit::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
@@ -81,30 +82,27 @@ fn fa_sec07_06_compare_models_rejects_unconverged_and_objective_reversal() {
 
     let fit_cap = fit_with(one_phase.as_ref(), &ds, &cfg_cap);
     assert_eq!(fit_cap.status, FitStatus::HitMaxIters);
-    let comp_f = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "two_phase_decay".to_owned() };
     assert!(matches!(
-        compare_models(&fit_cap, two_phase.as_ref(), &ds, &hooks, &SolverConfig::default(), &comp_f),
+        compare_models(&fit_cap, two_phase.as_ref(), &ds, &hooks, &SolverConfig::default(), ModelComparisonMethod::ExtraSumOfSquaresF),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
     assert!(matches!(
-        compare_models_checked(&fit_cap, two_phase.as_ref(), &ds, &hooks, &SolverConfig::default(), &comp_f),
+        compare_models_checked(&fit_cap, two_phase.as_ref(), &ds, &hooks, &SolverConfig::default(), ModelComparisonMethod::ExtraSumOfSquaresF),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 
     let fit_line = fit_default(line.as_ref(), &ds);
     let mut fit_line_ok = fit_line.clone();
     fit_line_ok.status = FitStatus::Converged;
-    let comp_1p = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "one_phase_decay".to_owned() };
     assert!(matches!(
-        compare_models(&fit_line_ok, one_phase.as_ref(), &ds, &hooks, &cfg_cap, &comp_1p),
+        compare_models(&fit_line_ok, one_phase.as_ref(), &ds, &hooks, &cfg_cap, ModelComparisonMethod::ExtraSumOfSquaresF),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 
     let mut bad_complex = fit_default(poly2.as_ref(), &ds);
     bad_complex.weighted_ss = fit_line.weighted_ss + 50.0;
-    let comp_back = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "straight_line".to_owned() };
     assert!(matches!(
-        compare_models(&bad_complex, line.as_ref(), &ds, &hooks, &SolverConfig::default(), &comp_back),
+        compare_models(&bad_complex, line.as_ref(), &ds, &hooks, &SolverConfig::default(), ModelComparisonMethod::ExtraSumOfSquaresF),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 
@@ -115,7 +113,8 @@ fn fa_sec07_06_compare_models_rejects_unconverged_and_objective_reversal() {
         &sheet,
         NonlinearFitSpec {
             max_iters: 1,
-            comparison: Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "two_phase_decay".to_owned() }),
+            comparison_question: Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "two_phase_decay".to_owned() }),
+            comparison_method: Some(ModelComparisonMethod::ExtraSumOfSquaresF),
             ..NonlinearFitSpec::new("one_phase_decay")
         },
     );
@@ -142,20 +141,11 @@ fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_a
 
     // Non-nested `straight_line` vs `one_phase_decay` (both directions) must never produce F-test or LRT p-values.
     for (primary_model, primary_fit, alt_model) in [(line.as_ref(), &fit_line, decay.as_ref()), (decay.as_ref(), &fit_decay, line.as_ref())] {
-        for (spec, method) in [
-            (
-                ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_model.id().to_owned() },
-                ModelComparisonMethod::ExtraSumOfSquaresF,
-            ),
-            (
-                ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_model.id().to_owned() },
-                ModelComparisonMethod::LikelihoodRatioTest,
-            ),
-        ] {
-            let err = compare_models(primary_fit, alt_model, &ds, &hooks, &cfg, &spec).unwrap_err();
+        for method in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::LikelihoodRatioTest] {
+            let err = compare_models(primary_fit, alt_model, &ds, &hooks, &cfg, method).unwrap_err();
             assert!(matches!(&err, FitError::InvalidParameter { name: "comparison", reason } if reason.contains("NotNested")));
 
-            let checked = compare_models_checked(primary_fit, alt_model, &ds, &hooks, &cfg, &spec).unwrap();
+            let checked = compare_models_checked(primary_fit, alt_model, &ds, &hooks, &cfg, method).unwrap();
             assert!(!checked.is_applicable() && matches!(checked.outcome, ModelComparisonOutcome::NotNested { .. }));
 
             let (_, sync_res) = compare_models_synchronized(&SynchronizedComparisonRequest {
@@ -165,7 +155,7 @@ fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_a
                 datasets: &ds,
                 hooks: &hooks,
                 config: &cfg,
-                spec: &spec,
+                method,
             })
             .unwrap();
             assert!(!sync_res.is_applicable() && matches!(sync_res.outcome, ModelComparisonOutcome::NotNested { .. }));
@@ -188,11 +178,15 @@ fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_a
 
     // End-to-end `execute_analysis` emits no numeric p-value and records a violated nesting checklist item.
     let sheet = xy_sheet_single("xy-non-nested", "NonNested", "Decay", &xs, &ys);
-    for comp_spec in [
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "one_phase_decay".to_owned() },
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "one_phase_decay".to_owned() },
-    ] {
-        let rs = exec_nl(&sheet, NonlinearFitSpec { comparison: Some(comp_spec), ..NonlinearFitSpec::new("straight_line") });
+    for comp_method in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::LikelihoodRatioTest] {
+        let rs = exec_nl(
+            &sheet,
+            NonlinearFitSpec {
+                comparison_question: Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "one_phase_decay".to_owned() }),
+                comparison_method: Some(comp_method),
+                ..NonlinearFitSpec::new("straight_line")
+            },
+        );
         assert!(rs.checklist.iter().any(|c| c.assumption == "Model comparison nesting" && c.status == ChecklistStatus::Violated));
         let cmp_tab = rs.tabs.iter().find(|t| t.kind == curvebook_doc::ResultTabKind::ModelComparison).expect("comparison tab");
         let p_idx = cmp_tab.row_labels.iter().position(|l| l == "P value").expect("P value row");
@@ -200,8 +194,7 @@ fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_a
     }
 
     // AICc remains available for the exact same non-nested pair and matches `compare_models_aicc` reference values.
-    let aicc_spec = ModelComparisonSpec::Aicc { alternative_equation_id: "one_phase_decay".to_owned() };
-    let (alt_decay, aicc_out) = compare_models(&fit_line, decay.as_ref(), &ds, &hooks, &cfg, &aicc_spec).unwrap();
+    let (alt_decay, aicc_out) = compare_models(&fit_line, decay.as_ref(), &ds, &hooks, &cfg, ModelComparisonMethod::Aicc).unwrap();
     let ModelComparisonOutcome::Aicc(aicc) = aicc_out else { panic!("expected Aicc, got {aicc_out:?}") };
     let expected_aicc = compare_models_aicc(fit_line.weighted_ss, fit_line.k_free, alt_decay.weighted_ss, alt_decay.k_free, fit_line.n_obs).unwrap();
     assert!((aicc.aicc_a - expected_aicc.aicc_a).abs() < 1e-12);
@@ -226,26 +219,10 @@ fn nested_equation_pairs_and_same_equation_questions_preserve_f_and_lrt_and_reje
     let fit_line = fit_with(line.as_ref(), &ds, &cfg);
     let fit_decay = fit_with(decay.as_ref(), &ds, &cfg);
 
-    let (_, f_nested) = compare_models(
-        &fit_line,
-        poly2.as_ref(),
-        &ds,
-        &hooks,
-        &cfg,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
-    )
-    .unwrap();
+    let (_, f_nested) = compare_models(&fit_line, poly2.as_ref(), &ds, &hooks, &cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert!(matches!(f_nested, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if f.df_num == 1 && f.p_value.is_finite() && f.p_value < 0.01));
 
-    let (_, lrt_nested) = compare_models(
-        &fit_line,
-        poly2.as_ref(),
-        &ds,
-        &hooks,
-        &cfg,
-        &ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "polynomial_2".to_owned() },
-    )
-    .unwrap();
+    let (_, lrt_nested) = compare_models(&fit_line, poly2.as_ref(), &ds, &hooks, &cfg, ModelComparisonMethod::LikelihoodRatioTest).unwrap();
     assert!(
         matches!(lrt_nested, ModelComparisonOutcome::LikelihoodRatioTest(lrt) if lrt.df_diff == 1 && lrt.p_value.is_finite() && lrt.p_value < 0.01)
     );
@@ -275,14 +252,7 @@ fn nested_equation_pairs_and_same_equation_questions_preserve_f_and_lrt_and_reje
         upper_bound: None,
     });
     assert!(matches!(
-        compare_models(
-            &fit_line,
-            poly2.as_ref(),
-            &ds,
-            &hooks,
-            &over_constrained,
-            &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
-        ),
+        compare_models(&fit_line, poly2.as_ref(), &ds, &hooks, &over_constrained, ModelComparisonMethod::ExtraSumOfSquaresF,),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 }
@@ -319,12 +289,8 @@ fn r1_s03_06_robust_cauchy_suppresses_parametric_inference_and_comparisons() {
     );
 
     let alt = dsl_compile("Y = A + K*X");
-    for spec in [
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "line".to_owned() },
-        ModelComparisonSpec::Aicc { alternative_equation_id: "line".to_owned() },
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "line".to_owned() },
-    ] {
-        let err = compare_models(&fit, &alt, std::slice::from_ref(&ds), &HookContext::default(), &cfg, &spec).unwrap_err();
+    for method in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::Aicc, ModelComparisonMethod::LikelihoodRatioTest] {
+        let err = compare_models(&fit, &alt, std::slice::from_ref(&ds), &HookContext::default(), &cfg, method).unwrap_err();
         assert!(err.to_string().contains("NotApplicableInRobustMode"), "unexpected error: {err}");
     }
 
@@ -354,15 +320,14 @@ fn audit_87_compare_models_filters_primary_only_parameter_rules_for_alt_model() 
 
     let primary = fit_with(m4.as_ref(), &datasets, &cfg);
     assert_eq!(primary.k_free, 5);
-    let comp_spec = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "log_agonist_vs_response_3pl".to_owned() };
     let hooks = HookContext::default();
 
-    let (alt, out) = compare_models(&primary, m3.as_ref(), &datasets, &hooks, &cfg, &comp_spec).unwrap();
+    let (alt, out) = compare_models(&primary, m3.as_ref(), &datasets, &hooks, &cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert_eq!((alt.equation_id.as_str(), alt.k_free), ("log_agonist_vs_response_3pl", 4));
     assert!(alt.fixed_constants.iter().any(|(n, v, _)| n == "Bottom" && (*v - 10.0).abs() < 1e-12));
     assert!(matches!(out, ModelComparisonOutcome::ExtraSumOfSquaresF(_)));
 
-    let checked = compare_models_checked(&primary, m3.as_ref(), &datasets, &hooks, &cfg, &comp_spec).unwrap();
+    let checked = compare_models_checked(&primary, m3.as_ref(), &datasets, &hooks, &cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert_eq!(
         (checked.inference_availability, checked.alternative_fit.equation_id.as_str(), checked.alternative_fit.k_free),
         (InferenceAvailability::Available, "log_agonist_vs_response_3pl", 4)
@@ -371,7 +336,8 @@ fn audit_87_compare_models_filters_primary_only_parameter_rules_for_alt_model() 
 
     let rob_cfg = SolverConfig { method: FitMethod::RobustCauchy, ..cfg.clone() };
     let primary_rob = fit_with(m4.as_ref(), &datasets, &rob_cfg);
-    let checked_rob = compare_models_checked(&primary_rob, m3.as_ref(), &datasets, &hooks, &rob_cfg, &comp_spec).unwrap();
+    let checked_rob =
+        compare_models_checked(&primary_rob, m3.as_ref(), &datasets, &hooks, &rob_cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     let a = &checked_rob.alternative_fit;
     assert_eq!(checked_rob.inference_availability, InferenceAvailability::NotApplicableInRobustMode);
     assert_eq!((a.equation_id.as_str(), a.parameters.len(), a.n_obs - a.k_free), ("log_agonist_vs_response_3pl", 4, a.df));
@@ -1055,16 +1021,12 @@ fn r45_compare_models_suppresses_whenever_either_model_uses_robust_cauchy() {
     let ls_cfg = SolverConfig { method: FitMethod::LeastSquares, curve_overlay_segments: 16, ..Default::default() };
     let (rob_p, ls_p) = (fit_with(&model, &ds, &robust_cfg), fit_with(&model, &ds, &ls_cfg));
 
-    let specs = [
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "line".to_owned() },
-        ModelComparisonSpec::Aicc { alternative_equation_id: "line".to_owned() },
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "line".to_owned() },
-    ];
+    let methods = [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::Aicc, ModelComparisonMethod::LikelihoodRatioTest];
     for (primary, comp_cfg, tag) in [(&rob_p, &robust_cfg, "both"), (&rob_p, &ls_cfg, "prim_rob"), (&ls_p, &robust_cfg, "alt_rob")] {
-        for spec in &specs {
-            let err = compare_models(primary, &alt, &ds, &HookContext::default(), comp_cfg, spec).unwrap_err();
+        for &method in &methods {
+            let err = compare_models(primary, &alt, &ds, &HookContext::default(), comp_cfg, method).unwrap_err();
             assert!(err.to_string().contains("NotApplicableInRobustMode"), "{tag}: {err}");
-            let checked = compare_models_checked(primary, &alt, &ds, &HookContext::default(), comp_cfg, spec).unwrap();
+            let checked = compare_models_checked(primary, &alt, &ds, &HookContext::default(), comp_cfg, method).unwrap();
             assert_eq!(
                 (checked.inference_availability, checked.is_applicable(), checked.outcome.inference_availability()),
                 (InferenceAvailability::NotApplicableInRobustMode, false, InferenceAvailability::NotApplicableInRobustMode)
@@ -1114,7 +1076,7 @@ fn r45_rout_stage2_preserves_full_least_squares_inference() {
         std::slice::from_ref(&ds1),
         &HookContext::default(),
         &rout_cfg,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "log_agonist_vs_response_3pl".to_owned() },
+        ModelComparisonMethod::ExtraSumOfSquaresF,
     )
     .unwrap();
     assert_eq!((comp.inference_availability, comp.is_applicable()), (InferenceAvailability::Available, true));
@@ -1146,11 +1108,7 @@ fn r45_result_sheet_rendering_robust_vs_rout_all_tabs() {
     let sheet = DataSheet::new("sheet-r45", "Assay", TableArchetype::Xy(xy)).unwrap();
 
     let alt_id = "log_agonist_vs_response_3pl".to_owned();
-    for comp in [
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id.clone() },
-        ModelComparisonSpec::Aicc { alternative_equation_id: alt_id.clone() },
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_id.clone() },
-    ] {
+    for comp_method in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::Aicc, ModelComparisonMethod::LikelihoodRatioTest] {
         let nl = NonlinearFitSpec {
             method: FitMethod::RobustCauchy,
             confidence_bands: true,
@@ -1160,7 +1118,8 @@ fn r45_result_sheet_rendering_robust_vs_rout_all_tabs() {
             interpolate_unknowns: true,
             replicates_lack_of_fit_test: true,
             weighting: WeightingScheme::None,
-            comparison: Some(comp),
+            comparison_question: Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_id.clone() }),
+            comparison_method: Some(comp_method),
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         };
         assert_robust_sheet_suppressed(&exec_nl(&sheet, nl));
@@ -1177,7 +1136,8 @@ fn r45_result_sheet_rendering_robust_vs_rout_all_tabs() {
             emit_residuals_tab: true,
             interpolate_unknowns: true,
             weighting: WeightingScheme::None,
-            comparison: Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id }),
+            comparison_question: Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_id }),
+            comparison_method: Some(ModelComparisonMethod::ExtraSumOfSquaresF),
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         },
     );
@@ -1378,13 +1338,9 @@ fn rv99_compare_models_guards_mismatched_rout_subsets_and_surfaces_null_alt_role
             t
         };
     let alt_id = "log_agonist_vs_response_3pl".to_owned();
-    for spec in [
-        ModelComparisonSpec::Aicc { alternative_equation_id: alt_id.clone() },
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id.clone() },
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_id.clone() },
-    ] {
+    for method in [ModelComparisonMethod::Aicc, ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::LikelihoodRatioTest] {
         assert!(matches!(
-            compare_models(&mismatched, m3.as_ref(), &ds, &HookContext::default(), &rout_cfg, &spec),
+            compare_models(&mismatched, m3.as_ref(), &ds, &HookContext::default(), &rout_cfg, method),
             Err(FitError::InvalidParameter { name: "comparison", .. })
         ));
     }
@@ -1394,14 +1350,7 @@ fn rv99_compare_models_guards_mismatched_rout_subsets_and_surfaces_null_alt_role
             r_mod.outlier_indices = if r3.outlier_indices == vec![3] { vec![4] } else { vec![3] };
         }
         assert!(matches!(
-            compare_models(
-                &diff_idx,
-                m3.as_ref(),
-                &ds,
-                &HookContext::default(),
-                &rout_cfg,
-                &ModelComparisonSpec::Aicc { alternative_equation_id: alt_id.clone() }
-            ),
+            compare_models(&diff_idx, m3.as_ref(), &ds, &HookContext::default(), &rout_cfg, ModelComparisonMethod::Aicc),
             Err(FitError::InvalidParameter { name: "comparison", .. })
         ));
     }
@@ -1412,7 +1361,8 @@ fn rv99_compare_models_guards_mismatched_rout_subsets_and_surfaces_null_alt_role
     let res = exec_nl(
         &sheet,
         NonlinearFitSpec {
-            comparison: Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id }),
+            comparison_question: Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_id }),
+            comparison_method: Some(ModelComparisonMethod::ExtraSumOfSquaresF),
             ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
         },
     );

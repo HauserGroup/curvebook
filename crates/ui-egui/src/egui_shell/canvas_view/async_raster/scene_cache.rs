@@ -154,10 +154,12 @@ fn compute_sheet_content_rev_recursive(
     if let Some(gs) = doc.graph_sheet(sheet_id) {
         for group in &doc.axis_link_groups {
             if group.members.iter().any(|gid| gid == sheet_id) {
-                for peer in &group.members {
-                    if peer != sheet_id {
-                        deps.push(peer.clone());
-                    }
+                // Hash peers here instead of recursing: linked graphs depend on each other, and a peer
+                // visited from inside this graph would be cached without this graph's data.
+                for peer in group.members.iter().filter(|peer| *peer != sheet_id) {
+                    let _ = w.write_all(peer.as_str().as_bytes());
+                    w.write_u64(hash_single_sheet_payload(doc, peer));
+                    deps.extend(doc.upstream_dependencies(peer));
                 }
             }
         }
@@ -180,6 +182,7 @@ fn compute_sheet_content_rev_recursive(
     }
     deps.sort();
     deps.dedup();
+    deps.retain(|dep| dep != sheet_id);
     w.write_u64(deps.len() as u64);
     for dep in deps {
         let _ = w.write_all(dep.as_str().as_bytes());
@@ -239,7 +242,7 @@ fn estimate_scene_bytes(scene: &ChartScene) -> usize {
 #[derive(Clone)]
 enum CachedSceneValue {
     Ok(CachedCompiledScene),
-    Failed(#[allow(dead_code)] Arc<str>),
+    Failed,
 }
 
 #[derive(Clone)]
@@ -399,7 +402,7 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
                 }
                 Some(entry)
             }
-            CachedSceneValue::Failed(_) => None,
+            CachedSceneValue::Failed => None,
         };
     }
 
@@ -425,15 +428,9 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
             });
             Some(entry)
         }
-        Err(err) => {
+        Err(_) => {
             // Cache failed compiles so over-budget layouts / invalid graphs are not recompiled every frame (`CB-1201`).
-            let slot = CachedSceneSlot {
-                content_rev,
-                decimal_separator,
-                estimated_bytes: 256,
-                gallery_only,
-                value: CachedSceneValue::Failed(Arc::from(err.to_string())),
-            };
+            let slot = CachedSceneSlot { content_rev, decimal_separator, estimated_bytes: 256, gallery_only, value: CachedSceneValue::Failed };
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
             });

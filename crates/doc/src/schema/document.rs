@@ -75,7 +75,7 @@ impl JsonSchema for ChecklistStatus {
     }
 
     fn json_schema() -> SchemaNode {
-        enum_schema(&["Pass", "Warn", "Violated", "Info"]).with_title("ChecklistStatus")
+        enum_schema(&["Warn", "Violated", "Info"]).with_title("ChecklistStatus")
     }
 }
 
@@ -547,7 +547,7 @@ fn layout_spec_schema() -> SchemaNode {
             ("panel_badges", enum_schema(&["UpperCaseLetters", "LowerCaseLetters", "None"])),
             ("background_fill", nullable_schema(ref_schema("Rgba8"))),
             ("items", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(item) }),
-            ("style_profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
+            ("style_profile", enum_schema(&["UnifiedV1"])),
             ("share_linked_grid_labels", bool_schema()),
             ("row_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
             ("col_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
@@ -702,6 +702,14 @@ fn producer_revision_schema() -> SchemaNode {
     )
 }
 
+fn legacy_advisory_origin_schema() -> SchemaNode {
+    one_of_schema(vec![
+        object_schema(vec![("kind", const_string_schema("confirmed")), ("revision", ref_schema("ProducerRevision"))], &["kind", "revision"], false),
+        object_schema(vec![("kind", const_string_schema("unknown_origin"))], &["kind"], false),
+    ])
+    .with_title("LegacyAdvisoryOrigin")
+}
+
 fn result_sheet_schema() -> SchemaNode {
     object_schema(
         vec![
@@ -763,6 +771,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
             ("p_value_method", nullable_schema(ref_schema("RuntimePValueMethod"))),
             ("producer_revision", nullable_schema(ref_schema("ProducerRevision"))),
+            ("legacy_advisory_origin", nullable_schema(ref_schema("LegacyAdvisoryOrigin"))),
             (
                 "bootstrap_distributions",
                 array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
@@ -851,7 +860,7 @@ fn figure_style_schema() -> SchemaNode {
     stroke_props.insert(4, ("error_bar_dash", enum_schema(&["Solid", "Dashed", "Dotted", "DashDot"])));
     object_schema(
         vec![
-            ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
+            ("profile", enum_schema(&["UnifiedV1"])),
             ("type_roles", pos_obj(&["title_pt", "axis_title_pt", "tick_pt", "legend_pt", "annotation_pt", "dense_pt", "badge_pt"])),
             ("stroke_roles", object_schema(stroke_props, &[], false)),
             ("marker_role", marker_role_schema),
@@ -991,6 +1000,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("ObservationAccounting", observation_accounting_schema())
     .with_def("RuntimePValueMethod", runtime_p_value_method_schema())
     .with_def("ProducerRevision", producer_revision_schema())
+    .with_def("LegacyAdvisoryOrigin", legacy_advisory_origin_schema())
     .with_def("ResultSheet", result_sheet_schema())
     .with_def("GraphSheet", graph_sheet_schema())
     .with_def("LayoutSheet", layout_sheet_schema())

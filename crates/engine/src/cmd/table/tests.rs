@@ -891,3 +891,29 @@ fn set_calculated_variable_overwrite_reports_cleared_exclusions_count() -> Resul
     assert_eq!(out.payload["cleared_exclusions"], json!(2));
     Ok(())
 }
+
+/// `CB-2123`: a saved study design fills in unset columns and never changes which columns a request
+/// names.
+#[test]
+fn study_design_defaults_do_not_redirect_named_columns() {
+    let mut s = Session::new();
+    let csv = "Arm,Before,After\nA,1,11\nA,2,12\nA,3,14\nB,4,14\nB,5,16\nB,6,19";
+    s.execute("table.importCsv", json!({ "csv": csv, "sheet_id": "d", "archetype": "multiple_variables" })).unwrap();
+    let scalars = |s: &mut Session, columns: serde_json::Value, kind: &str, id: &str| {
+        let params = json!({ "sheet_id": id, "source_sheet_id": "d", "kind": kind, "selected_data_sets": columns });
+        s.execute("stats.run", params).unwrap().payload["scalars"].clone()
+    };
+    let wide = scalars(&mut s, json!([1, 2]), "unpaired_t_test", "wide-before");
+    let paired = scalars(&mut s, json!([1, 2]), "paired_t_test", "paired-before");
+    s.execute("table.setStudyDesign", json!({ "sheet_id": "d", "study_design": { "allocation": { "kind": "column", "col": 0 } } })).unwrap();
+    assert_eq!(scalars(&mut s, json!([1, 2]), "unpaired_t_test", "wide-after"), wide);
+    assert_eq!(scalars(&mut s, json!([1, 2]), "paired_t_test", "paired-after"), paired);
+
+    // Naming the allocation column and one response still groups the response by arm.
+    scalars(&mut s, json!([0, 2]), "unpaired_t_test", "by-arm");
+    let by_arm = &s.document().result_sheet(&SheetId::new("by-arm")).unwrap().analysis.kind;
+    assert!(
+        matches!(by_arm, curvebook_doc::AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column == Some(0) && tg.mv_response_column == Some(2)),
+        "{by_arm:?}"
+    );
+}

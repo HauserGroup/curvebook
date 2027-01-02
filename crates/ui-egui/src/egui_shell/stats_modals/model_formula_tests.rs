@@ -34,8 +34,6 @@ fn mv_km_cohort_column_change_resets_multiplicity_level_numbers() {
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -43,7 +41,7 @@ fn mv_km_cohort_column_change_resets_multiplicity_level_numbers() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
-            reference_group: None,
+            reference_group: Some(curvebook_doc::StableGroupRef::Level { label: String::from("Drug") }),
             display_metric: None,
         }),
     )
@@ -82,9 +80,10 @@ fn mv_km_cohort_column_change_resets_multiplicity_level_numbers() {
     };
 
     let updated = click_widget("edit.km.group.3");
-    let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, .. }) = &updated.kind else {
+    let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, reference_group, .. }) = &updated.kind else {
         panic!("expected KM");
     };
+    assert_eq!(*reference_group, None, "CB-2133: the reference was a level of the previous cohort column");
     assert_eq!(*mv_group_column, Some(3));
     assert_eq!(multiplicity.effective_control_column(), Some(0), "changing KM cohort column must reset control_column back to level 0");
     assert_eq!(multiplicity.selected_pairs, None, "changing KM cohort column must clear selected_pairs");
@@ -124,8 +123,6 @@ fn km_reference_group_syncs_with_dunnett_control_column() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             status_codes: None,
             treat_other_as: Default::default(),
             ratio_median_ci: false,

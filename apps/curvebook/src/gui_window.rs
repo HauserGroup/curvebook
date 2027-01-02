@@ -427,6 +427,7 @@ impl CurveBookNativeApp {
         let mut target_window_id = self.active_window_id();
         let mut opened_project_in_batch = false;
         let mut open_errors: Vec<String> = Vec::new();
+        let mut first_remediation: Option<String> = None;
         let mut processed_any = false;
         let mut iter = paths.into_iter();
         while let Some(path) = iter.next() {
@@ -459,12 +460,14 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
+                    first_remediation = first_remediation.or_else(|| err.remediation());
                     open_errors.push(err.to_string());
                 }
             }
         }
         if !open_errors.is_empty() {
-            self.set_window_status_banner(target_window_id, open_errors.join("; "));
+            let key = Some(NoticeKey::Operation(String::from("project.open")));
+            self.set_window_notice(target_window_id, NoticeSeverity::Error, open_errors.join("; "), first_remediation, key);
         }
         if processed_any && let Some(ctx_ref) = ctx {
             ctx_ref.request_repaint();
@@ -598,6 +601,7 @@ impl CurveBookNativeApp {
                 }
             }
         }
+        self.drain_macos_apple_events(Some(ctx));
         let _ = self.drain_os_open_files(Some(ctx));
         let active_window_id = self.active_window_id();
         if self.frame.pending_workspace_layout_persist && !ctx.input(|i| i.pointer.any_down()) {
@@ -842,9 +846,7 @@ impl CurveBookNativeApp {
                 }
                 Err(err) => {
                     self.cancel_orphaned_background_tasks();
-                    self.lifecycle.quit_in_progress = false;
-                    let active_id = self.active_window_id();
-                    self.set_window_notice(active_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("app.quit"))));
+                    self.report_close_failure(self.active_window_id(), &err);
                 }
             }
         }
@@ -902,18 +904,8 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
-                    if let Ok(win) = self.runtime.window_mut(window_id) {
-                        win.app_mut().egui_views.app_modals.recovery_lock_lost_detail = Some(err.to_string());
-                        win.app_mut().egui_views.app_modals.unsaved_changes_context =
-                            curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext::RecoveryLockLost;
-                        win.app_mut().egui_views.app_modals.unsaved_changes_open = true;
-                    }
-                    self.lifecycle.close_dialog_open = true;
-                } else {
-                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
-                    self.lifecycle.close_dialog_open = true;
-                }
+                self.report_close_failure(window_id, &err);
+                self.lifecycle.close_dialog_open = true;
             }
         }
     }
@@ -964,10 +956,20 @@ impl CurveBookNativeApp {
         let dnd_acted = if raw_hovered.is_empty() && raw_dropped.is_empty() && !self.frame.hovered_paths_active {
             false
         } else {
-            self.dispatch_file_dnd(window_id, &raw_hovered, &raw_dropped)
+            // The canvas under the pointer has already queued the images it places at the drop point.
+            let host_dropped: Vec<_> = raw_dropped.iter().filter(|f| !self.canvas_inserts_dropped_image(f.path())).cloned().collect();
+            self.dispatch_file_dnd(window_id, &raw_hovered, &host_dropped)
         };
         let key_acted = if key_events.is_empty() { false } else { self.dispatch_key_events(ui.ctx(), window_id, &key_events) };
         dnd_acted || key_acted
+    }
+
+    fn canvas_inserts_dropped_image(&self, path: &std::path::Path) -> bool {
+        self.live.pending_intents.intents().iter().any(|intent| {
+            matches!(intent, curvebook_ui_egui::egui_shell::UiIntent::EngineCommand { command_id, params }
+                if matches!(command_id.as_str(), "graph.insertImage" | "layout.insertImage")
+                    && params.get("path").and_then(serde_json::Value::as_str) == path.to_str())
+        })
     }
 
     fn window_has_blocking_modal(&self, window_id: DesktopWindowId) -> bool {
@@ -1121,11 +1123,7 @@ impl CurveBookNativeApp {
                     };
                     node.set_role(role);
                     node.set_label(copy_payload.clone());
-                    if should_announce_live {
-                        node.set_live(live);
-                    } else {
-                        node.set_live(egui::accesskit::Live::Off);
-                    }
+                    node.set_live(if should_announce_live { live } else { egui::accesskit::Live::Off });
                 });
             });
 

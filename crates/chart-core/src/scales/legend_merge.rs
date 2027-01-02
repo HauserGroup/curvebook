@@ -8,7 +8,6 @@ use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography
 use super::annotations::{LegendEntry, emit_legend_swatch};
 use super::ticks::resolve_template_hooks_with_info;
 use crate::ResolvedFigureStyle;
-use crate::markers::MarkerSizingMode;
 use crate::scene::{ChartScene, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 
 const SHARED_LEGEND_SWATCH_W_PT: f64 = 18.0;
@@ -291,7 +290,6 @@ pub fn render_shared_legend_in_rect(
     spec: &SharedLegendSpec,
     box_rect: RectPt,
     style: &ResolvedFigureStyle,
-    marker_sizing: MarkerSizingMode,
 ) {
     if spec.bordered {
         let stroke_w = if style.axis_pt.is_finite() && style.axis_pt >= 0.25 { style.axis_pt * 0.8 } else { 0.8 };
@@ -326,7 +324,7 @@ pub fn render_shared_legend_in_rect(
             let idx = r * prepared.cols + c;
             let Some((entry, rich)) = prepared.entries.get(idx) else { continue };
             let sx0 = box_rect.x + SHARED_LEGEND_PAD_PT + (c as f64) * (prepared.col_w_pt + SHARED_LEGEND_COL_GAP_PT);
-            emit_legend_swatch(entry, sx0, row_cy, SHARED_LEGEND_SWATCH_W_PT, marker_sizing, scene);
+            emit_legend_swatch(entry, sx0, row_cy, SHARED_LEGEND_SWATCH_W_PT, scene);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: rich.clone(),
                 anchor_pt: PointPt::new(sx0 + SHARED_LEGEND_SWATCH_W_PT + SHARED_LEGEND_SWATCH_TEXT_GAP_PT, row_cy + prepared.font_size_pt * 0.34),

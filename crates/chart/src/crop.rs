@@ -131,6 +131,12 @@ pub fn scene_ink_bounds_pt_with_typography(scene: &ChartScene, typography: &Expo
 
     for layer in &scene.raster_layers {
         let mut r = layer.bounds_pt;
+        if let Some(c) = layer.clip {
+            let Some(clipped) = intersect_rect_pt(r, c) else {
+                continue;
+            };
+            r = clipped;
+        }
         for &c in &clip_stack {
             let Some(clipped) = intersect_rect_pt(r, c) else {
                 r = RectPt::new(0.0, 0.0, 0.0, 0.0);
@@ -247,6 +253,9 @@ pub fn crop_scene_to_content_with_typography(scene: &ChartScene, margin_pt: f64,
     }
     for layer in &mut out.raster_layers {
         layer.bounds_pt = translate_rect(layer.bounds_pt, dx, dy);
+        if let Some(c) = &mut layer.clip {
+            *c = translate_rect(*c, dx, dy);
+        }
     }
     for inlay in &mut out.inlay_bounds {
         inlay.bounds_pt = translate_rect(inlay.bounds_pt, dx, dy);
@@ -332,6 +341,9 @@ pub fn scale_scene_uniformly_to_width_pt(scene: &ChartScene, target_width_pt: f6
     }
     for layer in &mut out.raster_layers {
         layer.bounds_pt = scale_rect(layer.bounds_pt, s);
+        if let Some(c) = &mut layer.clip {
+            *c = scale_rect(*c, s);
+        }
     }
     for inlay in &mut out.inlay_bounds {
         inlay.bounds_pt = scale_rect(inlay.bounds_pt, s);
@@ -379,6 +391,14 @@ mod tests {
             series_label: String::from("S1"),
             value_summary: String::from("1"),
         });
+
+        // CB-2120: a dense scatter layer's clip must follow the plot frame through crop and scale.
+        scene.raster_layers.push(crate::RasterLayer::new("dense", 0, 1, scene.plot_rect_pt, Some(scene.plot_rect_pt), 300));
+        for moved in [crop_scene_to_content(&scene, 4.0), scale_scene_uniformly_to_width_pt(&scene, 800.0)] {
+            assert_ne!(moved.plot_rect_pt, scene.plot_rect_pt);
+            assert_eq!(moved.raster_layers[0].clip, Some(moved.plot_rect_pt));
+        }
+        scene.raster_layers.clear();
 
         let ink = scene_ink_bounds_pt(&scene).expect("ink bounds");
         assert!(ink.width < 400.0 && ink.height < 300.0, "background must not inflate ink box: {ink:?}");

@@ -84,7 +84,7 @@ impl ChartScene {
 
     /// Record `[start..self.primitives.len())` as a selective [`RasterLayer`] when `point_count`
     /// reaches the configured threshold (`Some(0)` disables; `None` defaults to
-    /// [`DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD`] under `UnifiedV1` and stays off under `LegacyV1`).
+    /// [`DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD`]).
     #[doc(hidden)]
     pub fn record_scatter_layer_if_dense(
         &mut self,
@@ -98,12 +98,7 @@ impl ChartScene {
         let threshold = match spec.rasterize_dense_scatter_threshold {
             Some(0) => return,
             Some(t) => t,
-            None => {
-                if matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-                    return;
-                }
-                DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD
-            }
+            None => DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD,
         };
         if point_count == 0 || point_count < threshold {
             return;

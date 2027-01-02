@@ -1,4 +1,4 @@
-use curvebook_doc::{ModelComparisonMethod, ModelComparisonSpec, NonlinearFitSpec};
+use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec};
 
 use super::default_alt_equation_id;
 use crate::egui_shell::fit_modal::helpers::compute_fit_alerts;
@@ -9,7 +9,7 @@ fn cb_616_straight_line_aicc_does_not_default_to_self_comparison() {
     let alt = default_alt_equation_id(&nl, ModelComparisonMethod::Aicc, "straight_line");
     assert_ne!(alt, "straight_line", "default_alt_equation_id must not self-compare straight_line");
 
-    nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("straight_line") });
+    nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
     nl.comparison_method = Some(ModelComparisonMethod::Aicc);
     let state = crate::egui_shell::fit_modal::FitModalEguiState::default();
     let preset = crate::i18n::LocalePreset::for_locale("en");
@@ -24,7 +24,6 @@ fn compare_tab_exposes_parameter_invariance_and_theoretical_value_controls() {
     use curvebook_doc::{AnalysisKind, AnalysisSpec, ModelComparisonQuestion, SheetId};
 
     let mut nl = NonlinearFitSpec::new("michaelis_menten");
-    nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("straight_line") });
     nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
     nl.comparison_question = Some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec![String::from("Vmax")] });
     let spec = AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();

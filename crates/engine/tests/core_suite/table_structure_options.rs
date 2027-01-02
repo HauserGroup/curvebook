@@ -327,13 +327,11 @@ fn set_grouped_structure_validation_sort_lockstep_v17_round_trip_and_retired_rep
     );
 
     // Retired GroupedTable::replicate_stacking backward compatibility:
-    // 1) Existing JSON with explicit `"replicate_stacking": "Stacked"` deserializes losslessly.
+    // Existing JSON with legacy `"replicate_stacking": "Stacked"` deserializes cleanly without error.
     let mut raw_grp = serde_json::to_value(sorted_grp).unwrap();
     raw_grp["replicate_stacking"] = json!("Stacked");
     let parsed_stacked: curvebook_doc::GroupedTable = serde_json::from_value(raw_grp.clone()).unwrap();
-    assert_eq!(parsed_stacked.replicate_stacking, curvebook_doc::ReplicateStacking::Stacked);
-    // 2) JSON omitting `"replicate_stacking"` defaults cleanly to `SideBySide` via `#[serde(default)]`.
     raw_grp.as_object_mut().unwrap().remove("replicate_stacking");
     let parsed_default: curvebook_doc::GroupedTable = serde_json::from_value(raw_grp).unwrap();
-    assert_eq!(parsed_default.replicate_stacking, curvebook_doc::ReplicateStacking::SideBySide);
+    assert_eq!(parsed_stacked, parsed_default);
 }

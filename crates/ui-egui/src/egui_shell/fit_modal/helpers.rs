@@ -549,20 +549,7 @@ pub(super) fn prune_fit_stale_parameter_refs(fit: &mut NonlinearFitSpec, cache: 
         if clear_comparison {
             fit.comparison_question = None;
             fit.comparison_method = None;
-            fit.comparison = None;
         }
-    }
-    if fit.custom_dsl.is_none()
-        && let Some(
-            curvebook_doc::ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id }
-            | curvebook_doc::ModelComparisonSpec::Aicc { alternative_equation_id }
-            | curvebook_doc::ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id },
-        ) = &fit.comparison
-        && *alternative_equation_id == fit.equation_id
-    {
-        fit.comparison = None;
-        fit.comparison_method = None;
-        fit.comparison_question = None;
     }
 }
 
@@ -634,8 +621,8 @@ mod tests {
     use crate::egui_shell::fit_modal::FitModalEguiState;
     use crate::i18n::LocalePreset;
     use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, DataSheet, FitMethod, ModelComparisonSpec, NonlinearFitSpec, ParameterRule, ParameterScope,
-        ProjectDocument, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource, XyTable,
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, ParameterRule,
+        ParameterScope, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource, XyTable,
     };
 
     #[test]
@@ -750,12 +737,9 @@ mod tests {
         assert!(blocking_plain.is_none());
 
         // With any comparison method (F, AICc, LRT), Predicted-Y IRLS raises a blocking comparison alert.
-        for cmp in [
-            ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("quadratic") },
-            ModelComparisonSpec::Aicc { alternative_equation_id: String::from("quadratic") },
-            ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("quadratic") },
-        ] {
-            nl.comparison = Some(cmp);
+        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("quadratic") });
+        for method in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::Aicc, ModelComparisonMethod::LikelihoodRatioTest] {
+            nl.comparison_method = Some(method);
             let (alerts, blocking) = compute_fit_alerts(&nl, &params, &state, &us);
             assert!(alerts.iter().any(|a| a.contains("Predicted-Y IRLS")), "expected Predicted-Y IRLS comparison alert, got {alerts:?}");
             assert!(blocking.is_some(), "expected blocking alert under Predicted-Y IRLS comparison");

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId, SizePt};
+use curvebook_doc::{LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId, SizePt};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{ExportTypography, RichText, parse_markup};
 
@@ -224,18 +224,16 @@ fn compile_layout_scene_internal(
     panel_metrics_out: Option<&mut Vec<ResolvedLayoutPanelMetrics>>,
 ) -> Result<ChartScene, ChartError> {
     layout.spec.validate_item_count().map_err(|err| ChartError::ResourceLimit { message: err.to_string() })?;
-    if !matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1) && layout.spec.protrusion_grid.enabled {
+    if layout.spec.protrusion_grid.enabled {
         layout.spec.protrusion_grid.validate().map_err(|err| ChartError::InvalidSpec { message: err.to_string() })?;
     }
 
     let page_pt = layout.spec.page_size_pt();
     let mut scene = ChartScene::new(layout.id.as_str(), layout.title.clone(), page_pt.width, page_pt.height, layout.spec.background_fill);
 
-    let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
     let live_graph_metas = collect_live_graph_metas(layout);
     let PanelOrder { reading_order, reading_rank_of, row_indices, col_indices, grid } = resolve_panel_order(layout, &live_graph_metas);
-    let visual_vocab =
-        if is_legacy_layout { VisualVocabulary::new() } else { build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order) };
+    let visual_vocab = build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order);
 
     if let Some(grid) = &grid {
         return compile_protrusion_grid_layout(
@@ -253,8 +251,8 @@ fn compile_layout_scene_internal(
         );
     }
 
-    let suppressions = compute_grid_label_suppressions(layout, doc, &live_graph_metas, &row_indices, &col_indices, is_legacy_layout);
-    let suppress_panel_legend = !is_legacy_layout && layout.spec.shared_legend.enabled;
+    let suppressions = compute_grid_label_suppressions(layout, doc, &live_graph_metas, &row_indices, &col_indices);
+    let suppress_panel_legend = layout.spec.shared_legend.enabled;
     let layout_ov = LayoutCompileOverrides { suppress_panel_legend, use_suppressed_protrusions: false, plot_rect_override: None };
 
     let mut compiled_graphs: Vec<CompiledGraphEntry> = Vec::new();
@@ -324,8 +322,7 @@ fn compile_layout_scene_internal(
     });
 
     if layout.spec.align_plot_origins {
-        let legacy_v1 = is_legacy_v1_layout(layout, doc);
-        align_placed_panel_origins(&mut panels, &compiled_graphs, legacy_v1);
+        align_placed_panel_origins(&mut panels, &compiled_graphs);
     }
 
     if let Some(metrics_out) = panel_metrics_out {
@@ -333,7 +330,7 @@ fn compile_layout_scene_internal(
         return Ok(scene);
     }
 
-    let shared_legend_draw = if !is_legacy_layout && layout.spec.shared_legend.enabled {
+    let shared_legend_draw = if layout.spec.shared_legend.enabled {
         prepare_layout_shared_legend(
             layout,
             doc,
@@ -375,7 +372,6 @@ pub(super) fn emit_layout_contents(
     doc: &ProjectDocument,
     ctx: &mut EmitLayoutContentCtx<'_>,
 ) -> Result<(), ChartError> {
-    let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
     let mut remaining_uses = vec![0_usize; ctx.compiled_graphs.len()];
     for panel in ctx.panels.iter() {
         if let Some(idx) = panel.cache_idx
@@ -446,7 +442,7 @@ pub(super) fn emit_layout_contents(
         }
     }
 
-    if !is_legacy_layout && (!layout.spec.col_labels.is_empty() || !layout.spec.row_labels.is_empty()) {
+    if !layout.spec.col_labels.is_empty() || !layout.spec.row_labels.is_empty() {
         emit_grid_edge_labels(scene, layout, doc, ctx.panels, ctx.compiled_graphs, scene.width_pt, extra_table_work)?;
     }
 
@@ -474,11 +470,10 @@ fn emit_grid_edge_labels(
     let total_labels = layout.spec.col_labels.len().saturating_add(layout.spec.row_labels.len());
     check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), total_labels, "layout grid labels")?;
 
-    let legacy_v1 = is_legacy_v1_layout(layout, doc);
     // Smaller type for a label that is longer than the panels it names, so that it stays off its neighbour.
     let fitted_pt = |rich: &RichText, avail_pt: f64| -> f64 {
         let width = curvebook_text::measure_text_pt(rich, label_pt).width_pt;
-        if legacy_v1 || width <= avail_pt || width <= 0.0 { label_pt } else { (label_pt * avail_pt / width).max(MIN_GRID_LABEL_PT.min(label_pt)) }
+        if width <= avail_pt || width <= 0.0 { label_pt } else { (label_pt * avail_pt / width).max(MIN_GRID_LABEL_PT.min(label_pt)) }
     };
     let sub_of = |p: &PlacedPanel| -> Option<&ChartScene> { p.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|e| e.scene.as_ref()) };
 
@@ -532,29 +527,8 @@ fn emit_grid_edge_labels(
     Ok(())
 }
 
-/// Returns `true` only when the document or all live-graph panels in `layout` explicitly use
-/// `FigureStyleProfile::LegacyV1` (so `UnifiedV1` graphs with `doc.figure_style == None` get modern
-/// row alignment while `LegacyV1` golden fixtures stay bit-identical).
-fn is_legacy_v1_layout(layout: &LayoutSheet, doc: &ProjectDocument) -> bool {
-    if let Some(proj_style) = &doc.figure_style {
-        return matches!(proj_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    }
-    let mut saw_graph = false;
-    for item in &layout.spec.items {
-        if let LayoutItem::LiveGraph { graph_sheet_id, .. } = item
-            && let Some(gs) = doc.graph_sheet(graph_sheet_id)
-        {
-            saw_graph = true;
-            if !matches!(gs.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-                return false;
-            }
-        }
-    }
-    saw_graph
-}
-
 /// Align inner `plot_rect_pt` origins across panels sharing a layout column (X) or layout row (Y).
-fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[CompiledGraphEntry], legacy_v1: bool) {
+fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[CompiledGraphEntry]) {
     let sub_scene_of = |panel: &PlacedPanel| -> Option<&ChartScene> {
         panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref())
     };
@@ -588,7 +562,6 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
     }
 
     let mut row_targets: Vec<Option<f64>> = vec![None; panels.len()];
-    let mut row_scales: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
         let Some(panel_i) = panels.get(i) else { continue };
         let Some(sub_i) = sub_scene_of(panel_i) else { continue };
@@ -596,36 +569,16 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
         let peers: Vec<usize> =
             panels.iter().enumerate().filter_map(|(j, p)| (sub_scene_of(p).is_some() && (p.bounds.y - by_i).abs() <= 16.0).then_some(j)).collect();
         if peers.len() >= 2 {
-            if legacy_v1 {
-                let max_origin_y = peers
-                    .iter()
-                    .filter_map(|&j| panels.get(j).and_then(|p| sub_scene_of(p).map(|s| p.bounds.y + p.scale * s.plot_rect_pt.y)))
-                    .fold(by_i + panel_i.scale * sub_i.plot_rect_pt.y, f64::max);
-                if let Some(slot) = row_targets.get_mut(i) {
-                    *slot = Some(max_origin_y);
-                }
-                let avail_bot = (panel_i.bounds.bottom() - max_origin_y).max(8.0);
-                let span_bot = (sub_i.height_pt - sub_i.plot_rect_pt.y).max(1.0);
-                if let Some(scale_slot) = row_scales.get_mut(i) {
-                    *scale_slot = Some(panel_i.scale.min(avail_bot / span_bot).max(0.05));
-                }
-            } else {
-                // Align Cartesian plot baselines (`plot_rect_pt.bottom()`, i.e. the X-axis origin)
-                // across panels sharing a layout row using available vertical slack without
-                // shrinking sibling panel scales or dropping titles far below their A/B badges.
-                let min_origin_bottom = peers
-                    .iter()
-                    .filter_map(|&j| panels.get(j).and_then(|p| sub_scene_of(p).map(|s| p.bounds.y + p.scale * s.plot_rect_pt.bottom())))
-                    .fold(by_i + panel_i.scale * sub_i.plot_rect_pt.bottom(), f64::min);
-                if let Some(slot) = row_targets.get_mut(i) {
-                    *slot = Some(min_origin_bottom);
-                }
+            // Align Cartesian plot baselines (`plot_rect_pt.bottom()`, i.e. the X-axis origin)
+            // across panels sharing a layout row using available vertical slack without
+            // shrinking sibling panel scales or dropping titles far below their A/B badges.
+            let min_origin_bottom = peers
+                .iter()
+                .filter_map(|&j| panels.get(j).and_then(|p| sub_scene_of(p).map(|s| p.bounds.y + p.scale * s.plot_rect_pt.bottom())))
+                .fold(by_i + panel_i.scale * sub_i.plot_rect_pt.bottom(), f64::min);
+            if let Some(slot) = row_targets.get_mut(i) {
+                *slot = Some(min_origin_bottom);
             }
-        }
-    }
-    for (panel, new_scale) in panels.iter_mut().zip(row_scales) {
-        if let Some(s) = new_scale {
-            panel.scale = s;
         }
     }
 
@@ -635,12 +588,8 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
             panel.tx = target_x - panel.scale * sub.plot_rect_pt.x;
         }
         if let Some(target_y) = row_targets.get(i).copied().flatten() {
-            panel.ty = if legacy_v1 {
-                target_y - panel.scale * sub.plot_rect_pt.y
-            } else {
-                let max_ty = (panel.bounds.bottom() - panel.scale * sub.height_pt).max(panel.bounds.y);
-                crate::clamp_f64_safe(target_y - panel.scale * sub.plot_rect_pt.bottom(), panel.bounds.y, max_ty)
-            };
+            let max_ty = (panel.bounds.bottom() - panel.scale * sub.height_pt).max(panel.bounds.y);
+            panel.ty = crate::clamp_f64_safe(target_y - panel.scale * sub.plot_rect_pt.bottom(), panel.bounds.y, max_ty);
         }
     }
 }
@@ -963,9 +912,9 @@ pub fn rotated_cropped_aabb_pt(bounds: RectPt, vis: RectPt, rotation_deg: f64) -
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{
-        BracketLabelMode, BracketStyle, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, CropInsetsPt, DataSheet, FigureStyle, GraphSheet,
-        LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec,
-        PhysicalUnit, ProjectDocument, RectPt as DocRectPt, SheetId, SizeChannelMapping, SizePt, TableArchetype, VariableRole,
+        BracketLabelMode, BracketStyle, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, CropInsetsPt, DataSheet, GraphSheet, LayoutItem,
+        LayoutSheet, LayoutSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PhysicalUnit,
+        ProjectDocument, RectPt as DocRectPt, SheetId, SizeChannelMapping, SizePt, TableArchetype, VariableRole,
     };
     use curvebook_palette::{ColorRamp, ColormapId};
     use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
@@ -1030,7 +979,6 @@ mod tests {
         doc.add_data_sheet(ds.clone()).expect("add ds");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-clip"), &ds).expect("gs");
         gs.spec.canvas_size_pt = SizePt { width: 240.0, height: 180.0 };
-        gs.spec.figure_style = FigureStyle::legacy_v1();
         gs.spec.multivariate = Some(MultivariateGraphEncoding {
             plot_mode: MultivariatePlotMode::BubbleScatter,
             x_column: 0,
@@ -1136,7 +1084,7 @@ mod tests {
                 cache_idx: Some(1),
             },
         ];
-        super::align_placed_panel_origins(&mut panels, &compiled, false);
+        super::align_placed_panel_origins(&mut panels, &compiled);
         let origin_x0 = panels[0].tx + panels[0].scale * 80.0;
         let origin_x1 = panels[1].tx + panels[1].scale * 30.0;
         assert!((origin_x0 - origin_x1).abs() < 1e-9, "column siblings diverged: {origin_x0} vs {origin_x1}");

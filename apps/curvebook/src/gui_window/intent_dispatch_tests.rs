@@ -772,3 +772,46 @@ fn background_guard_and_mac_menu_fingerprint_and_window_switcher_grid_flush() ->
     assert_eq!(w2_val, None, "window switch must not leak win1's inline edit into win2 Table W2");
     Ok(())
 }
+
+/// Every way to close a window whose recovery lock is gone must offer *Close Anyway*, on the window
+/// that lost it.
+#[test]
+fn every_close_path_offers_close_anyway_when_the_recovery_lock_is_lost() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("cb-lost-lock-{}-{}", std::process::id(), crate::desktop_host::current_epoch_ms()));
+    std::fs::create_dir_all(&root)?;
+    let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        initial_viewport: vp,
+        recovery_root: Some(root.clone()),
+        ..DesktopHostConfig::default()
+    });
+    let healthy = rt.open_window(None, vp)?;
+    let lost = rt.open_window(None, vp)?;
+    let lock = rt.window(lost)?.recovery_dir().ok_or("no recovery folder")?.join(curvebook_format::LOCKFILE_NAME);
+    std::fs::remove_file(lock)?;
+    let mut app = CurveBookNativeApp::new(rt, lost, None);
+
+    let offers_close_anyway = |app: &mut CurveBookNativeApp, id| -> Result<bool, String> {
+        let modals = &mut app.runtime.window_mut(id).map_err(|e| e.to_string())?.app_mut().egui_views.app_modals;
+        let offered = std::mem::take(&mut modals.unsaved_changes_open) && modals.recovery_lock_lost_detail.take().is_some();
+        app.lifecycle.close_dialog_open = false;
+        Ok(offered)
+    };
+
+    app.resume_window_close_after_save(None, lost);
+    assert!(offers_close_anyway(&mut app, lost)?, "closing after a save");
+    app.execute_menu_command(None, lost, "window.close");
+    assert!(offers_close_anyway(&mut app, lost)?, "closing from the menu");
+
+    // Quitting from the healthy window fails on the other one, so that one shows the dialog.
+    app.runtime.focus_window(healthy)?;
+    app.execute_menu_command(None, healthy, "app.quit");
+    assert!(offers_close_anyway(&mut app, lost)?, "quitting");
+    assert_eq!(app.active_window_id(), lost);
+
+    drop(app);
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}

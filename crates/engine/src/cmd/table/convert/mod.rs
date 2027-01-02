@@ -170,11 +170,7 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
     }
     converted.id = sheet_id.clone();
     if let Some(mut sd) = old_ds.study_design.clone() {
-        sd.map_columns(|c| match impact.col_plan.cols.get(c) {
-            Some(col_plan::ColMapTarget::Exact(new_c)) => Some(*new_c),
-            Some(col_plan::ColMapTarget::Expanded(vec)) => vec.first().copied(),
-            Some(col_plan::ColMapTarget::MovedToX | col_plan::ColMapTarget::Unmappable) | None => None,
-        });
+        sd.map_columns(|c| impact.col_plan.study_design_column(c));
         converted.study_design = Some(sd);
     }
     validate_project_cell_budget_after_change(doc, Some(&sheet_id), converted.archetype.allocated_cell_slots())?;
@@ -942,6 +938,17 @@ fn update_outbound_live_links_after_replace_import(
 /// remaps row-title permutations/deletions via `remap_dependents_for_row_edit`, and updates
 /// outbound live links. For archetype-changing replacements, invalidates/remaps dependent
 /// analyses, graphs, layouts, and detaches incompatible outbound live links with clear warnings.
+/// Carry the study design of `before` over to the table that replaces it, by the same column plan
+/// as the analyses and graphs ([`remap_dependents_after_replace_import`]).
+pub(crate) fn carry_study_design_after_replace(before: &DataSheet, after: &mut DataSheet) {
+    let Some(mut sd) = before.study_design.clone() else {
+        return;
+    };
+    let plan = (before.kind() == after.kind()).then(|| ConversionColPlan::between_same_kind_sheets(before, after).0);
+    sd.map_columns(|c| plan.as_ref().and_then(|p| p.study_design_column(c)));
+    after.study_design = Some(sd);
+}
+
 pub(crate) fn remap_dependents_after_replace_import(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) -> Vec<String> {
     if !sheet_has_downstream_dependents(doc, id) {
         return Vec::new();

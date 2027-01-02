@@ -18,6 +18,10 @@ use curvebook_transform::TransformError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Default bug-report guidance attached to internal failures (`InternalError` / `InternalPanic`).
+pub const INTERNAL_BUG_REPORT_REMEDIATION: &str =
+    "Please open an issue at https://github.com/HauserGroup/curvebook/issues or email jakob@curvebook.org.";
+
 /// Boxed inner payload for [`EngineError`] so `Result<T, EngineError>` stays pointer-sized
 /// (`8` bytes on 64-bit targets) across all engine commands (`R37.8`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,12 +71,14 @@ impl EngineError {
     /// Construct a structured engine error with an explicit [`ErrorCode`].
     #[must_use]
     pub fn with_code(code: ErrorCode, message: impl Into<String>) -> Self {
+        let default_remediation =
+            matches!(code, ErrorCode::InternalError | ErrorCode::InternalPanic).then(|| String::from(INTERNAL_BUG_REPORT_REMEDIATION));
         Self(Box::new(EngineErrorInner {
             code,
             category: code.category(),
             message: message.into(),
             retryable: false,
-            remediation: None,
+            remediation: default_remediation,
             details: None,
         }))
     }
@@ -294,6 +300,13 @@ impl From<MathError> for EngineError {
 impl From<FormatError> for EngineError {
     fn from(err: FormatError) -> Self {
         let msg = err.to_string();
+        if let FormatError::UnsupportedSchemaVersion { version, max_supported } = err {
+            return Self::with_code(ErrorCode::UnsupportedVersion, msg)
+                .with_details(json!({ "version": version, "max_supported": max_supported }))
+                .with_remediation(format!(
+                    "This file uses schema v{version} (this version of CurveBook supports up to v{max_supported}). Visit https://curvebook.org to find the newest version for your platform."
+                ));
+        }
         let (code, details, remediation, retryable) = match err {
             FormatError::Doc(doc_err) => return Self::from(doc_err),
             FormatError::Io(detail) => {
@@ -348,12 +361,7 @@ impl From<FormatError> for EngineError {
                 Some("The archive is incomplete or corrupt; restore from a backup or checkpoint."),
                 false,
             ),
-            FormatError::UnsupportedSchemaVersion { version, max_supported } => (
-                ErrorCode::UnsupportedVersion,
-                Some(json!({ "version": version, "max_supported": max_supported })),
-                Some("Upgrade CurveBook to open files created with a newer schema version."),
-                false,
-            ),
+            FormatError::UnsupportedSchemaVersion { .. } => (ErrorCode::UnsupportedVersion, None, None, false),
             FormatError::InvalidArchiveKind { expected, found } => {
                 (ErrorCode::UnsupportedFormat, Some(json!({ "expected": expected, "found": found })), None, false)
             }

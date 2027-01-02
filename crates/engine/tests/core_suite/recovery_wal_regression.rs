@@ -807,6 +807,41 @@ mod undo_open_file_path {
         assert!(!session.is_dirty());
         Ok(())
     }
+
+    /// After Save As, undoing an older edit must not send the next save back to the original file.
+    #[test]
+    fn undo_after_save_as_keeps_the_new_file() -> TestResult {
+        let dir = TempDir::try_new("undo-save-as")?;
+        let (path_a, path_b) = (dir.child("original.curvebook"), dir.child("copy.curvebook"));
+        let mut session = Session::new();
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d", "title": "One", "kind": "Column" }))?;
+        ok_cmd(&mut session, "project.save", json!({ "path": path_a.to_string_lossy() }))?;
+        assert!(session.undo()? && session.redo()? && session.file_path() == Some(path_a.as_path()), "undo after the first save keeps the file");
+        let original = std::fs::read(&path_a)?;
+
+        // A snapshot step, a single-cell step and a group each replay through their own branch.
+        ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": "d", "title": "Two" }))?;
+        ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "d", "row": 0, "col": 0, "value": 1.5 }))?;
+        session.execute_atomic_group(|s| -> Result<(), Box<dyn Error>> {
+            ok_cmd(s, "sheet.rename", json!({ "sheet_id": "d", "title": "Three" }))?;
+            ok_cmd(s, "project.save", json!({ "path": path_b.to_string_lossy() }))?;
+            Ok(())
+        })?;
+        for step in 1..=4 {
+            assert!(session.undo()?);
+            assert_eq!(session.file_path(), Some(path_b.as_path()), "after {step} undo step(s)");
+            assert!(session.is_dirty());
+        }
+        for _ in 1..=4 {
+            assert!(session.redo()?);
+            assert_eq!(session.file_path(), Some(path_b.as_path()));
+        }
+        assert!(session.undo()?);
+        let target = session.file_path().ok_or("no file")?.to_path_buf();
+        ok_cmd(&mut session, "project.save", json!({ "path": target.to_string_lossy() }))?;
+        assert_eq!(std::fs::read(&path_a)?, original, "the original file must stay as it was");
+        Ok(())
+    }
 }
 
 mod dirty_state_and_checkpoint_parity {

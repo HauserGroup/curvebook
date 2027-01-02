@@ -398,7 +398,7 @@ fn run_rm_one_way_control(id: &str, ds: &DataSheet, method: curvebook_doc::Multi
         SheetId::new(id),
         ds.id.clone(),
         AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec {
-            method: curvebook_doc::OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: curvebook_doc::OneWayMethod::RepeatedMeasures,
             mixed_effects_reml,
             fit_reml_on_missing: mixed_effects_reml,
             multiplicity: curvebook_doc::MultiplicitySpec {

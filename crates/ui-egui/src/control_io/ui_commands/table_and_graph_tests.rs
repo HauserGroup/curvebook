@@ -94,14 +94,11 @@ fn round2_f25_hidden_sheet_mutators_refuse_from_other_sheets_and_overlays() {
     assert_eq!(command_tooltip(&app, "ui.result.appendClusterColumn").map(|t| t.enabled), Some(false));
     assert_eq!(command_tooltip(&app, "edit.pasteGraphStyle").map(|t| t.enabled), Some(false));
     assert_eq!(command_tooltip(&app, "ui.layout.distribute").map(|t| t.enabled), Some(false));
-    assert_eq!(command_tooltip(&app, "ui.graph.updateFigureStyle").map(|t| t.enabled), Some(false));
     assert_eq!(command_tooltip(&app, "ui.graph.compactLetterDisplay").map(|t| t.enabled), Some(false));
 
     assert_eq!(dispatch_ui_append_cluster_column(&mut app, &json!({})).map_err(|e| e.message).expect("cluster")["applied"], json!(false));
     assert_eq!(dispatch_ui_paste_graph_style(&mut app, &json!({})).expect("paste style")["applied"], json!(false));
     assert_eq!(dispatch_ui_layout_distribute(&mut app, &json!({})).expect("distribute")["applied"], json!(false));
-    let fig = crate::dispatch_ui_command(&mut app, "ui.graph.updateFigureStyle", &json!({})).expect("fig").expect("payload");
-    assert_eq!(fig["applied"], json!(false));
     let cld = crate::dispatch_ui_command(&mut app, "ui.graph.compactLetterDisplay", &json!({})).expect("cld").expect("payload");
     assert_eq!(cld["applied"], json!(false));
     assert_eq!(app.mutation_seq(), seq_before, "hidden sheets must not be mutated from Table B");

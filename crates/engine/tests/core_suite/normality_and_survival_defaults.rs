@@ -215,3 +215,33 @@ fn km_multiplicity_defaults_to_holm_for_three_plus_cohorts_and_none_for_two_or_f
     ));
     let _ = (SubcolumnMode::Single, MultiplicitySpec::default());
 }
+
+/// `CB-2121`: a survival table coded 2 = event, 1 = censored keeps those codes whatever else the
+/// analysis sets, in the results and in the methods text.
+#[test]
+fn survival_table_codes_apply_to_every_code_the_analysis_leaves_unset() {
+    let mut session = Session::new();
+    session
+        .execute("sheet.createData", json!({ "sheet_id": "d", "kind": "survival", "rows": 4, "cols": 1, "event_code": 2, "censored_code": 1 }))
+        .expect("table");
+    session.execute("table.setXCells", json!({ "sheet_id": "d", "values": [1, 2, 3, 4] })).expect("times");
+    let edits: Vec<_> = [2, 2, 1, 1].iter().enumerate().map(|(row, v)| json!({ "row": row, "col": 0, "subcol": 0, "value": v })).collect();
+    session.execute("table.setCells", json!({ "sheet_id": "d", "edits": edits })).expect("status");
+    let options = [json!({}), json!({ "treat_other_as": "Censor" }), json!({ "treat_other_as": "Event" }), json!({ "event_code": 2.0 })];
+    for (i, extra) in options.iter().enumerate() {
+        let id = format!("km-{i}");
+        let mut params = json!({ "sheet_id": id, "source_sheet_id": "d", "kind": "kaplan_meier" });
+        params.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        session.execute("stats.run", params).expect("km");
+        let res = session.document().result_sheet(&SheetId::new(id.as_str())).expect("result");
+        let accounting = res.observation_accounting.as_ref().expect("accounting");
+        assert_eq!((accounting.events, accounting.censored), (Some(2), Some(2)), "{extra}");
+        let methods = curvebook_engine::methods_report::generate_methods_report(
+            session.document(),
+            &SheetId::new(id.as_str()),
+            curvebook_engine::methods_report::ReportFormat::PlainText,
+        )
+        .expect("methods");
+        assert_eq!(methods.contains("event=2, censored=1"), i > 0, "{extra}: {methods}");
+    }
+}

@@ -27,6 +27,7 @@ curvebook-render = { workspace = true }
 curvebook-text = { workspace = true }
 curvebook-ui-egui = { workspace = true, features = ["bundled-fonts"] }
 eframe = { workspace = true, features = ["wayland", "x11", "wgpu"] }
+log = "0.4"
 rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -39,13 +40,13 @@ curvebook-ui-egui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 eframe = { workspace = true, features = ["glow"] }
+fmv-macos-events = "=0.2.0"
 muda = { workspace = true }
-objc2 = { version = "0.6.1", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.0", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2 = { version = "0.6.1", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.0", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winsafe = { workspace = true }

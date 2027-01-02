@@ -326,8 +326,8 @@ pub fn is_menu_item_visible(command_id: &str) -> bool {
 
 /// Effective menu enablement shared between native `muda` menus and inline `egui::MenuBar`.
 #[must_use]
-pub fn effective_menu_item_enabled(command_id: &str, base_enabled: bool) -> bool {
-    base_enabled && command_id != "ui.result.applyRemediation"
+pub fn effective_menu_item_enabled(_command_id: &str, base_enabled: bool) -> bool {
+    base_enabled
 }
 
 fn convert_curated_nodes_for_window(nodes: Vec<CuratedMenuNode>, flat: &mut Vec<InWindowMenuItemParity>) -> Vec<InWindowMenuNode> {

@@ -444,8 +444,8 @@ fn factual_captions_reconcile_10_8_5_unknown_units_unequal_groups_stale_norm_and
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..MultiplicitySpec::default() },
         ..OneWayAnovaSpec::default()
     };
-    let mut ow_res = ResultSheet::new(AnalysisSpec::new("kw-1", "col-ug", AnalysisKind::OneWayAnova(ow)).unwrap()).unwrap();
-    ow_res.status = ResultStatus::UpToDate;
+    let ow_spec = AnalysisSpec::new("kw-1", "col-ug", AnalysisKind::OneWayAnova(ow)).unwrap();
+    let ow_res = curvebook_stats::run_analysis(&cds, &ow_spec).unwrap();
     let mut doc_ug = ProjectDocument::default();
     doc_ug.add_data_sheet(cds.clone()).unwrap();
     doc_ug.add_result_sheet(ow_res).unwrap();
@@ -500,10 +500,10 @@ fn factual_captions_reconcile_10_8_5_unknown_units_unequal_groups_stale_norm_and
 }
 
 #[test]
-fn mixed_series_dispersion_labels_and_legacy_preflight_notice_cover_fd24_and_fd25() {
+fn mixed_series_dispersion_labels_cover_fd24() {
     use curvebook_chart::FigureCaptionFacts;
-    use curvebook_chart::scales::{dispersion_caption_for_graph, legacy_unlabelled_dispersion_preflight_issue};
-    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyleProfile, GraphicalDataObject, WhiskerMethod};
+    use curvebook_chart::scales::dispersion_caption_for_graph;
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, GraphicalDataObject, WhiskerMethod};
 
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).unwrap();
     col.data_sets[0].title = String::from("Ctrl");
@@ -539,22 +539,6 @@ fn mixed_series_dispersion_labels_and_legacy_preflight_notice_cover_fd24_and_fd2
     let scene = compile_graph(&gs, &doc).unwrap();
     let facts_text = FigureCaptionFacts::resolve(&gs, &scene, &doc).render_english();
     assert!(facts_text.contains("Vehicle (override): SD") && facts_text.contains("Treated: 95% CI"), "{facts_text}");
-
-    // UnifiedV1 emits no legacy missing-label preflight notice.
-    assert!(legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).is_none());
-
-    // LegacyV1 emits a quiet dismissible info notice without mutating the compiled scene.
-    gs.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let legacy_scene_before = compile_graph(&gs, &doc).unwrap();
-    let issue = legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).expect("legacy FD25 preflight notice");
-    assert_eq!(issue.code, "legacy_missing_dispersion_label");
-    assert_eq!(issue.severity, "info");
-    assert!(issue.message.contains("Vehicle (override): SD") && issue.message.contains("Treated: 95% CI"), "{}", issue.message);
-    assert_eq!(compile_graph(&gs, &doc).unwrap().primitives, legacy_scene_before.primitives);
-
-    // Dismissing the advisory silences the preflight notice.
-    gs.spec.dismissed_advisories.push(String::from("legacy_missing_dispersion_label"));
-    assert!(legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).is_none());
 }
 
 #[test]
@@ -680,20 +664,7 @@ fn figure_description_verifies_vpd7_linear_log_restyling_example_c_and_empty_vie
     assert!(d_emp.empty_view_reason.as_deref().is_some_and(|r| r.contains("2 source observation(s) remain accessible")));
     assert_eq!(d_emp.exact_values.len(), 2);
 
-    // 5. LegacyV1 profile never draws excluded points even when hide_excluded_points is false.
-    let mut legacy_gs = emp_gs.clone();
-    legacy_gs.spec.hide_excluded_points = false;
-    legacy_gs.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let sc_legacy = compile_graph(&legacy_gs, &emp_doc).unwrap();
-    let d_legacy = FigureDescription::from_graph(&legacy_gs, &sc_legacy, &emp_doc);
-    assert!(d_legacy.is_empty_view, "LegacyV1 all-excluded graph must report empty view");
-    assert!(
-        d_legacy.exact_values.iter().all(|v| !v.visible && v.omission_reason == Some(DisplayOmissionReason::ExcludedHidden)),
-        "LegacyV1 excluded points must be reported as ExcludedHidden: {:?}",
-        d_legacy.exact_values
-    );
-
-    // 6. GeneratedSequence X mode preserves X values and computes signed comparisons without x_cells.
+    // 5. GeneratedSequence X mode preserves X values and computes signed comparisons without x_cells.
     let mut gen_xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
     gen_xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 3.0, progression: curvebook_doc::SequenceProgression::Arithmetic };
     gen_xy.data_sets[0].title = String::from("Response A (%)");

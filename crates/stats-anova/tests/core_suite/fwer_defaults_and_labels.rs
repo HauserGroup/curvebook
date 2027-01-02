@@ -468,9 +468,10 @@ fn rank_posthoc_labels_match_executed_correction_and_missing_rm_reports_reml_ass
     let rs_rm = run_kind(
         &sh_rm,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             mixed_effects_reml: false,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     )
     .unwrap();
@@ -492,7 +493,12 @@ fn repeated_measures_none_emits_no_pairwise_tab_with_or_without_sphericity_corre
     );
     for geisser_greenhouse in [false, true] {
         let run = |method| {
-            let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse });
+            let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
+            spec.sphericity_correction = if geisser_greenhouse {
+                curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
+            } else {
+                curvebook_doc::RmSphericityCorrection::None
+            };
             spec.multiplicity.method = method;
             run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).expect("repeated-measures ANOVA")
         };
@@ -545,13 +551,9 @@ fn analysis_defaults_row_tests_one_way_effect_sizes_and_rationales() {
     // 2. OneWayAnovaSpec::for_method enables compute_effect_sizes by default.
     let ow_default = OneWayAnovaSpec::default();
     assert!(ow_default.compute_effect_sizes, "OneWayAnovaSpec::default() must enable compute_effect_sizes");
-    for method in [
-        OneWayMethod::WelchAnova,
-        OneWayMethod::OrdinaryAnova,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-        OneWayMethod::KruskalWallis,
-        OneWayMethod::Friedman,
-    ] {
+    for method in
+        [OneWayMethod::WelchAnova, OneWayMethod::OrdinaryAnova, OneWayMethod::RepeatedMeasures, OneWayMethod::KruskalWallis, OneWayMethod::Friedman]
+    {
         assert!(OneWayAnovaSpec::for_method(method).compute_effect_sizes, "for_method({method:?}) must enable compute_effect_sizes");
     }
     let sheet = col_sheet("ow-es-default", &[("A", &[10.0, 11.0, 12.0, 10.5]), ("B", &[15.0, 16.0, 14.5, 15.5]), ("C", &[22.0, 21.0, 23.0, 22.5])]);
@@ -591,13 +593,13 @@ fn analysis_defaults_row_tests_one_way_effect_sizes_and_rationales() {
     let mr_student_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::MultipleRowTTests(mr_student)).iter().map(|r| r.id).collect();
     assert!(!mr_student_ids.contains(&"welch_unpaired"), "Student MultipleRowTTests must not show welch_unpaired rationale");
 
-    let ow_rm_gg_ids: Vec<&str> =
-        default_rationales_for_kind(&AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures {
-            geisser_greenhouse: true,
-        })))
-        .iter()
-        .map(|r| r.id)
-        .collect();
+    let ow_rm_gg_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
+    }))
+    .iter()
+    .map(|r| r.id)
+    .collect();
     assert!(ow_rm_gg_ids.contains(&"greenhouse_geisser_sphericity"), "RM one-way GG must include sphericity rationale: {ow_rm_gg_ids:?}");
 
     let fac_rm_gg_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::FactorialAnova(FactorialAnovaSpec {

@@ -9,6 +9,10 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 
 use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_direct_distribution_meta};
 use super::fit_overlay::{FittedOverlayData, OverlayDrawTarget, render_fitted_curve_overlay, resolve_fitted_overlay};
+use super::replicate_spread::{
+    MappedXyReplicate, SmallNRowReplicatesCfg, SpreadXyReplicatesCfg, compute_xy_row_replicate_offsets, emit_small_n_row_replicates,
+    emit_spread_xy_replicates, xy_spread_max_half_width,
+};
 pub(super) use super::series_paths::build_connecting_path;
 use super::series_paths::{build_area_polygon_from_path, build_clipped_xy_area_cell_paths, build_clipped_xy_cell_paths};
 use super::{
@@ -16,7 +20,7 @@ use super::{
     estimate_y_preview_span, format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
     render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_xy_subcells,
 };
-use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
+use crate::markers::emit_marker;
 use crate::scales::scale_transform;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
@@ -139,7 +143,6 @@ pub fn compile_xy_graph_with_options_and_typography(
     );
     let fit_summary_w =
         crate::fit_summary::reserved_adjacent_fit_summary_width_pt(graph, doc, scene.width_pt, has_y2, &options.fit_summary, typography);
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (x_vals, mut y_vals, mut y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
     let mut has_bar_y = false;
     let mut has_bar_y2 = false;
@@ -150,7 +153,7 @@ pub fn compile_xy_graph_with_options_and_typography(
         let ratio = crate::xy::sheet_declares_ratio(doc, &s.source_sheet_id);
         let anchor_opt = match &s.gdo {
             GraphicalDataObject::BarWithReplicates { .. } => Some(if ratio { 1.0 } else { 0.0 }),
-            GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } if !legacy_v1 => {
+            GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } => {
                 if af.baseline_y == 0.0 {
                     Some(if ratio { 1.0 } else { 0.0 })
                 } else {
@@ -176,15 +179,8 @@ pub fn compile_xy_graph_with_options_and_typography(
     let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
 
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        (y_prev_bot, y_prev_top),
-        &y_vals,
-        has_bar_y,
-        y_headroom,
-        legacy_v1,
-    );
+    let y_preview_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, (y_prev_bot, y_prev_top), &y_vals, has_bar_y, y_headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     configure_plot_rect_for_y_ticks(
         graph,
@@ -195,51 +191,20 @@ pub fn compile_xy_graph_with_options_and_typography(
     );
     if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
         let r0 = scene.plot_rect_pt;
-        let x_pre = SegmentedAxis::build_with_legacy_v1_mode(
-            &graph.spec.x_axis,
-            crate::scales::AxisOrientation::Horizontal,
-            (r0.x, r0.right()),
-            &x_vals,
-            false,
-            0.0,
-            legacy_v1,
-        );
+        let x_pre = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, (r0.x, r0.right()), &x_vals, false, 0.0);
         let x_span = crate::cartesian::axis_aspect_span(&x_pre);
         let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
         scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
     }
 
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        (r.x, r.right()),
-        &x_vals,
-        false,
-        0.0,
-        legacy_v1,
-    );
-    let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        (r.bottom(), r.y),
-        &y_vals,
-        has_bar_y,
-        y_headroom,
-        legacy_v1,
-    );
+    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, (r.x, r.right()), &x_vals, false, 0.0);
+    let y_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, (r.bottom(), r.y), &y_vals, has_bar_y, y_headroom);
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
         let source = if y2_vals.is_empty() { &y_vals } else { &y2_vals };
-        Some(SegmentedAxis::build_with_legacy_v1_mode(
-            &y2_spec,
-            crate::scales::AxisOrientation::Vertical,
-            (r.bottom(), r.y),
-            source,
-            has_bar_y2,
-            y_headroom,
-            legacy_v1,
-        ))
+        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, (r.bottom(), r.y), source, has_bar_y2, y_headroom))
     } else {
         None
     };
@@ -330,8 +295,7 @@ pub fn compile_xy_graph_with_options_and_typography(
 fn xy_series_shows_in_legend(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
     let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
     let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
-    let lone_default_placeholder = !matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1)
-        && graph_spec.series.len() == 1
+    let lone_default_placeholder = graph_spec.series.len() == 1
         && graph_spec.legend.position_pt.is_none()
         && spec.legend_label.is_none()
         && matches!(data.label.trim(), "" | "A");
@@ -429,10 +393,7 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     labels
 }
 
-fn xy_overlay_band_swatch(fitted_overlay: Option<&FittedOverlayData>, curve_color: Rgba8, legacy_v1: bool) -> (Option<Rgba8>, Option<LineDashStyle>) {
-    if legacy_v1 {
-        return (None, None);
-    }
+fn xy_overlay_band_swatch(fitted_overlay: Option<&FittedOverlayData>, curve_color: Rgba8) -> (Option<Rgba8>, Option<LineDashStyle>) {
     let Some(ov) = fitted_overlay.filter(|ov| ov.curve.converged && ov.distribution.is_none()) else {
         return (None, None);
     };
@@ -464,7 +425,6 @@ fn xy_overlay_band_swatch(fitted_overlay: Option<&FittedOverlayData>, curve_colo
 
 fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], style: &crate::ResolvedFigureStyle) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
-    let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_count = spec.series.len();
     for (idx, (series_spec, data)) in spec.series.iter().zip(extracted.iter()).enumerate() {
         if !xy_series_shows_in_legend(spec, series_spec, data) {
@@ -522,7 +482,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
         } else {
             LineDashStyle::Solid
         };
-        let line_dash = crate::hatching::resolve_line_dash_style(raw_line_dash, spec.palette, slot_idx, series_count, legacy_v1);
+        let line_dash = crate::hatching::resolve_line_dash_style(raw_line_dash, spec.palette, slot_idx, series_count);
         let swatch_fill = if let Some(sc) = shade_swatch_color {
             Some(sc.with_alpha(120))
         } else {
@@ -543,9 +503,9 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
         let box_fill_pattern = if shade_swatch_color.is_some() {
             curvebook_palette::FillPattern::Solid
         } else {
-            crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count, legacy_v1)
+            crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count)
         };
-        let (band_color, band_border_dash) = xy_overlay_band_swatch(data.fitted_overlay.as_ref(), curve_color, legacy_v1);
+        let (band_color, band_border_dash) = xy_overlay_band_swatch(data.fitted_overlay.as_ref(), curve_color);
         let entry = if let Some(fill) = swatch_fill {
             crate::scales::LegendEntry {
                 label: data.label.clone(),
@@ -602,7 +562,6 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
 fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Vec<ExtractedXySeries> {
     let mut out = Vec::with_capacity(graph.spec.series.len());
     let palette = graph.spec.palette;
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     for (idx, series_spec) in graph.spec.series.iter().enumerate() {
         let color = palette.color_at(series_spec.palette_slot.unwrap_or(idx));
         let sheet_opt = resolve_data_sheet(doc, &series_spec.source_sheet_id);
@@ -633,7 +592,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
                 if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
                     extract_xy_table_series(
                         xy,
-                        (series_spec, legacy_v1),
+                        series_spec,
                         &mut active_x_rows,
                         &mut points,
                         XyReplicateSink { replicates: &mut replicates, omitted_small_n_rows: &mut omitted_small_n_rows },
@@ -726,7 +685,7 @@ struct XyReplicateSink<'a> {
 
 fn extract_xy_table_series(
     xy: &XyTable,
-    (series_spec, legacy_v1): (&SeriesSpec, bool),
+    series_spec: &SeriesSpec,
     active_x_rows: &mut Vec<(usize, f64)>,
     points: &mut Vec<XyDatum>,
     XyReplicateSink { replicates, omitted_small_n_rows }: XyReplicateSink<'_>,
@@ -757,7 +716,7 @@ fn extract_xy_table_series(
     let y_presummarized = xy.y_subcolumn_mode.is_pre_summarized();
 
     for row in 0..xy.row_count() {
-        let Some((xc, xlo, xhi)) = extract_xy_x_row(xy, row, x_submode, series_spec.x_error_bars.as_ref(), legacy_v1, warnings) else {
+        let Some((xc, xlo, xhi)) = extract_xy_x_row(xy, row, x_submode, series_spec.x_error_bars.as_ref(), warnings) else {
             if matches!(xy.x_mode, XColumnMode::Numbers { .. })
                 && let Some(x_excl) = xy.x_cells.get(row).and_then(|c| c.first()).and_then(curvebook_doc::Cell::excluded_number_value)
                 && let Some(subcells) = ds.cells.get(row)
@@ -789,7 +748,7 @@ fn extract_xy_table_series(
         let row_omitted_small_n = !y_presummarized
             && series_spec.y_error_bars.as_ref().is_some_and(|eb| {
                 let n = subcells.iter().filter(|c| c.active_number().is_some()).count();
-                n >= 2 && crate::xy::should_omit_default_xy_small_n_error_bar(eb, n, legacy_v1)
+                n >= 2 && crate::xy::should_omit_default_xy_small_n_error_bar(eb, n)
             });
         if row_omitted_small_n {
             omitted_small_n_rows.insert(row);
@@ -801,9 +760,7 @@ fn extract_xy_table_series(
                 }
             }
         }
-        if let Some((yc, ylo, yhi)) =
-            summarize_xy_subcells(xy.y_subcolumn_mode, subcells, y_summary, series_spec.y_error_bars.as_ref(), legacy_v1, warnings)
-        {
+        if let Some((yc, ylo, yhi)) = summarize_xy_subcells(xy.y_subcolumn_mode, subcells, y_summary, series_spec.y_error_bars.as_ref(), warnings) {
             points.push(XyDatum { row, x_center: xc, x_lo: xlo, x_hi: xhi, y_center: yc, y_lo: ylo, y_hi: yhi });
         }
     }
@@ -814,12 +771,11 @@ fn extract_xy_x_row(
     row: usize,
     x_submode: SubcolumnMode,
     x_err: Option<&ErrorBarSpec>,
-    legacy_v1: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
     if matches!(xy.x_mode, XColumnMode::Numbers { .. }) && (x_submode.is_pre_summarized() || matches!(x_submode, SubcolumnMode::RawReplicates(_))) {
         let cells = xy.x_cells.get(row)?;
-        summarize_xy_subcells(x_submode, cells, SummaryMeasure::Mean, x_err, legacy_v1, warnings)
+        summarize_xy_subcells(x_submode, cells, SummaryMeasure::Mean, x_err, warnings)
     } else {
         let x = xy.x_value_at(row)?;
         Some((x, x, x))
@@ -1048,7 +1004,6 @@ pub fn emit_area_under_line(scene: &mut ChartScene, points: &[(f64, f64)], axes:
 
 struct XyErrorBarStyle<'a> {
     series_color: Rgba8,
-    legacy_v1: bool,
     clip: RectPt,
     figure_style: &'a crate::ResolvedFigureStyle,
 }
@@ -1064,7 +1019,7 @@ fn emit_xy_error_bars(
 ) {
     let (x_axis, y_axis) = axes;
     let (dx_data, dx_pt, dy_pt) = offsets;
-    let err_default = if style.legacy_v1 { Rgba8::BLACK } else { style.series_color };
+    let err_default = style.series_color;
     let clip = style.clip;
     let fig_style = style.figure_style;
     scene.with_group("error-bars", |scene| {
@@ -1132,7 +1087,6 @@ fn render_xy_series(
 
     let dx_data = series_data_x_offset(spec);
     let (dx_pt, dy_pt) = series_pt_offset(spec);
-    let legacy_v1 = matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_color = crate::fit_summary::resolved_series_curve_color(spec, data.default_color);
     let fit_curve_pt = style.resolve_xy_fit_curve_pt();
 
@@ -1145,7 +1099,7 @@ fn render_xy_series(
             ov,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt, slot_idx, series_count },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, fit_curve_pt, slot_idx, series_count },
         );
         if ov.distribution.is_some() && ov.spec.result_sheet_id == spec.source_sheet_id {
             return;
@@ -1162,7 +1116,7 @@ fn render_xy_series(
             dist_meta,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt, slot_idx, series_count },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, fit_curve_pt, slot_idx, series_count },
         );
         return;
     }
@@ -1177,7 +1131,7 @@ fn render_xy_series(
         marker_opt.is_some() && !data.replicates.is_empty() && (spec.y_error_bars.is_none() || !data.omitted_small_n_rows.is_empty());
     let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
     let CollectedXyRuns { data_runs, summary_markers, y_hidden, mut active_accounting } = collect_xy_runs_and_hidden_warnings(
-        &XyRunCollectCtx { override_idx, x_axis, y_axis, offsets: (dx_data, dx_pt, dy_pt), track_replicates_for_hidden, legacy_v1 },
+        &XyRunCollectCtx { override_idx, x_axis, y_axis, offsets: (dx_data, dx_pt, dy_pt), track_replicates_for_hidden },
         spec,
         data,
         &mut scene.warnings,
@@ -1187,13 +1141,13 @@ fn render_xy_series(
     let series_count = graph_spec.series.len();
     let mut bars_emitted_points = false;
     if is_bar {
-        let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, series_count, legacy_v1);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, series_count);
         bars_emitted_points = render_xy_bars(
             scene,
             data,
             &summary_markers,
             &y_hidden,
-            &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern },
+            &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, declared_ratio, fill_pattern },
         );
     }
 
@@ -1213,11 +1167,10 @@ fn render_xy_series(
             stroke_width_pt: 1.25,
             color: data.default_color,
         });
-        if line_opt.is_none() && !legacy_v1 {
+        if line_opt.is_none() {
             line_style.stroke_width_pt = style.data_line_pt;
         }
-        line_style.dash_style =
-            crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
+        line_style.dash_style = crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count);
         render_replicate_trajectories(
             scene,
             override_idx,
@@ -1232,7 +1185,7 @@ fn render_xy_series(
             },
         );
     } else if let Some(line_style) = line_opt {
-        let dash = crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
+        let dash = crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count);
         let eff_line_w = style.resolve_data_line_pt(line_style.stroke_width_pt, 1.5, spec.style_overrides.line_stroke_width_pt);
         let stroke = stroke_with_dash(line_style.color, eff_line_w, dash);
         let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, line_style.kind, (dx_pt, dy_pt), clip);
@@ -1249,7 +1202,7 @@ fn render_xy_series(
         data,
         (x_axis, y_axis),
         (dx_data, dx_pt, dy_pt),
-        XyErrorBarStyle { series_color, legacy_v1, clip, figure_style: style },
+        XyErrorBarStyle { series_color, clip, figure_style: style },
     );
 
     let first_series_point = scene.plotted_points.len();
@@ -1261,9 +1214,9 @@ fn render_xy_series(
             x_axis,
             y_axis,
             marker,
-            marker_sizing: MarkerSizingMode::from_profile(graph_spec.figure_style.profile),
             clip,
             use_replicates: !data.replicates.is_empty() && spec.y_error_bars.is_none(),
+            replicate_spread: if is_spaghetti { curvebook_doc::ReplicateOverlayStyle::AlignedColumn } else { spec.replicate_spread },
             dx_data,
             dx_pt,
             dy_pt,
@@ -1327,7 +1280,6 @@ struct XyBarRenderCtx<'a> {
     y_axis: &'a SegmentedAxis,
     dy_pt: f64,
     clip: RectPt,
-    legacy_v1: bool,
     declared_ratio: bool,
     fill_pattern: curvebook_palette::FillPattern,
 }
@@ -1339,7 +1291,7 @@ fn render_xy_bars(
     y_hidden: &[(f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
-    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern } = ctx;
+    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, declared_ratio, fill_pattern } = ctx;
     let GraphicalDataObject::BarWithReplicates { fill_color, border_color, border_width_pt, replicate_overlay, .. } = spec.gdo else {
         return false;
     };
@@ -1385,30 +1337,42 @@ fn render_xy_bars(
         push_xy_point_meta(scene, data, pt, bar_w_pt.min(8.0), (row, 0, vx, vy));
     }
 
-    if replicate_overlay.is_some() && !data.replicates.is_empty() {
-        let (dot_stroke_color, dot_stroke_width) = if legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::BLACK, 0.5) };
+    if let Some(overlay_style) = replicate_overlay
+        && !data.replicates.is_empty()
+    {
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: MarkerFillMode::Filled,
             size_pt: 3.4,
             fill_color: border_color,
-            stroke_color: dot_stroke_color,
-            stroke_width_pt: dot_stroke_width,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 0.5, // design-token-exempt: hairline outline on bar replicate overlay dots
         };
-        let row_x_pt: std::collections::HashMap<usize, f64> = summary_markers.iter().map(|&(pt, row, _, _)| (row, pt.x)).collect();
-        for &(rx, ry, row, subcol) in &data.replicates {
-            let Some(marker) = override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), dot_style) else {
-                continue;
-            };
-            let Some(&px) = row_x_pt.get(&row) else {
-                continue;
-            };
-            let Some((_, py)) = y_axis.map_value(ry) else {
-                continue;
-            };
-            let pt = PointPt::new(px, py + dy_pt);
-            emit_marker(&mut scene.primitives, pt, &marker, Some(clip));
-            push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
+        let max_half_w = (bar_w_pt * 0.35).min(12.0);
+        for &(summary_pt, row, _, _) in summary_markers {
+            let start = data.replicates.partition_point(|&(_, _, rrow, _)| rrow < row);
+            let mut row_items = Vec::new();
+            let mut max_dot_r = 1.0_f64;
+            for &(rx, ry, rrow, subcol) in data.replicates.get(start..).unwrap_or_default().iter().take_while(|&&(_, _, rrow, _)| rrow == row) {
+                let Some(marker) = override_idx.resolve_marker_for_cell(data.series_index, rrow, Some(subcol), dot_style) else {
+                    continue;
+                };
+                let Some((_, py)) = y_axis.map_value(ry) else {
+                    continue;
+                };
+                let outer_r = crate::markers::marker_outer_radius_pt(&marker);
+                if outer_r.is_finite() && outer_r > max_dot_r {
+                    max_dot_r = outer_r;
+                }
+                row_items.push((py + dy_pt, rx, ry, rrow, subcol, marker));
+            }
+            let ys: Vec<f64> = row_items.iter().map(|it| it.0).collect();
+            let offsets = compute_xy_row_replicate_offsets(&ys, max_half_w, max_dot_r, overlay_style);
+            for ((py, rx, ry, rrow, subcol, marker), dx) in row_items.into_iter().zip(offsets) {
+                let pt = PointPt::new(summary_pt.x + dx, py);
+                emit_marker(&mut scene.primitives, pt, &marker, Some(clip));
+                push_xy_point_meta(scene, data, pt, marker.size_pt, (rrow, subcol, rx, ry));
+            }
         }
     }
     true
@@ -1570,9 +1534,9 @@ struct XyMarkerCtx<'a> {
     x_axis: &'a SegmentedAxis,
     y_axis: &'a SegmentedAxis,
     marker: MarkerStyle,
-    marker_sizing: MarkerSizingMode,
     clip: RectPt,
     use_replicates: bool,
+    replicate_spread: curvebook_doc::ReplicateOverlayStyle,
     dx_data: f64,
     dx_pt: f64,
     dy_pt: f64,
@@ -1600,76 +1564,50 @@ const XY_MARKER_DEDUP_THRESHOLD: usize = 16_384;
 
 fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) -> usize {
     let mut emitted_count = 0_usize;
+    let summary_xs: Vec<f64> = summary_markers.iter().map(|&(pt, _, _, _)| pt.x).collect();
     if ctx.use_replicates {
         let dedup = data.replicates.len() > XY_MARKER_DEDUP_THRESHOLD;
-        let mut seen_q: std::collections::HashSet<(i64, i64)> =
-            if dedup { std::collections::HashSet::with_capacity(data.replicates.len().min(65_536)) } else { std::collections::HashSet::new() };
+        let mut mapped = Vec::with_capacity(data.replicates.len());
         for &(rx, ry, row, subcol) in &data.replicates {
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), ctx.marker) else {
                 continue;
             };
-            let shifted_x = rx + ctx.dx_data;
-            let Some((_, px)) = ctx.x_axis.map_value(shifted_x) else {
+            let Some((_, px)) = ctx.x_axis.map_value(rx + ctx.dx_data) else {
                 continue;
             };
             let Some((_, py)) = ctx.y_axis.map_value(ry) else {
                 continue;
             };
-            let pt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
-            if dedup && marker == ctx.marker && !seen_q.insert(((pt.x * 4.0).round() as i64, (pt.y * 4.0).round() as i64)) {
-                continue;
-            }
-            emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
-            push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
-            emitted_count += 1;
+            mapped.push(MappedXyReplicate { base_x: px + ctx.dx_pt, py: py + ctx.dy_pt, rx, ry, row, subcol, marker });
         }
+        let cfg =
+            SpreadXyReplicatesCfg { reference_xs: &summary_xs, default_marker: &ctx.marker, clip: ctx.clip, spread: ctx.replicate_spread, dedup };
+        emitted_count = emit_spread_xy_replicates(scene, &mapped, &cfg, |s, pt, sz, info| push_xy_point_meta(s, data, pt, sz, info));
     } else {
         let dedup = summary_markers.len() > XY_MARKER_DEDUP_THRESHOLD;
         let mut seen_q: std::collections::HashSet<(i64, i64)> =
             if dedup { std::collections::HashSet::with_capacity(summary_markers.len().min(65_536)) } else { std::collections::HashSet::new() };
+        let small_n_max_half_w = xy_spread_max_half_width(&summary_xs, ctx.clip.width);
         for &(pt, row, vx, vy) in summary_markers {
             if data.omitted_small_n_rows.contains(&row) {
-                let rep_size = (ctx.marker.size_pt * 0.75).max(2.5);
                 let rep_start = data.replicates.partition_point(|&(_, _, rrow, _)| rrow < row);
-                for &(rx, ry, rrow, subcol) in data.replicates.get(rep_start..).unwrap_or_default().iter().take_while(|&&(_, _, rrow, _)| rrow == row)
-                {
-                    let Some(rep_base) = ctx.override_idx.resolve_marker_for_cell(data.series_index, rrow, Some(subcol), ctx.marker) else {
-                        continue;
-                    };
-                    let shifted_x = rx + ctx.dx_data;
-                    let Some((_, px)) = ctx.x_axis.map_value(shifted_x) else {
-                        continue;
-                    };
-                    let Some((_, py)) = ctx.y_axis.map_value(ry) else {
-                        continue;
-                    };
-                    let rpt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
-                    let rep_fill = rep_base.fill_color.with_alpha(rep_base.fill_color.a.min(150));
-                    let rep_stroke = if rep_base.stroke_width_pt > 0.0 { rep_base.stroke_color } else { rep_base.fill_color };
-                    let rep_marker = MarkerStyle {
-                        size_pt: rep_size,
-                        fill_color: rep_fill,
-                        stroke_color: rep_stroke,
-                        stroke_width_pt: rep_base.stroke_width_pt.max(0.75),
-                        ..rep_base
-                    };
-                    if dedup && rep_base == ctx.marker && !seen_q.insert(((rpt.x * 4.0).round() as i64, (rpt.y * 4.0).round() as i64)) {
-                        continue;
-                    }
-                    emit_marker_with_mode(&mut scene.primitives, rpt, &rep_marker, Some(ctx.clip), ctx.marker_sizing);
-                    let pt_idx = scene.plotted_points.len();
-                    push_xy_point_meta(scene, data, rpt, rep_marker.size_pt, (rrow, subcol, rx, ry));
-                    scene.overplotting_mitigated_points.insert(pt_idx);
-                    emitted_count += 1;
-                }
-                let half_bar = ctx.marker.size_pt * 0.7;
-                let path = vec![PathCmd::MoveTo(PointPt::new(pt.x - half_bar, pt.y)), PathCmd::LineTo(PointPt::new(pt.x + half_bar, pt.y))];
-                let stroke = stroke_with_dash(ctx.marker.stroke_color, 1.5, LineDashStyle::Solid);
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: crate::scene::Path2D { commands: path },
-                    fill: None,
-                    stroke: Some(stroke),
-                    clip: Some(ctx.clip),
+                let tail = data.replicates.get(rep_start..).unwrap_or_default();
+                let rep_end = tail.iter().take_while(|&&(_, _, rrow, _)| rrow == row).count();
+                let row_reps = tail.get(..rep_end).unwrap_or_default();
+                let cfg = SmallNRowReplicatesCfg {
+                    override_idx: ctx.override_idx,
+                    series_index: data.series_index,
+                    base_marker: ctx.marker,
+                    axes: (ctx.x_axis, ctx.y_axis),
+                    offsets: (ctx.dx_data, ctx.dx_pt, ctx.dy_pt),
+                    summary_pt: pt,
+                    max_half_w: small_n_max_half_w,
+                    clip: ctx.clip,
+                    spread: ctx.replicate_spread,
+                    dedup,
+                };
+                emitted_count += emit_small_n_row_replicates(scene, row_reps, &cfg, &mut seen_q, |s, rpt, sz, info| {
+                    push_xy_point_meta(s, data, rpt, sz, info);
                 });
                 continue;
             }
@@ -1679,7 +1617,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             if dedup && marker == ctx.marker && !seen_q.insert(((pt.x * 4.0).round() as i64, (pt.y * 4.0).round() as i64)) {
                 continue;
             }
-            emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
+            emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, 0, vx, vy));
             emitted_count += 1;
         }
@@ -1859,7 +1797,6 @@ struct XyRunCollectCtx<'a> {
     y_axis: &'a SegmentedAxis,
     offsets: (f64, f64, f64),
     track_replicates_for_hidden: bool,
-    legacy_v1: bool,
 }
 
 fn collect_xy_runs_and_hidden_warnings(
@@ -1868,7 +1805,7 @@ fn collect_xy_runs_and_hidden_warnings(
     data: &ExtractedXySeries,
     warnings: &mut Vec<ChartWarning>,
 ) -> CollectedXyRuns {
-    let XyRunCollectCtx { override_idx, x_axis, y_axis, offsets, track_replicates_for_hidden, legacy_v1 } = *ctx;
+    let XyRunCollectCtx { override_idx, x_axis, y_axis, offsets, track_replicates_for_hidden } = *ctx;
     let (dx_data, dx_pt, dy_pt) = offsets;
     let mut data_runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut current_data_run: Vec<(f64, f64)> = Vec::new();
@@ -1912,12 +1849,10 @@ fn collect_xy_runs_and_hidden_warnings(
         }
     };
 
-    if legacy_v1 || data.active_x_rows.is_empty() {
+    if data.active_x_rows.is_empty() {
         for pt in &data.points {
             if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
-                if !legacy_v1 {
-                    flush_data_run(&mut current_data_run, &mut data_runs);
-                }
+                flush_data_run(&mut current_data_run, &mut data_runs);
                 if !track_replicates_for_hidden {
                     hidden_tracker.record_point_hidden();
                 }

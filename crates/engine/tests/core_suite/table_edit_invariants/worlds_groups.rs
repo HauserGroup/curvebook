@@ -346,7 +346,8 @@ fn f2_run_blocked_one_way_anova_fails_naming_missing_control_instead_of_fallback
         "rb-subset",
         "d",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, ..MultiplicitySpec::default() },
             ..OneWayAnovaSpec::default()
         }),

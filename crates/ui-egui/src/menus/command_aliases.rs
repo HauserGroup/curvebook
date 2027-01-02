@@ -202,6 +202,10 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
         command_id: "ui.result.copyMethodsReport",
         aliases: &["methods report", "methods section", "manuscript text", "LaTeX", "Markdown", "reproducible methods"],
     },
+    CommandAliasSpec {
+        command_id: "ui.result.copyAiBundle",
+        aliases: &["copy for ai", "ai summary", "markdown bundle", "assistant summary", "analysis summary"],
+    },
     CommandAliasSpec { command_id: "result.generateReport", aliases: &["methods report", "export methods", "statistical summary"] },
     CommandAliasSpec { command_id: "ui.result.inspectDiagnostics", aliases: &["residuals", "Q-Q plot", "assumptions", "diagnostics", "normality"] },
     CommandAliasSpec { command_id: "ui.result.appendClusterColumn", aliases: &["k-means labels", "cluster assignment", "append clusters"] },
@@ -316,7 +320,6 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "edit.copyGraphStyle", aliases: &["copy graph style", "copy formatting", "copy visual style"] },
     CommandAliasSpec { command_id: "edit.pasteGraphStyle", aliases: &["paste graph style", "paste formatting", "apply visual style"] },
     CommandAliasSpec { command_id: "ui.layout.distribute", aliases: &["equalize gaps", "distribute panels", "even spacing", "uniform gap"] },
-    CommandAliasSpec { command_id: "ui.graph.updateFigureStyle", aliases: &["publication style", "upgrade figure style", "UnifiedV1"] },
     CommandAliasSpec { command_id: "ui.graph.linkConstant.open", aliases: &["hook constant", "live value", "info constant"] },
     CommandAliasSpec { command_id: "graph.linkAxes", aliases: &["sync axes", "shared axis range", "match scale"] },
     CommandAliasSpec { command_id: "ui.layout.composer.open", aliases: &["page layout", "multi-panel", "figure panel", "journal width"] },

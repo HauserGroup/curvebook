@@ -831,7 +831,7 @@ mod tests {
         let mut corr_spec = AnalysisSpec::new(
             "corr-y",
             "xy-ex",
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
         )?;
         corr_spec.selected_data_sets = vec![1, 2];
         doc.add_result_sheet(ResultSheet::new(corr_spec)?)?;
@@ -852,6 +852,90 @@ mod tests {
         doc.add_result_sheet(ResultSheet::new(mi_spec)?)?;
         let r_mi = generate_methods_report_with_scope(&doc, &SheetId::new("mi-y"), ReportFormat::PlainText, ReportScope::FullReport)?;
         assert!(r_mi.contains("2 cell(s) masked as excluded") && r_mi.contains("WT (1:") && !r_mi.contains("Dose ("), "{r_mi}");
+        Ok(())
+    }
+
+    #[test]
+    fn mv_paired_inferred_columns_preserve_exclusion_reasons_and_honest_paired_accounting() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{CellCoord, CellExclusionNote, ObservationAccounting, PairedObservationAccounting, TwoGroupMethod, TwoGroupSpec};
+
+        use crate::{ReportScope, generate_methods_report_with_scope};
+
+        let mut mv = MultipleVariablesTable::new(3, 6)?;
+        mv.variables[0].title = "Subject".into();
+        mv.variables[0].lock_role(VariableRole::Label);
+        mv.variables[1].title = "Group".into();
+        mv.variables[1].lock_role(VariableRole::Categorical);
+        mv.variables[2].title = "Response".into();
+        mv.variables[2].lock_role(VariableRole::Continuous);
+        let rows = [
+            ("S1", "Pre", 10.0, false),
+            ("S1", "Post", 14.0, false),
+            ("S2", "Pre", 20.0, false),
+            ("S2", "Post", 25.0, false),
+            ("S3", "Pre", 30.0, false),
+            ("S3", "Post", 35.0, true),
+        ];
+        for (r, (s, g, y, excl)) in rows.into_iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::text(s);
+            mv.variables[1].cells[r] = Cell::text(g);
+            mv.variables[2].cells[r] = if excl { Cell::excluded_number(y) } else { Cell::number(y) };
+        }
+        let mut ds = DataSheet::new("mv-paired-f4", "MvPairedF4", TableArchetype::MultipleVariables(mv))?;
+        ds.exclusion_notes.push(CellExclusionNote {
+            coord: CellCoord { row: 5, col: 2, subcol: 0 },
+            reason_tag: "Protocol".into(),
+            note: "Instrument fault".into(),
+            timestamp_utc: "2027-01-02T00:00:00Z".into(),
+        });
+
+        let mut doc = ProjectDocument::new("MvPairedF4Doc")?;
+        doc.add_data_sheet(ds)?;
+
+        let paired_acc = PairedObservationAccounting { pairs_analyzed: 2, omitted_excluded: 1, omitted_non_numeric: 0, omitted_missing_partner: 1 };
+
+        let mk_result = |id: &str, tg: TwoGroupSpec| -> Result<ResultSheet, Box<dyn std::error::Error>> {
+            let spec = AnalysisSpec::new(id, "mv-paired-f4", AnalysisKind::TwoGroupComparison(tg))?;
+            let mut res = ResultSheet::new(spec)?;
+            paired_acc.push_scalars(&mut res);
+            res.observation_accounting = Some(ObservationAccounting::from_paired(paired_acc, 0, 1));
+            res.status = curvebook_doc::ResultStatus::UpToDate;
+            Ok(res)
+        };
+
+        let res_inferred =
+            mk_result("paired-inferred", TwoGroupSpec { method: TwoGroupMethod::PairedT, subject_variable: Some(0), ..TwoGroupSpec::default() })?;
+        let res_explicit = mk_result(
+            "paired-explicit",
+            TwoGroupSpec {
+                method: TwoGroupMethod::PairedT,
+                subject_variable: Some(0),
+                mv_group_column: Some(1),
+                mv_response_column: Some(2),
+                ..TwoGroupSpec::default()
+            },
+        )?;
+        doc.add_result_sheet(res_inferred)?;
+        doc.add_result_sheet(res_explicit)?;
+
+        for scope in [ReportScope::Methods, ReportScope::FullReport] {
+            let rep_inf = generate_methods_report_with_scope(&doc, &SheetId::new("paired-inferred"), ReportFormat::PlainText, scope)?;
+            let rep_exp = generate_methods_report_with_scope(&doc, &SheetId::new("paired-explicit"), ReportFormat::PlainText, scope)?;
+            for (label, report) in [("inferred", &rep_inf), ("explicit", &rep_exp)] {
+                assert!(
+                    report.contains("Response (1: Protocol: Instrument fault)"),
+                    "{label} ({scope:?}) must report exclusion reason on inferred response column: {report}"
+                );
+                assert!(
+                    report.contains("2 complete pair(s) analyzed") || report.contains("analyzed 2 complete pair(s)"),
+                    "{label} ({scope:?}) must report 2 complete pairs: {report}"
+                );
+                assert!(
+                    report.contains("2 row(s)") && report.contains("1 missing a partner value, 1 containing an excluded cell"),
+                    "{label} ({scope:?}) must report 2 omitted rows (1 missing partner, 1 excluded): {report}"
+                );
+            }
+        }
         Ok(())
     }
 }

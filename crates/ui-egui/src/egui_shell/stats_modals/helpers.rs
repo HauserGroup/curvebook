@@ -23,6 +23,8 @@ use crate::egui_shell::ui_kit::{
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
+use super::term_glossary::{mixed_df_definition, residual_covariance_definition};
+
 /// Host context passed to [`show_analysis_modal`].
 pub(in crate::egui_shell) struct AnalysisModalHost<'a, S> {
     pub(in crate::egui_shell) ctx: &'a Context,
@@ -85,6 +87,7 @@ pub(in crate::egui_shell) fn dispatch_analysis_param_footer(
     match render_analysis_param_footer(ui, tokens, meta, spec) {
         AnalysisParamFooterAction::None => {}
         AnalysisParamFooterAction::Cancel => {
+            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ui.ctx());
             let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
@@ -97,6 +100,7 @@ pub(in crate::egui_shell) fn dispatch_analysis_param_footer(
             intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
         }
         AnalysisParamFooterAction::Commit => {
+            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ui.ctx());
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         }
     }
@@ -470,6 +474,7 @@ pub(super) fn render_df_method_picker(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
@@ -478,9 +483,11 @@ pub(super) fn render_df_method_picker(
     );
     if let Some(method) = form.segmented_row([
         SegmentItem::new("edit.rm.df.kr", "Kenward\u{2013}Roger", MixedModelDfMethod::KenwardRoger, current == MixedModelDfMethod::KenwardRoger)
-            .with_enablement(enablement.clone()),
+            .with_enablement(enablement.clone())
+            .with_definition(mixed_df_definition(locale, MixedModelDfMethod::KenwardRoger)),
         SegmentItem::new("edit.rm.df.sat", "Satterthwaite", MixedModelDfMethod::Satterthwaite, current == MixedModelDfMethod::Satterthwaite)
-            .with_enablement(enablement.clone()),
+            .with_enablement(enablement.clone())
+            .with_definition(mixed_df_definition(locale, MixedModelDfMethod::Satterthwaite)),
     ]) {
         edit_analysis_draft(spec, intents, |kind| match kind {
             AnalysisKind::FactorialAnova(f) => f.df_method = method,
@@ -540,6 +547,7 @@ pub(super) fn render_cov_structure_picker(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
@@ -548,10 +556,14 @@ pub(super) fn render_cov_structure_picker(
     );
     if let Some(cov) = form.segmented_row([
         SegmentItem::new("edit.reml.cs", "Compound Symmetry", ResidualCovariance::CompoundSymmetry, current == ResidualCovariance::CompoundSymmetry)
-            .with_enablement(enablement.clone()),
+            .with_enablement(enablement.clone())
+            .with_definition(residual_covariance_definition(locale, ResidualCovariance::CompoundSymmetry)),
         SegmentItem::new("edit.reml.un", "Unstructured", ResidualCovariance::Unstructured, current == ResidualCovariance::Unstructured)
-            .with_enablement(enablement.clone()),
-        SegmentItem::new("edit.reml.ar1", "AR(1)", ResidualCovariance::Ar1, current == ResidualCovariance::Ar1).with_enablement(enablement.clone()),
+            .with_enablement(enablement.clone())
+            .with_definition(residual_covariance_definition(locale, ResidualCovariance::Unstructured)),
+        SegmentItem::new("edit.reml.ar1", "AR(1)", ResidualCovariance::Ar1, current == ResidualCovariance::Ar1)
+            .with_enablement(enablement.clone())
+            .with_definition(residual_covariance_definition(locale, ResidualCovariance::Ar1)),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FactorialAnova(f) = kind {

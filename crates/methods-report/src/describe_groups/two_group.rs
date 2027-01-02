@@ -36,7 +36,11 @@ fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64, Opti
 }
 
 fn resolve_two_group_labels(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> (String, String) {
-    let (a, b) = if let (Some(ds), Some(g)) = (source_ds, s.mv_group_column) {
+    // The result counts groups in its stored order, which a later reordering of the levels leaves alone.
+    let numbered = res.analysis.level_numbering.iter().find(|n| s.mv_group_column.is_some_and(|g| n.columns == [g]));
+    let (a, b) = if let Some((a, b)) = numbered.and_then(|n| n.label(0).zip(n.label(1))) {
+        (a, b)
+    } else if let (Some(ds), Some(g)) = (source_ds, s.mv_group_column) {
         let mut levels = Vec::new();
         if let TableArchetype::MultipleVariables(mv) = &ds.archetype
             && let Some(var) = mv.variables.get(g)
@@ -578,7 +582,7 @@ pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &Result
     let is_lognormal = s.lognormal_mode != LognormalRowTestMode::None;
     let cmp_tab = res.is_computed_readable().then(|| res.tabs.iter().find(|t| t.id == "multiple-row-comparisons")).flatten();
     let dir_label =
-        cmp_tab.and_then(|t| t.column_headers.get(2)).and_then(|h| h.rsplit_once('(').and_then(|(_, rest)| rest.strip_suffix(')'))).map_or_else(
+        cmp_tab.and_then(|t| t.column_headers.get(2)).and_then(|h| h.split_once('(').and_then(|(_, rest)| rest.strip_suffix(')'))).map_or_else(
             || match (is_lognormal, s.effective_difference_direction().is_reversed()) {
                 (true, true) => String::from("B / A"),
                 (true, false) => String::from("A / B"),
@@ -741,6 +745,30 @@ mod direction_reference_tests {
         let text = two_group_tail_text(&tg, &rs, Some(&ds));
         assert!(text.contains("mean(Treated) - mean(Vehicle) > 0"), "expected swapped real group names in: {text}");
     }
+
+    /// `CB-2136`: the sentence names the groups in the order the result used, not the table's current order.
+    #[test]
+    fn one_sided_alternative_follows_the_stored_group_order() {
+        let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 4).unwrap();
+        for (row, arm) in ["Drug", "Drug", "Vehicle", "Vehicle"].into_iter().enumerate() {
+            mv.variables[0].cells[row] = curvebook_doc::Cell::text(arm);
+            mv.variables[1].cells[row] = curvebook_doc::Cell::number(row as f64);
+        }
+        mv.variables[0].role = curvebook_doc::VariableRole::Categorical;
+        let ds = DataSheet::new(SheetId::new("d1"), "Study", TableArchetype::MultipleVariables(mv)).unwrap();
+        let tg = TwoGroupSpec {
+            method: TwoGroupMethod::WelchT,
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Greater),
+            mv_group_column: Some(0),
+            mv_response_column: Some(1),
+            ..TwoGroupSpec::default()
+        };
+        let mut spec = AnalysisSpec::new(SheetId::new("r1"), SheetId::new("d1"), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+        spec.level_numbering = vec![curvebook_doc::LevelNumbering::single(0, vec![String::from("Vehicle"), String::from("Drug")])];
+        let text = two_group_tail_text(&tg, &ResultSheet::new(spec).unwrap(), Some(&ds));
+        assert!(text.contains("mean(Vehicle) - mean(Drug) > 0"), "{text}");
+    }
 }
 
 #[cfg(test)]
@@ -793,6 +821,11 @@ mod tests {
         assert!(txt_s.contains("multiplicity-adjusted P values"), "{txt_s}");
         assert!(!txt_s.contains("Welch 1947"), "{txt_s}");
         assert!(!txt_s.contains("Benjamini & Hochberg"), "{txt_s}");
+
+        // `CB-2139`: group names may contain parentheses.
+        res_s.tabs[0].column_headers[2] = String::from("Difference (Dose (mg) - Veh (mg))");
+        let txt_paren = render_blocks_plain(&describe_multiple_row_tests(&spec_s, &res_s));
+        assert!(txt_paren.contains("(Dose (mg) - Veh (mg)),"), "{txt_paren}");
 
         // Ratio paired with no multiplicity correction.
         let spec_r = MultipleRowTestsSpec {

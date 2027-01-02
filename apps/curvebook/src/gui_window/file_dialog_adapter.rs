@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use curvebook_ui_egui::egui_shell::{PendingUiIntents, Tokens, UiIntent};
-use curvebook_ui_egui::{NoticeKey, NoticeSeverity, notice_key_for_command};
+use curvebook_ui_egui::{NoticeKey, NoticeSeverity, i18n, notice_key_for_command};
 use eframe::egui;
 
 use super::{CurveBookNativeApp, PendingPostSaveAction};
@@ -114,7 +114,7 @@ impl CurveBookNativeApp {
                         }
                     }
                     Err(err) => {
-                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                        self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                     }
                 }
             }
@@ -126,7 +126,7 @@ impl CurveBookNativeApp {
                     Ok(()) => self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save"))),
                     Err(err) => {
                         self.lifecycle.quit_in_progress = false;
-                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                        self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                     }
                 },
                 UnsavedCloseAction::DontSave => match self.runtime.close_window_abandoning_journal(window_id) {
@@ -165,19 +165,7 @@ impl CurveBookNativeApp {
             },
             UnsavedCloseAction::DontSave => match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: true }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => {
-                    self.lifecycle.quit_in_progress = false;
-                    if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
-                        if let Ok(win) = self.runtime.window_mut(window_id) {
-                            win.app_mut().egui_views.app_modals.recovery_lock_lost_detail = Some(err.to_string());
-                            win.app_mut().egui_views.app_modals.unsaved_changes_context = UnsavedChangesPromptContext::RecoveryLockLost;
-                            win.app_mut().egui_views.app_modals.unsaved_changes_open = true;
-                        }
-                        self.lifecycle.close_dialog_open = true;
-                    } else {
-                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
-                    }
-                }
+                Err(err) => self.report_close_failure(window_id, &err),
             },
             UnsavedCloseAction::Cancel => {
                 self.lifecycle.close_dialog_open = false;
@@ -186,19 +174,23 @@ impl CurveBookNativeApp {
         }
     }
 
+    pub(crate) fn set_window_host_error(&mut self, window_id: DesktopWindowId, err: &crate::desktop_host::DesktopHostError, key: Option<NoticeKey>) {
+        self.set_window_notice(window_id, NoticeSeverity::Error, err.to_string(), err.remediation(), key);
+    }
+
     pub(super) fn try_handle_native_file_command_with_params(
         &mut self,
         window_id: DesktopWindowId,
         command_id: &str,
         params: &serde_json::Value,
-    ) -> Option<Result<bool, String>> {
+    ) -> Option<Result<bool, crate::desktop_host::DesktopHostError>> {
         if !menu_action_triggers_native_file_dialog(command_id) {
             return None;
         }
         let outcome = match self.runtime.dispatch_native_file_command_with_params(window_id, command_id, params) {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return None,
-            Err(err) => return Some(Err(err.to_string())),
+            Err(err) => return Some(Err(err)),
         };
         if outcome.opened_window_id.is_some() || self.active_window_id() != window_id {
             self.on_active_window_switched();
@@ -293,10 +285,24 @@ impl CurveBookNativeApp {
     pub(super) fn resume_window_close_after_save(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
         match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
             Ok(outcome) => self.apply_close_outcome(ctx, &outcome),
-            Err(err) => {
-                self.lifecycle.quit_in_progress = false;
-                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+            Err(err) => self.report_close_failure(window_id, &err),
+        }
+    }
+
+    /// Report a close that failed. A lost recovery lock opens the dialog with its *Close Anyway*
+    /// button, which the error text names; anything else is a notice.
+    pub(super) fn report_close_failure(&mut self, window_id: DesktopWindowId, err: &crate::desktop_host::DesktopHostError) {
+        self.lifecycle.quit_in_progress = false;
+        if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
+            if let Ok(win) = self.runtime.window_mut(window_id) {
+                let modals = &mut win.app_mut().egui_views.app_modals;
+                modals.recovery_lock_lost_detail = Some(err.to_string());
+                modals.unsaved_changes_context = curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext::RecoveryLockLost;
+                modals.unsaved_changes_open = true;
             }
+            self.lifecycle.close_dialog_open = true;
+        } else {
+            self.set_window_notice(window_id, NoticeSeverity::Error, err.to_string(), None, Some(NoticeKey::Operation(String::from("window.close"))));
         }
     }
 
@@ -325,7 +331,7 @@ impl CurveBookNativeApp {
                 Err(err) => {
                     self.clear_pending_post_save_action_for(window_id);
                     self.lifecycle.quit_in_progress = false;
-                    self.set_window_status_banner(window_id, err);
+                    self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                 }
             },
             WriteConflictAction::Overwrite => match self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
@@ -333,7 +339,7 @@ impl CurveBookNativeApp {
                 Err(err) => {
                     self.clear_pending_post_save_action_for(window_id);
                     self.lifecycle.quit_in_progress = false;
-                    self.set_window_status_banner(window_id, err);
+                    self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                 }
             },
         }
@@ -410,7 +416,7 @@ impl CurveBookNativeApp {
         }
     }
 
-    pub(super) fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), String> {
+    pub(super) fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), crate::desktop_host::DesktopHostError> {
         let cmd = if force_dialog { "file.save_as" } else { "project.save" };
         let _ = self.runtime.dispatch_native_file_command(window_id, cmd)?;
         Ok(())
@@ -441,13 +447,11 @@ impl CurveBookNativeApp {
         self.frame.hovered_paths_active = false;
         let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
         if modal_open_before {
-            self.set_window_notice(
-                window_id,
-                NoticeSeverity::Error,
-                String::from("Cannot drop files while a dialog is open. Close or finish the current dialog first."),
-                None,
-                Some(NoticeKey::Operation(String::from("file.drop"))),
-            );
+            let msg = {
+                let locale = self.runtime.window(window_id).ok().map_or("en", |w| w.app().locale.as_str());
+                format_dnd_blocked_notice(locale)
+            };
+            self.set_window_notice(window_id, NoticeSeverity::Error, msg, None, Some(NoticeKey::Operation(String::from("file.drop"))));
             return true;
         }
 
@@ -458,6 +462,7 @@ impl CurveBookNativeApp {
         // a modal prompt so subsequent files are never imported behind an active modal (`GAP-07-04`).
         let mut target_window_id = window_id;
         let mut drop_errors: Vec<String> = Vec::new();
+        let mut first_remediation: Option<String> = None;
         for (idx, file) in dropped.iter().enumerate() {
             if idx > 0 && self.window_has_blocking_modal(target_window_id) {
                 let skipped: Vec<String> = dropped
@@ -466,10 +471,8 @@ impl CurveBookNativeApp {
                     .iter()
                     .map(|f| f.path().file_name().and_then(|n| n.to_str()).map_or_else(|| f.path().display().to_string(), str::to_owned))
                     .collect();
-                drop_errors.push(format!(
-                    "Skipped {} while an import dialog is open; finish the dialog before dropping additional files.",
-                    skipped.join(", ")
-                ));
+                let locale = self.runtime.window(target_window_id).ok().map_or("en", |w| w.app().locale.as_str());
+                drop_errors.push(format_dnd_skipped_notice(locale, &skipped));
                 break;
             }
             if let Err(err) = self.flush_open_edits(None, target_window_id) {
@@ -486,6 +489,9 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
+                    if first_remediation.is_none() {
+                        first_remediation = err.remediation();
+                    }
                     drop_errors.push(err.to_string());
                 }
             }
@@ -495,7 +501,7 @@ impl CurveBookNativeApp {
                 target_window_id,
                 NoticeSeverity::Error,
                 drop_errors.join("; "),
-                None,
+                first_remediation,
                 Some(NoticeKey::Operation(String::from("file.drop"))),
             );
         } else {
@@ -510,21 +516,13 @@ impl CurveBookNativeApp {
         }
         let ctx = ui.ctx();
         let rect = ctx.content_rect();
-        let hovered_names: Vec<String> = self
-            .runtime
-            .window(self.active_window_id())
+        let active_window = self.runtime.window(self.active_window_id()).ok();
+        let hovered_names: Vec<String> = active_window
             .map(|w| w.hovered_files().iter().filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned)).collect())
             .unwrap_or_default();
-        let detail = if hovered_names.is_empty() {
-            String::from("Drop .curvebook, .cbtemplate, .pzfx, .prism, .xlsx, .csv, or .tsv files to open or import")
-        } else {
-            format!("Drop to open or import: {}", hovered_names.join(", "))
-        };
-        let tokens = self
-            .runtime
-            .window(self.active_window_id())
-            .ok()
-            .map_or_else(Tokens::default, |w| Tokens::from_theme_spec(&w.app().theme, &w.app().locale));
+        let locale = active_window.map_or("en", |w| w.app().locale.as_str());
+        let detail = format_dnd_hover_overlay_detail(locale, &hovered_names);
+        let tokens = active_window.map_or_else(Tokens::default, |w| Tokens::from_theme_spec(&w.app().theme, &w.app().locale));
         egui::Area::new(egui::Id::unique("desktop.dnd_hover_overlay")).order(egui::Order::Foreground).interactable(false).fixed_pos(rect.min).show(
             ctx,
             |area_ui| {
@@ -537,6 +535,22 @@ impl CurveBookNativeApp {
                 painter.text(card_rect.center(), egui::Align2::CENTER_CENTER, detail, egui::FontId::proportional(15.0), tokens.text_primary);
             },
         );
+    }
+}
+
+pub(super) fn format_dnd_blocked_notice(locale: &str) -> String {
+    i18n::tr(locale, "dnd.blocked_by_dialog").to_owned()
+}
+
+pub(super) fn format_dnd_skipped_notice(locale: &str, skipped: &[String]) -> String {
+    i18n::tr(locale, "dnd.skipped_while_import_open").replace("{files}", &skipped.join(", "))
+}
+
+pub(super) fn format_dnd_hover_overlay_detail(locale: &str, hovered_names: &[String]) -> String {
+    if hovered_names.is_empty() {
+        i18n::tr(locale, "dnd.hover_default").to_owned()
+    } else {
+        i18n::tr(locale, "dnd.hover_named").replace("{files}", &hovered_names.join(", "))
     }
 }
 
@@ -562,7 +576,46 @@ pub(super) fn format_table_export_warnings_banner(warnings: &[String]) -> Option
 mod tests {
     use serde_json::json;
 
-    use super::{format_table_export_warnings_banner, should_bypass_native_file_picker};
+    use super::{
+        format_dnd_blocked_notice, format_dnd_hover_overlay_detail, format_dnd_skipped_notice, format_table_export_warnings_banner,
+        should_bypass_native_file_picker,
+    };
+
+    #[test]
+    fn dnd_overlay_and_notice_strings_localize_and_substitute_file_names() {
+        let en_blocked = format_dnd_blocked_notice("en");
+        let de_blocked = format_dnd_blocked_notice("de");
+        let fr_blocked = format_dnd_blocked_notice("fr");
+        assert_eq!(en_blocked, "Cannot drop files while a dialog is open. Close or finish the current dialog first.");
+        assert_ne!(de_blocked, en_blocked);
+        assert_ne!(fr_blocked, en_blocked);
+        assert!(!de_blocked.is_empty() && !fr_blocked.is_empty());
+
+        let en_default = format_dnd_hover_overlay_detail("en", &[]);
+        let de_default = format_dnd_hover_overlay_detail("de-DE", &[]);
+        assert_eq!(en_default, "Drop .curvebook, .cbtemplate, .pzfx, .prism, .xlsx, .csv, or .tsv files to open or import");
+        assert_ne!(de_default, en_default);
+        assert!(de_default.contains(".curvebook") && de_default.contains(".pzfx") && de_default.contains(".tsv"));
+
+        let files = vec![String::from("assay.csv"), String::from("plate.xlsx")];
+        let en_named = format_dnd_hover_overlay_detail("en", &files);
+        let de_named = format_dnd_hover_overlay_detail("de", &files);
+        let fr_named = format_dnd_hover_overlay_detail("fr", &files);
+        assert_eq!(en_named, "Drop to open or import: assay.csv, plate.xlsx");
+        assert_ne!(de_named, en_named);
+        assert_ne!(fr_named, en_named);
+        assert!(de_named.contains("assay.csv, plate.xlsx") && !de_named.contains("{files}"));
+        assert!(fr_named.contains("assay.csv, plate.xlsx") && !fr_named.contains("{files}"));
+
+        let en_skipped = format_dnd_skipped_notice("en", &files);
+        let de_skipped = format_dnd_skipped_notice("de", &files);
+        let fr_skipped = format_dnd_skipped_notice("fr", &files);
+        assert_eq!(en_skipped, "Skipped assay.csv, plate.xlsx while an import dialog is open; finish the dialog before dropping additional files.");
+        assert_ne!(de_skipped, en_skipped);
+        assert_ne!(fr_skipped, en_skipped);
+        assert!(de_skipped.contains("assay.csv, plate.xlsx") && !de_skipped.contains("{files}"));
+        assert!(fr_skipped.contains("assay.csv, plate.xlsx") && !fr_skipped.contains("{files}"));
+    }
 
     #[test]
     fn table_export_warning_banner_uses_plain_language_without_internal_codes() {

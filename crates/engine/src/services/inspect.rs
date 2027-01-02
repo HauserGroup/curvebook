@@ -743,7 +743,6 @@ fn slice_archetype_rows(archetype: &TableArchetype, max_rows: usize) -> TableArc
             row_titles: t.row_titles.iter().take(max_rows).cloned().collect(),
             row_numeric_spacing: t.row_numeric_spacing.as_ref().map(|v| v.iter().take(max_rows).copied().collect()),
             subcolumn_mode: t.subcolumn_mode,
-            replicate_stacking: t.replicate_stacking,
             three_way_grouping: t.three_way_grouping.clone(),
             data_sets: slice_dataset_columns(&t.data_sets, max_rows),
         }),

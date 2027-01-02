@@ -585,6 +585,27 @@ fn preview_and_publication_89mm_parity_svg_pdf_png_companion_and_docx_reading_or
     let json_text = serde_json::to_string_pretty(&companion).expect("json");
     assert!(json_text.contains("\"figure_id\": \"gs-pub\""));
 
+    // CB-2126: an edited caption is the caption readers get, with linked facts at their current value.
+    let mut edited_gs = gs.clone();
+    let linked = |clause_key: &str, label: &str, group_index: usize| CaptionSpan {
+        id: clause_key.to_owned(),
+        kind: CaptionSpanKind::LinkedClause {
+            clause_key: clause_key.to_owned(),
+            binding: CaptionBindingTarget::Group { source_sheet_id: SheetId::new("ds-pub"), group_index, expected_label: Some(label.to_owned()) },
+            last_value: Some(String::from("Treated (n = 99)")),
+            required_qualification: false,
+        },
+    };
+    let prose =
+        CaptionSpan { id: String::from("prose:0"), kind: CaptionSpanKind::AuthorProse { text: String::from("Cells were starved overnight.") } };
+    edited_gs.spec.caption = Some(FigureCaptionSpec {
+        spans: vec![prose, linked("group_count:0", "Treated", 0), linked("group_count:1", "Placebo", 1)],
+        auto_generated: false,
+    });
+    let edited = FigureCompanion::build(&edited_gs, &preview_before, &doc, 7).caption;
+    assert!(edited.starts_with("Cells were starved overnight. Treated (n = 3) [source removed]"), "{edited}");
+    assert!(edited.contains("3 of 10 comparisons shown"), "a required fact left out by the author is added back: {edited}");
+
     // 2. Broken R38.9 caption binding forces standalone_labels_restored == true.
     let mut broken_gs = gs.clone();
     broken_gs.spec.caption = Some(FigureCaptionSpec {

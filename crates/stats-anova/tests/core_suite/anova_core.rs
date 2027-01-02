@@ -222,7 +222,12 @@ fn audit_33_34_35_n1_group_welch_rm_and_friedman_posthoc() {
     for mixed_effects_reml in [false, true] {
         for bad in [MultiplicityMethod::GamesHowell, MultiplicityMethod::TamhaneT2, MultiplicityMethod::DunnettT3, MultiplicityMethod::DunnRankSum] {
             let ow = OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: !mixed_effects_reml },
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: if !mixed_effects_reml {
+                    curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
+                } else {
+                    curvebook_doc::RmSphericityCorrection::None
+                },
                 mixed_effects_reml,
                 multiplicity: MultiplicitySpec {
                     method: bad,
@@ -239,7 +244,8 @@ fn audit_33_34_35_n1_group_welch_rm_and_friedman_posthoc() {
     let gg = run_kind(
         &rm_sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             multiplicity: MultiplicitySpec {
                 method: MultiplicityMethod::Bonferroni,
                 threshold: 0.05,
@@ -297,13 +303,13 @@ fn audit_36_summary_anova_malformed_factorial_and_three_way_guards() {
     }
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let psh = presum_col_sheet("pre", mode, &[("G0", &[&[10.0, 1.5, 5.0]]), ("G1", &[&[13.0, 3.5, 5.0]]), ("G2", &[&[15.0, 2.0, 5.0]])]);
-        for m in [
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-            OneWayMethod::Friedman,
+        for (m, sph) in [
+            (OneWayMethod::RepeatedMeasures, curvebook_doc::RmSphericityCorrection::None),
+            (OneWayMethod::RepeatedMeasures, curvebook_doc::RmSphericityCorrection::GreenhouseGeisser),
+            (OneWayMethod::Friedman, curvebook_doc::RmSphericityCorrection::None),
         ] {
             assert!(matches!(
-                run_kind(&psh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: m, ..Default::default() })),
+                run_kind(&psh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: m, sphericity_correction: sph, ..Default::default() })),
                 Err(StatsError::RequiresRawReplicates)
             ));
         }
@@ -833,7 +839,8 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
         col_sheet("rm-dunnett-scale", &[("Ctrl", &c0), ("T1", &c1), ("T2", &c2), ("T3", &c3)])
     };
     let rm_dun_spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        method: OneWayMethod::RepeatedMeasures,
+        sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..Default::default() },
         ..Default::default()
     });

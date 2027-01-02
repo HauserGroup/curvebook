@@ -224,15 +224,14 @@ fn honest_models_multivariate_pca_pcr_corr_clustering_and_mi() {
 
     // 2. CorrelationMatrix (Pearson, Spearman exact/asymptotic, KendallTauB, constant-column undefined pairs).
     let corr_cases = [
-        ("corr-pearson", "mv-main", Some(CorrelationMethod::Pearson), false, "Pearson product-moment"),
-        ("corr-spearman-lg", "mv-main", Some(CorrelationMethod::Spearman), true, "Spearman rank correlation"),
-        ("corr-spearman-sm", "col-corr-sm", Some(CorrelationMethod::Spearman), true, "exact permutation P values"),
-        ("corr-kendall", "mv-main", Some(CorrelationMethod::KendallTauB), false, "Kendall's tau-b"),
-        ("corr-const-undef", "mv-corr-const", Some(CorrelationMethod::Pearson), false, "Pearson product-moment"),
+        ("corr-pearson", "mv-main", CorrelationMethod::Pearson, "Pearson product-moment"),
+        ("corr-spearman-lg", "mv-main", CorrelationMethod::Spearman, "Spearman rank correlation"),
+        ("corr-spearman-sm", "col-corr-sm", CorrelationMethod::Spearman, "exact permutation P values"),
+        ("corr-kendall", "mv-main", CorrelationMethod::KendallTauB, "Kendall's tau-b"),
+        ("corr-const-undef", "mv-corr-const", CorrelationMethod::Pearson, "Pearson product-moment"),
     ];
-    for (id, src, method, spearman_rank, needle) in corr_cases {
-        let mut spec =
-            AnalysisSpec::new(id, src, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method })).expect("corr");
+    for (id, src, method, needle) in corr_cases {
+        let mut spec = AnalysisSpec::new(id, src, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method })).expect("corr");
         if src == "mv-main" {
             spec.selected_data_sets = vec![0, 1, 2, 3];
         }
@@ -415,7 +414,11 @@ fn honest_models_auc_curve_calculus_fraction_of_total_and_row_statistics() {
         (
             "auc-fixed-rowmean",
             "xy-rep",
-            AreaUnderCurveSpec { baseline: AucBaseline::Fixed { value: 0.5 }, independent_time_points: false, ..Default::default() },
+            AreaUnderCurveSpec {
+                baseline: AucBaseline::Fixed { value: 0.5 },
+                replicate_mode: curvebook_doc::AucReplicateMode::RowMeanOnly,
+                ..Default::default()
+            },
             95.0,
         ),
         (
@@ -425,7 +428,7 @@ fn honest_models_auc_curve_calculus_fraction_of_total_and_row_statistics() {
                 baseline: AucBaseline::FirstPoint,
                 x_min: Some(1.0),
                 x_max: Some(7.0),
-                independent_time_points: true,
+                replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
                 min_peak_height: 1.0,
                 ..Default::default()
             },
@@ -436,7 +439,7 @@ fn honest_models_auc_curve_calculus_fraction_of_total_and_row_statistics() {
             "xy-single",
             AreaUnderCurveSpec {
                 baseline: AucBaseline::Fixed { value: 0.0 },
-                independent_time_points: true,
+                replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
                 min_area_fraction: 0.05,
                 ..Default::default()
             },
@@ -451,7 +454,7 @@ fn honest_models_auc_curve_calculus_fraction_of_total_and_row_statistics() {
         check_universal_honesty(id, &sheet, &reports, &mut violations);
         for (scope, txt) in [("full", methods_prose_only(&reports.full_plain)), ("methods", reports.methods_plain.as_str())] {
             push_if_missing(&mut violations, id, scope, txt, "trapezoidal rule", "AUC must name trapezoidal rule");
-            if auc.independent_time_points {
+            if auc.replicate_mode == curvebook_doc::AucReplicateMode::IndependentCohortsBailer {
                 push_if_missing(&mut violations, id, scope, txt, "Bailer (1988)", "independent_time_points AUC must name Bailer (1988)");
             } else {
                 push_if_missing(&mut violations, id, scope, txt, "without a Bailer (1988)", "row-mean-only AUC must disclose no Bailer SE");
@@ -958,8 +961,6 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -989,8 +990,6 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -1021,8 +1020,6 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_time_column: Some(0),
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -1182,8 +1179,6 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,

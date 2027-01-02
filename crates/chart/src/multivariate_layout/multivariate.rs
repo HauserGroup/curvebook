@@ -12,7 +12,7 @@ use curvebook_math::dist::chi2_isf;
 use curvebook_math::sum::covariance;
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
-use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode, rotated_ellipse_path};
+use crate::markers::{emit_marker, rotated_ellipse_path};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{
     BubbleMarkKind, BubbleSizeScale, ContinuousColorSpec, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, apply_diverging_center_domain,
@@ -156,12 +156,12 @@ fn extract_bubble_data(
     enc: &MultivariateGraphEncoding,
     cols: (&VariableColumn, &VariableColumn),
     levels: (&[String], &[String]),
-    flags: (bool, bool, bool),
+    flags: (bool, bool),
     warnings: &mut Vec<ChartWarning>,
 ) -> ExtractedBubbleData {
     let (x_col, y_col) = cols;
     let (x_levels, cat_levels) = levels;
-    let (x_is_cat, legacy_v1, draw_excluded) = flags;
+    let (x_is_cat, draw_excluded) = flags;
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
     let x_level_index: HashMap<&str, usize> =
         if x_is_cat { x_levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect() } else { HashMap::new() };
@@ -223,23 +223,22 @@ fn extract_bubble_data(
         lvls.into_iter().enumerate().map(|(i, lbl)| (lbl, categorical_bubble_radius(i, count, min_r, max_r))).collect::<Vec<_>>()
     });
 
-    let bubble_scale: Option<(BubbleSizeScale, String)> =
-        if !legacy_v1 && let SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } = enc.size {
-            let scale = BubbleSizeScale::from_values(points.iter().map(|p| p.size_scalar), min_radius_pt, max_radius_pt);
-            if scale.missing_count > 0 {
-                warnings.push(ChartWarning::new(
-                    "missing_bubble_size",
-                    format!(
-                        "{} observation(s) have missing or excluded bubble size values; rendered with a distinct no-size marker",
-                        scale.missing_count
-                    ),
-                ));
-            }
-            let title = mv.variables.get(column).map_or_else(|| String::from("Size"), |v| v.title.clone());
-            Some((scale, title))
-        } else {
-            None
-        };
+    let bubble_scale: Option<(BubbleSizeScale, String)> = if let SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } = enc.size {
+        let scale = BubbleSizeScale::from_values(points.iter().map(|p| p.size_scalar), min_radius_pt, max_radius_pt);
+        if scale.missing_count > 0 {
+            warnings.push(ChartWarning::new(
+                "missing_bubble_size",
+                format!(
+                    "{} observation(s) have missing or excluded bubble size values; rendered with a distinct no-size marker",
+                    scale.missing_count
+                ),
+            ));
+        }
+        let title = mv.variables.get(column).map_or_else(|| String::from("Size"), |v| v.title.clone());
+        Some((scale, title))
+    } else {
+        None
+    };
 
     if unassigned_color_count > 0 {
         warnings.push(ChartWarning::new(
@@ -272,7 +271,7 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
     let override_idx = crate::PointOverrideIndex::new(&ctx.graph.spec);
     let mut rendered_centers: Vec<PointPt> = Vec::new();
     let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
-    let collect_centers = ctx.enc.label_column.is_some() && ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1;
+    let collect_centers = ctx.enc.label_column.is_some();
     let mut non_positive_log_count = 0_usize;
     let scatter_start = scene.primitives.len();
     let mut emitted_count = 0_usize;
@@ -321,7 +320,7 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
         if collect_centers && rendered_centers.len() < crate::scales::label_layout::MAX_REPELLED_OBSTACLES {
             rendered_centers.push(center_pt);
         }
-        emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(ctx.style.profile));
+        emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));
         emitted_count += 1;
         scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
             let series_label = if is_missing_color {
@@ -336,34 +335,10 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
             )
         });
         if let Some(lbl) = &pt.label {
-            if ctx.style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
-                let lbl_w =
-                    curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), ctx.style.dense_pt, ctx.typography, None)
-                        .width_pt;
-                let (min_x, max_x) = (2.0_f64, (scene.width_pt - 2.0).max(2.0));
-                let (ax, anchor) = if px + radius + 2.5 + lbl_w <= max_x {
-                    ((px + radius + 2.5).max(min_x), TextAnchor::Start)
-                } else if px - radius - 2.5 - lbl_w >= min_x {
-                    ((px - radius - 2.5).min(max_x), TextAnchor::End)
-                } else {
-                    (crate::clamp_f64_safe(px + radius + 2.5, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
-                };
-                scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                    rich: curvebook_text::RichText::plain(lbl),
-                    anchor_pt: PointPt::new(ax, py - radius * 0.2),
-                    anchor,
-                    font_size_pt: ctx.style.dense_pt,
-                    rotation_deg: 0.0,
-                    color: Rgba8::rgb(30, 30, 30),
-                }));
-            } else {
-                pending_labels.push((center_pt, lbl.as_str(), radius));
-            }
+            pending_labels.push((center_pt, lbl.as_str(), radius));
         }
     }
-    if ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1 {
-        scene.record_scatter_layer_if_dense(&ctx.graph.spec, "mv-scatter", scatter_start, emitted_count, r, Some(r));
-    }
+    scene.record_scatter_layer_if_dense(&ctx.graph.spec, "mv-scatter", scatter_start, emitted_count, r, Some(r));
     if !pending_labels.is_empty() {
         render_repelled_bubble_labels(scene, r, &pending_labels, &rendered_centers, ctx.style, ctx.typography);
     }
@@ -406,12 +381,7 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
             &entries,
             ctx.doc,
             ctx.info_id,
-            LegendPlacement {
-                outside_right: true,
-                marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile),
-                style: Some(*ctx.style),
-                ..Default::default()
-            },
+            LegendPlacement { outside_right: true, style: Some(*ctx.style), ..Default::default() },
             scene,
             ctx.typography,
         );
@@ -455,11 +425,10 @@ fn compile_bubble_scatter(
     let x_levels = if x_is_cat { column_categorical_levels(x_col, enc.x_level_order_override.as_ref()) } else { Vec::new() };
     let (cat_levels, cat_palette, color_spec_opt, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
 
     let ExtractedBubbleData { points: raw_points, excluded_xy, unassigned_color_count, bubble_scale, size_categories } =
-        extract_bubble_data(mv, enc, (x_col, y_col), (&x_levels, &cat_levels), (x_is_cat, legacy_v1, draw_excluded), &mut scene.warnings);
+        extract_bubble_data(mv, enc, (x_col, y_col), (&x_levels, &cat_levels), (x_is_cat, draw_excluded), &mut scene.warnings);
 
     if raw_points.is_empty() {
         scene.warnings.push(ChartWarning::new("empty_scatter_data", "no valid complete observations for bubble scatter"));
@@ -815,7 +784,7 @@ fn group_shape_for(pt: &BubblePoint, cat_levels: &[String]) -> MarkerShape {
     }
 }
 
-/// Resolve `(radius, shape, fill mode, fill, stroke, stroke width)` for one bubble (`F5.1`; `LegacyV1` when `scale` is `None`).
+/// Resolve `(radius, shape, fill mode, fill, stroke, stroke width)` for one bubble (`F5.1`; constant size when `scale` is `None`).
 fn bubble_mark_style(
     ctx: &BubbleStyleCtx<'_>,
     pt: &BubblePoint,

@@ -931,3 +931,35 @@ fn export_csv_cli_excluded_mode_and_no_column_titles_match_engine() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_result_delimited_cli_omits_titles_without_losing_rows() {
+    let dir = unique_temp_dir("result-header");
+    let archive = dir.join("source.curvebook");
+    let mut session = curvebook_engine::Session::from_document(build_sample_doc_with_graph_and_layout().unwrap());
+    session.execute("stats.run", serde_json::json!({ "sheet_id": "result", "source_sheet_id": "data-1", "kind": "descriptive" })).unwrap();
+    save_project_file(&archive, session.document()).unwrap();
+
+    for ext in ["csv", "tsv"] {
+        for tidy in [true, false] {
+            let export = |label: &str, include_header| {
+                let output = dir.join(format!("{label}.{ext}"));
+                let mut args = vec![archive.display().to_string(), output.display().to_string(), "--sheet".into(), "result".into()];
+                if !tidy {
+                    args.push("--no-tidy".into());
+                }
+                if !include_header {
+                    args.push("--no-column-titles".into());
+                }
+                run_export(&args).unwrap();
+                std::fs::read_to_string(output).unwrap()
+            };
+            let full = export("full", true);
+            let body = export("body", false);
+            let (_, rows) = full.split_once('\n').expect("header followed by result rows");
+            assert!(!rows.is_empty(), "expected populated {ext} result with tidy={tidy}");
+            assert_eq!(body, rows, "{ext} with tidy={tidy}: only the header should be omitted");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

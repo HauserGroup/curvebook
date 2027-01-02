@@ -275,6 +275,8 @@ pub(super) struct SeriesPatch {
     #[serde(default, deserialize_with = "de_some")]
     replicate_lines: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
+    replicate_spread: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
     summary_measure: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
     display_metric: Option<Value>,
@@ -430,6 +432,14 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
             *replicate_lines = mode;
         } else {
             return Err(bad_input_ptr("/replicate_lines", "`replicate_lines` applies only to scatter-and-line series"));
+        }
+    }
+    if let Some(ref rs_val) = patch.replicate_spread {
+        let spread = parse_serde_enum(rs_val, "`replicate_spread`")?;
+        if matches!(series.gdo, GraphicalDataObject::ScatterAndLine { .. }) {
+            series.replicate_spread = spread;
+        } else {
+            return Err(bad_input_ptr("/replicate_spread", "`replicate_spread` applies only to scatter-and-line series"));
         }
     }
     if let Some(ref summary_val) = patch.summary_measure {
@@ -796,6 +806,7 @@ pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         fill_pattern: FillPattern::Solid,
         style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
         violin_show_all_points: false,
+        replicate_spread: curvebook_doc::ReplicateOverlayStyle::AlignedColumn,
     }
 }
 

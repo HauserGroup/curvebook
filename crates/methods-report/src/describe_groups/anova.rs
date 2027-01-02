@@ -1,8 +1,10 @@
 //! One-way ANOVA and ANCOVA narratives plus shared repeated-measures and post-hoc fallback helpers.
 
+use std::borrow::Cow;
+
 use curvebook_doc::{
     AncovaSpec, Cell, DataSheet, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResidualCovariance,
-    ResultSheet, ResultStatus, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
+    ResultSheet, ResultStatus, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod, StableGroupRef, SumOfSquaresType, TableArchetype,
 };
 
 use super::super::{
@@ -63,7 +65,7 @@ pub(super) fn describe_posthoc_with_dunnett_fallback(eff_mult: &MultiplicitySpec
 }
 
 fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEstimator {
-    if !matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) {
+    if !matches!(s.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures) {
         return RmEstimator::None;
     }
     if is_unstructured_shrinkage_fallback(res) {
@@ -96,7 +98,32 @@ fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEst
     }
 }
 
+/// The specification with its `reference_group` as control column, the way the analysis ran it.
+fn with_reference_as_control<'a>(s: &'a OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Cow<'a, OneWayAnovaSpec> {
+    let (Some(reference), Some(ds), Some(_)) = (s.reference_group.as_ref(), source_ds, s.multiplicity.effective_control_column()) else {
+        return Cow::Borrowed(s);
+    };
+    let is_blocked = matches!(s.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman);
+    if is_blocked && !matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) {
+        return Cow::Borrowed(s);
+    }
+    let selected = &res.analysis.selected_data_sets;
+    let column = match reference {
+        StableGroupRef::Column { index } => Some(*index),
+        StableGroupRef::Level { label } => (0..)
+            .map_while(|i| ds.archetype.column_title(i).map(|title| (i, title)))
+            .find(|(i, title)| title == label && (selected.is_empty() || selected.contains(i)))
+            .map(|(i, _)| i),
+    };
+    column.map_or(Cow::Borrowed(s), |column| {
+        let mut resolved = s.clone();
+        resolved.multiplicity = resolved.multiplicity.with_control_column(column);
+        Cow::Owned(resolved)
+    })
+}
+
 pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let s = &*with_reference_as_control(s, res, source_ds);
     let mut runs = match s.method {
         OneWayMethod::OrdinaryAnova => {
             let is_pre_summarized = source_ds.is_some_and(|ds| match &ds.archetype {
@@ -124,7 +151,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::BrownForsytheAndWelch => vec![plain(
             "Groups with potentially unequal variances were compared using Welch's ANOVA (W) and the Brown-Forsythe F* ANOVA without assuming variance homogeneity.",
         )],
-        OneWayMethod::RepeatedMeasures { .. } => describe_rm_one_way_header(s, res, s.effective_sphericity_correction()),
+        OneWayMethod::RepeatedMeasures => describe_rm_one_way_header(s, res, s.effective_sphericity_correction()),
         OneWayMethod::KruskalWallis => {
             let p_desc = match res.runtime_p_value_method() {
                 Some(RuntimePValueMethod::ExactConditionalPermutation) => {
@@ -160,7 +187,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::LognormalWelchBf => vec![plain(
             "Strictly positive group observations were natural-logarithm transformed and compared using Welch and Brown-Forsythe heteroscedastic one-way ANOVA, reporting back-transformed geometric mean ratios.",
         )],
-        OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::LognormalRepeatedMeasures => {
             let df_lbl = df_method_label(s.df_method);
             match resolve_one_way_rm_estimator(s, res) {
                 RmEstimator::Ar1Reml => vec![plain(format!(
@@ -234,7 +261,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
                 }
             }));
         }
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures => {
             let rm_est = resolve_one_way_rm_estimator(s, res);
             let is_reml_or_shrinkage = matches!(
                 rm_est,
@@ -372,7 +399,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci));
             }
         }
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures => {
             if matches!(
                 eff_mult.method,
                 MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3 | MultiplicityMethod::DunnRankSum

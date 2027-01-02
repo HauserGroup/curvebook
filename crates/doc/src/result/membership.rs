@@ -65,10 +65,7 @@ impl CountingUnit {
             | AnalysisKind::PassingBablok(_)
             | AnalysisKind::Ancova(_) => Self::FittedObservations,
             AnalysisKind::OneWayAnova(ow)
-                if matches!(
-                    ow.method,
-                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
-                ) =>
+                if matches!(ow.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman) =>
             {
                 Self::CompleteBlocksOrRows
             }

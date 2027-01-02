@@ -352,6 +352,39 @@ fn url_opener_enforces_github_allowlist_and_guards_headless_launch() -> Result<(
 }
 
 #[test]
+fn manual_topic_urls_are_allowlisted_and_unlisted_variants_rejected() {
+    use std::collections::BTreeSet;
+
+    use super::{MANUAL_BASE_URL, MANUAL_TOPIC_URLS, ManualTopic, validate_external_url};
+
+    assert!(!MANUAL_TOPIC_URLS.is_empty(), "MANUAL_TOPIC_URLS must not be empty");
+    let mut seen_urls = BTreeSet::new();
+    for entry in MANUAL_TOPIC_URLS {
+        assert_eq!(entry.url, format!("{MANUAL_BASE_URL}{}#{}", entry.page_rel_html, entry.anchor));
+        assert_eq!(entry.topic.url(), entry.url);
+        assert_eq!(entry.topic.spec(), *entry);
+        assert!(entry.source_doc.starts_with("docs/reference/") && entry.source_doc.ends_with(".md"));
+        assert!(seen_urls.insert(entry.url), "duplicate manual topic URL `{}`", entry.url);
+        assert!(validate_external_url(entry.url).is_ok(), "allowlisted manual URL `{}` must be accepted", entry.url);
+    }
+
+    let sample = ManualTopic::OneWayAnova.url();
+    for bad in [
+        format!("{sample}?utm_source=test"),
+        format!("{sample}&x=1"),
+        format!("{MANUAL_BASE_URL}analyses/column.html#nonexistent-anchor"),
+        format!("{MANUAL_BASE_URL}analyses/column.html"),
+        format!("{MANUAL_BASE_URL}../releases.html#analysis-one-way-anova"),
+        String::from("https://evil.example/manual/latest/analyses/column.html#analysis-one-way-anova"),
+        String::from("http://curvebook.org/manual/latest/analyses/column.html#analysis-one-way-anova"),
+        String::from("javascript:alert(1)"),
+        format!(" {sample} "),
+    ] {
+        assert!(validate_external_url(&bad).is_err(), "malformed/unlisted manual URL `{bad}` must be rejected");
+    }
+}
+
+#[test]
 fn os_print_candidates_forward_copies_and_empty_clipboard_fallback_is_unavailable() -> Result<(), String> {
     // AUD-07-12: copy count > 1 adds `-n <copies>` to lp and `-# <copies>` to lpr, clamped to 1..=999.
     let cands = super::os_print_candidates(Some("LabPrinter"), 4);
@@ -383,6 +416,7 @@ fn os_print_candidates_forward_copies_and_empty_clipboard_fallback_is_unavailabl
         width_px: 100,
         height_px: 80,
         dpi: 72,
+        warnings: Vec::new(),
     };
     let status = super::write_os_clipboard_bundle_with(&[], &bundle, "", &["png"])?;
     assert!(!status.available);

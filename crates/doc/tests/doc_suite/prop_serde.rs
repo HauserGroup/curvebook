@@ -7,15 +7,15 @@ use curvebook_doc::{
     EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, FactorialAnovaSpec, FitMethod, FittedCurveOverlay, FloatingNote, GlmFamily,
     GlmSpec, GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement, GroupedTable, HookSource, ImportFilterSpec,
     ImportLinkSpec, ImportPlacementSpec, InfoSheet, JournalWidthPreset, KappaWeighting, LayoutItem, LayoutSheet, LayoutSpec, LegendSpec,
-    LevelOrderKind, LevelOrderSpec, LinearRegressionSpec, LinkSource, LinkedDataRegion, LogitDomain, MathTransformPreset, ModelComparisonSpec,
-    MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateGraphEncoding, MultivariatePlotMode,
-    MultivariateSpec, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, NormalizeAnchor, NoteId, OneWayAnovaSpec, OneWayMethod, OutlierSpec,
-    PValueFormat, PairwiseBracketSpec, PairwiseComparisonRecord, PanelBadgeStyle, ParameterRule, ParameterScope, PartsOfWholeLayout,
-    PartsOfWholeTable, PassingBablokSpec, PhysicalUnit, PlacementMode, ProjectDocument, RectPt, RegressionOverlaySpec, RepeatedMeasuresDesign,
-    ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RocCiMethod, RocSpec, SequenceProgression, SheetCellRange,
-    SheetFolderKind, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SumOfSquaresType, SummaryMeasure, SurvivalAnalysisSpec,
-    SurvivalTable, TableArchetype, TableKind, TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, WeightingScheme,
-    WhiskerMethod, XColumnMode, XyTable,
+    LevelOrderKind, LevelOrderSpec, LinearRegressionSpec, LinkSource, LinkedDataRegion, LogitDomain, MathTransformPreset, ModelComparisonMethod,
+    ModelComparisonQuestion, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateGraphEncoding,
+    MultivariatePlotMode, MultivariateSpec, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, NormalizeAnchor, NoteId, OneWayAnovaSpec,
+    OneWayMethod, OutlierSpec, PValueFormat, PairwiseBracketSpec, PairwiseComparisonRecord, PanelBadgeStyle, ParameterRule, ParameterScope,
+    PartsOfWholeLayout, PartsOfWholeTable, PassingBablokSpec, PhysicalUnit, PlacementMode, ProjectDocument, RectPt, RegressionOverlaySpec,
+    RepeatedMeasuresDesign, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RocCiMethod, RocSpec,
+    SequenceProgression, SheetCellRange, SheetFolderKind, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SumOfSquaresType,
+    SummaryMeasure, SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TableKind, TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod,
+    TwoGroupSpec, VariableRole, WeightingScheme, WhiskerMethod, XColumnMode, XyTable,
 };
 use curvebook_palette::{
     CategoricalPalette, Cmyk, ColorRamp, ColorStop, ColormapId, CvdKind, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8,
@@ -317,7 +317,7 @@ fn fixture_result_sheet() -> ResultSheet {
     });
     res_sheet.checklist.push(ChecklistItem {
         assumption: String::from("Normality of residuals"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.98")),
         explanation: String::from("No evidence of non-normality."),
         remediation: None,
@@ -477,7 +477,8 @@ fn fixture_extra_analysis_kinds() -> Vec<AnalysisKind> {
         AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 }),
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 1.0 }, ..TwoGroupSpec::default() }),
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             compute_effect_sizes: true,
             multiplicity: MultiplicitySpec {
                 method: MultiplicityMethod::Dunnett { control_column: 0 },
@@ -509,8 +510,6 @@ fn fixture_extra_analysis_kinds() -> Vec<AnalysisKind> {
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: None,
-            censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -570,7 +569,8 @@ fn fixture_extra_analysis_kinds() -> Vec<AnalysisKind> {
                 lower_bound: Some(0.0),
                 upper_bound: Some(200.0),
             }],
-            comparison: Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("three_pl") }),
+            comparison_question: Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("three_pl") }),
+            comparison_method: Some(ModelComparisonMethod::Aicc),
             ..NonlinearFitSpec::new("four_pl")
         })),
     ]
@@ -725,7 +725,7 @@ fn extended_nonlinear_parameters_tabs_and_axis_additional_ticks() {
     let tg = TwoGroupSpec { mv_group_column: Some(0), mv_response_column: Some(1), ..TwoGroupSpec::default() };
     assert_json_roundtrip(&tg);
 
-    // ParameterScope, ModelComparisonSpec, NonlinearFitSpec extended fields & upstream_sheet_ids
+    // ParameterScope, ModelComparisonQuestion/Method, NonlinearFitSpec extended fields & upstream_sheet_ids
     let mut nl = NonlinearFitSpec::new("one_site_fit_ki");
     nl.parameter_rules = vec![
         ParameterRule {
@@ -753,7 +753,8 @@ fn extended_nonlinear_parameters_tabs_and_axis_additional_ticks() {
             upper_bound: None,
         },
     ];
-    nl.comparison = Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("two_site") });
+    nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("two_site") });
+    nl.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
     nl.x_range_filter = Some((Some(0.1), Some(100.0)));
     nl.y_range_filter = Some((None, Some(500.0)));
     nl.plot_function_only = true;

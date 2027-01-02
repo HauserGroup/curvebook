@@ -224,6 +224,7 @@ define_icon_registry! {
     PushPin => ("push_pin", "material/keep.svg", ("material/keep-fill.svg"), None),
     Question => ("question", "material/help.svg", ("material/help-fill.svg"), ("material/help.svg")),
     Quotes => ("quotes", "material/history_edu.svg", None, ("material/history_edu.svg")),
+    Robot => ("robot", "material/smart_toy.svg", None, ("material/smart_toy.svg")),
     Ruler => ("ruler", "material/straighten.svg", ("material/straighten-fill.svg"), ("material/straighten.svg")),
     Scales => ("scales", "material/balance.svg", None, ("material/balance.svg")),
     ScatterCurve => ("scatter_curve", "material/scatter_plot.svg", ("material/scatter_plot-fill.svg"), ("material/scatter_plot.svg")),

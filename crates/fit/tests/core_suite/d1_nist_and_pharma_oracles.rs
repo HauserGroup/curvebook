@@ -7,7 +7,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, CiBound, ConstantValue, DataSheet, FitMethod, HookSource, InfoSheet, LinearRegressionSpec,
-    ModelComparisonSpec, NonlinearFitSpec, ParameterRule, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource, XyTable,
+    ModelComparisonMethod, NonlinearFitSpec, ParameterRule, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource, XyTable,
 };
 use curvebook_fit::{
     DataPoint, DatasetSeries, DemingOptions, FitError, FitStatus, HookContext, ModelComparisonOutcome, NonlinearFitResult, ParameterNote,
@@ -500,15 +500,7 @@ fn enzyme_competitive_noncompetitive_uncompetitive_inhibition_oracles() {
         .collect();
     let cfg_c = make_global_cfg("Ki");
     let fit_c = fit_with(&comp_dsl, &ds_noisy, &cfg_c);
-    let (fit_nc, cmp) = compare_models(
-        &fit_c,
-        &noncomp_dsl,
-        &ds_noisy,
-        &HookContext::default(),
-        &cfg_c,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "global_noncomp".to_owned() },
-    )
-    .unwrap();
+    let (fit_nc, cmp) = compare_models(&fit_c, &noncomp_dsl, &ds_noisy, &HookContext::default(), &cfg_c, ModelComparisonMethod::Aicc).unwrap();
     let ModelComparisonOutcome::Aicc(aicc) = cmp else { panic!("expected Aicc") };
     assert_eq!(aicc.preferred_index, 0);
     assert!(fit_c.rss < fit_nc.rss);
@@ -811,12 +803,12 @@ fn model_comparison_extra_f_test_and_aicc_oracles() {
     let t = [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0, 18.0, 26.0, 36.0];
     let noise = [0.5, -0.4, 0.6, -0.5, 0.3, -0.6, 0.4, -0.3, 0.5, -0.4, 0.2, -0.3, 0.2];
     let (m1, m2) = (get_builtin_model("one_phase_decay").unwrap(), get_builtin_model("two_phase_decay").unwrap());
-    let f_spec = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "two_phase_decay".to_owned() };
+    let f_method = ModelComparisonMethod::ExtraSumOfSquaresF;
 
     let y_mono: Vec<f64> = t.iter().zip(noise).map(|(&ti, e)| 8.0 + 92.0 * (-0.25_f64 * ti).exp() + e).collect();
     let ds_mono = [series_xy(0, "Mono", &t, &y_mono)];
     let (_, cmp_mono) =
-        compare_models(&fit_default(m1.as_ref(), &ds_mono), m2.as_ref(), &ds_mono, &HookContext::default(), &SolverConfig::default(), &f_spec)
+        compare_models(&fit_default(m1.as_ref(), &ds_mono), m2.as_ref(), &ds_mono, &HookContext::default(), &SolverConfig::default(), f_method)
             .unwrap();
     assert!(matches!(cmp_mono, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if !f.preferred_complex_model && f.p_value > 0.05));
 
@@ -831,7 +823,7 @@ fn model_comparison_extra_f_test_and_aicc_oracles() {
         max_iters: 2000,
         ..SolverConfig::default()
     };
-    let (_, cmp_bi) = compare_models(&fit_default(m1.as_ref(), &ds_bi), m2.as_ref(), &ds_bi, &HookContext::default(), &cfg_2p, &f_spec).unwrap();
+    let (_, cmp_bi) = compare_models(&fit_default(m1.as_ref(), &ds_bi), m2.as_ref(), &ds_bi, &HookContext::default(), &cfg_2p, f_method).unwrap();
     assert!(matches!(cmp_bi, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if f.preferred_complex_model && f.p_value < 1e-4));
 
     let f_dir = compare_models_f_test(120.0, 20, 40.0, 18, 0.05).unwrap();
@@ -861,7 +853,7 @@ fn model_comparison_extra_f_test_and_aicc_oracles() {
         &ds_hill,
         &HookContext::default(),
         &SolverConfig::default(),
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "allosteric_sigmoidal_kinetics".to_owned() },
+        ModelComparisonMethod::Aicc,
     )
     .unwrap();
     assert!(matches!(cmp_aicc, ModelComparisonOutcome::Aicc(h) if h.preferred_index == 1));
@@ -1207,15 +1199,7 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         ],
         2000,
     );
-    let (fit_ki2, cmp_ki) = compare_models(
-        &fit_ki1,
-        m_ki2.as_ref(),
-        &ds_ki,
-        &hooks,
-        &cfg_ki2,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "two_sites_fit_ki".to_owned() },
-    )
-    .unwrap();
+    let (fit_ki2, cmp_ki) = compare_models(&fit_ki1, m_ki2.as_ref(), &ds_ki, &hooks, &cfg_ki2, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert_converged(&fit_ki2, "noisy two_sites_fit_ki");
     assert_eq!(fit_ki2.df, 14);
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f_ki) = cmp_ki else { panic!("expected ExtraSumOfSquaresF") };
@@ -1264,28 +1248,13 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     let fit_r4 = fit_with(m4pl.as_ref(), &ds_rat, &cfg_r4);
     assert_converged(&fit_r4, "Rat43 4PL");
     assert_eq!(fit_r4.df, 12);
-    let (fit_r5, cmp_rat_f) = compare_models(
-        &fit_r4,
-        m5pl.as_ref(),
-        &ds_rat,
-        &HookContext::default(),
-        &cfg_r5,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "log_agonist_vs_response_5pl".to_owned() },
-    )
-    .unwrap();
+    let (fit_r5, cmp_rat_f) =
+        compare_models(&fit_r4, m5pl.as_ref(), &ds_rat, &HookContext::default(), &cfg_r5, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert_converged(&fit_r5, "Rat43 5PL");
     assert_eq!(fit_r5.df, 11);
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f_rat) = cmp_rat_f else { panic!("expected ExtraSumOfSquaresF") };
     assert_eq!((f_rat.df_num, f_rat.df_den, f_rat.preferred_complex_model), (1, 11, false));
-    let (_, cmp_rat_aicc) = compare_models(
-        &fit_r4,
-        m5pl.as_ref(),
-        &ds_rat,
-        &HookContext::default(),
-        &cfg_r5,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "log_agonist_vs_response_5pl".to_owned() },
-    )
-    .unwrap();
+    let (_, cmp_rat_aicc) = compare_models(&fit_r4, m5pl.as_ref(), &ds_rat, &HookContext::default(), &cfg_r5, ModelComparisonMethod::Aicc).unwrap();
     let ModelComparisonOutcome::Aicc(aicc_rat) = cmp_rat_aicc else { panic!("expected Aicc") };
     assert_eq!(aicc_rat.preferred_index, 0);
     oracles.assert_case(

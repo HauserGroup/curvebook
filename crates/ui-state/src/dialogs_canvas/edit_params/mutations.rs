@@ -109,11 +109,7 @@ impl EditAnalysisParametersState {
             match kind {
                 AnalysisKind::OneWayAnova(a) if assume_gaussian => {
                     a.method = if matched {
-                        if this.saved_one_way_rm_lognormal {
-                            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
-                        } else {
-                            OneWayMethod::RepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
-                        }
+                        if this.saved_one_way_rm_lognormal { OneWayMethod::LognormalRepeatedMeasures } else { OneWayMethod::RepeatedMeasures }
                     } else {
                         this.saved_one_way_param_unpaired
                     };
@@ -140,16 +136,16 @@ impl EditAnalysisParametersState {
                     OneWayMethod::LognormalOrdinary
                         | OneWayMethod::LognormalWelch
                         | OneWayMethod::LognormalWelchBf
-                        | OneWayMethod::LognormalRepeatedMeasures { .. }
+                        | OneWayMethod::LognormalRepeatedMeasures
                 );
-                let was_linear_rm = matches!(a.method, OneWayMethod::RepeatedMeasures { .. });
+                let was_linear_rm = matches!(a.method, OneWayMethod::RepeatedMeasures);
                 let prev_method = a.method;
                 a.method = match (this.assume_gaussian, matched) {
                     (true, true) => {
                         if was_lognormal {
-                            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
+                            OneWayMethod::LognormalRepeatedMeasures
                         } else {
-                            OneWayMethod::RepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
+                            OneWayMethod::RepeatedMeasures
                         }
                     }
                     (true, false) => match (this.saved_one_way_param_unpaired, was_lognormal, was_linear_rm) {
@@ -617,18 +613,17 @@ impl EditAnalysisParametersState {
                 return Err(UiError::InvalidParam(p.disabled_reason.unwrap_or_else(|| String::from("Repeated measures unavailable"))));
             }
         }
-        let saved_gg = self.saved_rm_geisser_greenhouse;
         let next_method = match norm.as_str() {
             "ordinary" | "ordinary_anova" | "anova" => OneWayMethod::OrdinaryAnova,
             "welch" | "welch_anova" => OneWayMethod::WelchAnova,
             "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
             "kruskal" | "kruskal_wallis" => OneWayMethod::KruskalWallis,
             "friedman" => OneWayMethod::Friedman,
-            "rm" | "repeated_measures" => OneWayMethod::RepeatedMeasures { geisser_greenhouse: saved_gg },
+            "rm" | "repeated_measures" => OneWayMethod::RepeatedMeasures,
             "lognormal_ordinary" => OneWayMethod::LognormalOrdinary,
             "lognormal_welch" | "lognormal_welch_anova" => OneWayMethod::LognormalWelch,
             "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
-            "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
+            "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures,
             "trimmed" | "trimmed_means" | "trimmed_means_anova" | "t1way" => OneWayMethod::TrimmedMeansAnova,
             other => return Err(UiError::InvalidParam(format!("unknown one-way ANOVA method `{other}`"))),
         };
@@ -646,8 +641,8 @@ impl EditAnalysisParametersState {
                 OneWayMethod::LognormalWelch => OneWayMethod::WelchAnova,
                 OneWayMethod::BrownForsytheAndWelch => OneWayMethod::LognormalWelchBf,
                 OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
-                OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
-                OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
+                OneWayMethod::RepeatedMeasures => OneWayMethod::LognormalRepeatedMeasures,
+                OneWayMethod::LognormalRepeatedMeasures => OneWayMethod::RepeatedMeasures,
                 OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
             };
             self.set_one_way_method(next_method);
@@ -681,13 +676,13 @@ impl EditAnalysisParametersState {
                 if a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry {
                     return Err(UiError::InvalidParam(String::from("Sphericity corrections are disabled when Mixed-Effects REML is active.")));
                 }
-                a.method = if matches!(a.method, OneWayMethod::LognormalRepeatedMeasures { .. }) {
-                    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }
+                a.method = if matches!(a.method, OneWayMethod::LognormalRepeatedMeasures) {
+                    OneWayMethod::LognormalRepeatedMeasures
                 } else {
-                    OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }
+                    OneWayMethod::RepeatedMeasures
                 };
                 a.sphericity_correction =
-                    Some(if gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None });
+                    if gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None };
                 Ok(true)
             }
             _ => Ok(false),
@@ -889,8 +884,8 @@ mod tests {
     fn cb_1532_sphericity_control_updates_explicit_sphericity_correction() {
         let doc = ProjectDocument::new("Sphericity").expect("doc");
         let spec = OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-            sphericity_correction: Some(curvebook_doc::RmSphericityCorrection::HuynhFeldt),
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::HuynhFeldt,
             ..OneWayAnovaSpec::default()
         };
         let rs = ResultSheet::new(AnalysisSpec::new("r-rm", "d-1", AnalysisKind::OneWayAnova(spec)).expect("spec")).expect("rs");
@@ -903,7 +898,7 @@ mod tests {
             panic!("expected OneWayAnova");
         };
         assert_eq!(a1.effective_sphericity_correction(), curvebook_doc::RmSphericityCorrection::GreenhouseGeisser);
-        assert_eq!(a1.sphericity_correction, Some(curvebook_doc::RmSphericityCorrection::GreenhouseGeisser));
+        assert_eq!(a1.sphericity_correction, curvebook_doc::RmSphericityCorrection::GreenhouseGeisser);
 
         // Disabling GG clears sphericity_correction to None (assuming sphericity).
         ep.set_geisser_greenhouse(false).expect("clear sphericity");
@@ -911,7 +906,7 @@ mod tests {
             panic!("expected OneWayAnova");
         };
         assert_eq!(a2.effective_sphericity_correction(), curvebook_doc::RmSphericityCorrection::None);
-        assert_eq!(a2.sphericity_correction, Some(curvebook_doc::RmSphericityCorrection::None));
+        assert_eq!(a2.sphericity_correction, curvebook_doc::RmSphericityCorrection::None);
     }
 
     #[test]
@@ -949,7 +944,7 @@ mod tests {
         ));
 
         // CB-1936: Dunnett(control=1) -> REML preserves control_column = Some(1) with REML-allowed Bonferroni.
-        let mut spec3 = OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, ..OneWayAnovaSpec::default() };
+        let mut spec3 = OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures, ..OneWayAnovaSpec::default() };
         spec3.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 1 };
         let rs3 = ResultSheet::new(AnalysisSpec::new("r-reml", "d-1", AnalysisKind::OneWayAnova(spec3)).expect("spec")).expect("rs");
         let mut ep3 = EditAnalysisParametersState::default();

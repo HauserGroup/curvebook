@@ -16,6 +16,7 @@ use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+use super::term_glossary::{KmOptionTerm, cox_tie_definition, km_option_definition};
 
 const MAX_FORMULA_DISPLAY_TERMS: usize = 64;
 
@@ -419,6 +420,7 @@ pub(super) fn render_stat_mv_data_tab(
                             mv_status_column: sc,
                             mv_group_column: gc,
                             mv_group_columns: gcs,
+                            reference_group,
                             ..
                         }) = &mut next.kind
                         {
@@ -470,7 +472,8 @@ pub(super) fn render_stat_mv_data_tab(
                                 }
                             }
                             if *gc != prev_group.0 || *gcs != prev_group.1 {
-                                // The control and pairs were levels of the previous cohort column(s).
+                                // The reference, control and pairs were levels of the previous cohort column(s).
+                                *reference_group = None;
                                 super::reset_level_numbers(multiplicity);
                                 next.level_numbering.clear();
                             }
@@ -536,16 +539,20 @@ pub(super) fn render_survival_design(
     let doc = app.document();
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
-        SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, event_code, censored_code, status_codes, treat_other_as, .. } => {
+        SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, status_codes, treat_other_as, .. } => {
+            let locale = form.tokens.locale;
             form.section_title_with_tooltip(
                 "Tied Failure Likelihood Handling",
                 "Approximation used in Cox partial likelihood when multiple subjects experience events at the exact same time (Efron is more accurate than Breslow).",
             );
             if let Some(tm) = form.radio_grid(
                 [
-                    RadioItem::new("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron),
-                    RadioItem::new("edit.cox.breslow", "Breslow partial likelihood", CoxTieMethod::Breslow),
-                    RadioItem::new("edit.cox.exact", "Exact discrete conditional likelihood", CoxTieMethod::Exact),
+                    RadioItem::new("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron)
+                        .with_definition(cox_tie_definition(locale, CoxTieMethod::Efron)),
+                    RadioItem::new("edit.cox.breslow", "Breslow partial likelihood", CoxTieMethod::Breslow)
+                        .with_definition(cox_tie_definition(locale, CoxTieMethod::Breslow)),
+                    RadioItem::new("edit.cox.exact", "Exact discrete conditional likelihood", CoxTieMethod::Exact)
+                        .with_definition(cox_tie_definition(locale, CoxTieMethod::Exact)),
                 ],
                 |&m| *tie_method == m,
             ) {
@@ -562,10 +569,9 @@ pub(super) fn render_survival_design(
                 &SurvivalStatusCoding {
                     locale_preset: &app.locale_preset,
                     spec,
-                    event_code: *event_code,
-                    censored_code: *censored_code,
                     status_codes: status_codes.as_ref(),
                     treat_other_as: *treat_other_as,
+                    table_codes: survival_table_codes(doc, spec),
                 },
                 intents,
             );
@@ -577,8 +583,6 @@ pub(super) fn render_survival_design(
             asymmetrical_greenwood_ci,
             mv_group_column,
             mv_group_columns,
-            event_code,
-            censored_code,
             status_codes,
             treat_other_as,
             ratio_median_ci,
@@ -604,12 +608,19 @@ pub(super) fn render_survival_design(
             let trend_en = r_km_trend_test(grp_count);
             form.check_list(
                 [
-                    CheckItem::new("edit.km.mantel_cox", "Log-rank (Mantel-Cox) test", *log_rank_mantel_cox, 0u8),
-                    CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1),
-                    CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2).with_enablement(trend_en),
-                    CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3),
-                    CheckItem::new("edit.km.ratio_median_ci", tr(locale, "stat_params.km.ratio_median_ci"), *ratio_median_ci, 4),
-                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 5),
+                    CheckItem::new("edit.km.mantel_cox", "Log-rank (Mantel-Cox) test", *log_rank_mantel_cox, 0u8)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::MantelCox)),
+                    CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::GehanBreslow)),
+                    CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2)
+                        .with_enablement(trend_en)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::LogRankTrend)),
+                    CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::GreenwoodCi)),
+                    CheckItem::new("edit.km.ratio_median_ci", tr(locale, "stat_params.km.ratio_median_ci"), *ratio_median_ci, 4)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::RatioMedianCi)),
+                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 5)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::Rmst)),
                 ],
                 |idx| {
                     edit_analysis_draft(spec, intents, |kind| {
@@ -719,10 +730,9 @@ pub(super) fn render_survival_design(
                 &SurvivalStatusCoding {
                     locale_preset: &app.locale_preset,
                     spec,
-                    event_code: *event_code,
-                    censored_code: *censored_code,
                     status_codes: status_codes.as_ref(),
                     treat_other_as: *treat_other_as,
+                    table_codes: survival_table_codes(doc, spec),
                 },
                 intents,
             );
@@ -829,10 +839,18 @@ fn render_km_reference_cohort_picker(
 struct SurvivalStatusCoding<'a> {
     locale_preset: &'a crate::i18n::LocalePreset,
     spec: &'a AnalysisSpec,
-    event_code: Option<f64>,
-    censored_code: Option<f64>,
     status_codes: Option<&'a SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
+    /// Event and censored codes used for a field left blank.
+    table_codes: (i64, i64),
+}
+
+/// Codes that apply when the analysis sets none: the survival table's own, else 1 and 0.
+fn survival_table_codes(doc: &ProjectDocument, spec: &AnalysisSpec) -> (i64, i64) {
+    match spec.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).map(|ds| &ds.archetype) {
+        Some(TableArchetype::Survival(t)) => (t.event_code, t.censored_code),
+        _ => (1, 0),
+    }
 }
 
 struct SurvivalCodeInputSpec<'a> {
@@ -840,7 +858,6 @@ struct SurvivalCodeInputSpec<'a> {
     widget_id: &'a str,
     label: &'a str,
     hint: &'a str,
-    legacy: Option<f64>,
     typed: Option<&'a SurvivalStatusCode>,
 }
 
@@ -849,11 +866,11 @@ fn render_survival_status_code_input(
     state: &mut super::StatsModalsEguiState,
     locale_preset: &crate::i18n::LocalePreset,
     input: SurvivalCodeInputSpec<'_>,
-) -> Option<(Option<f64>, Option<SurvivalStatusCode>)> {
+) -> Option<Option<SurvivalStatusCode>> {
     let canonical = match input.typed {
         Some(SurvivalStatusCode::Text(s)) => s.trim().to_owned(),
         Some(SurvivalStatusCode::Number(v)) => crate::i18n::format_localized_draft_f64(*v, locale_preset),
-        None => input.legacy.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, locale_preset)),
+        None => String::new(),
     };
     let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
     let draft_id = egui::Id::unique((input.salt.0, session_tag, state.open_generation, input.salt.1));
@@ -875,11 +892,11 @@ fn render_survival_status_code_input(
         let trimmed = draft.trim();
         state.numeric_field_errors.remove(input.widget_id);
         if trimmed.is_empty() {
-            updated = Some((None, None));
+            updated = Some(None);
         } else if let Ok(parsed) = super::linear_regression::NumericBounds::AnyFinite.validate_draft(trimmed, locale_preset, input.label) {
-            updated = Some((Some(parsed), None));
+            updated = Some(Some(SurvivalStatusCode::Number(parsed)));
         } else {
-            updated = Some((None, Some(SurvivalStatusCode::Text(trimmed.to_owned()))));
+            updated = Some(Some(SurvivalStatusCode::Text(trimmed.to_owned())));
         }
     } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(input.widget_id) && draft != canonical {
         form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
@@ -893,11 +910,13 @@ fn render_survival_status_coding(
     coding: &SurvivalStatusCoding<'_>,
     intents: &mut PendingUiIntents,
 ) {
-    let SurvivalStatusCoding { locale_preset, spec, event_code, censored_code, status_codes, treat_other_as } = *coding;
+    let SurvivalStatusCoding { locale_preset, spec, status_codes, treat_other_as, table_codes } = *coding;
+    let (event_hint, censored_hint) = (table_codes.0.to_string(), table_codes.1.to_string());
+    let (table_event, table_censored) = (table_codes.0 as f64, table_codes.1 as f64);
     let locale = form.tokens.locale;
     form.section_title_with_tooltip(tr(locale, "stat_params.surv.status_coding_title"), tr(locale, "stat_params.surv.status_coding_tooltip"));
-    let mut next_event: Option<(Option<f64>, Option<SurvivalStatusCode>)> = None;
-    let mut next_censored: Option<(Option<f64>, Option<SurvivalStatusCode>)> = None;
+    let mut next_event: Option<Option<SurvivalStatusCode>> = None;
+    let mut next_censored: Option<Option<SurvivalStatusCode>> = None;
     form.horizontal_wrapped(|row| {
         next_event = render_survival_status_code_input(
             row,
@@ -907,8 +926,7 @@ fn render_survival_status_coding(
                 salt: ("surv_event_code", spec.id.as_str()),
                 widget_id: "edit.surv.event_code",
                 label: tr(locale, "stat_params.surv.event_code"),
-                hint: "1",
-                legacy: event_code,
+                hint: &event_hint,
                 typed: status_codes.and_then(|sc| sc.event.as_ref()),
             },
         );
@@ -920,19 +938,18 @@ fn render_survival_status_coding(
                 salt: ("surv_censored_code", spec.id.as_str()),
                 widget_id: "edit.surv.censored_code",
                 label: tr(locale, "stat_params.surv.censored_code"),
-                hint: "0",
-                legacy: censored_code,
+                hint: &censored_hint,
                 typed: status_codes.and_then(|sc| sc.censored.as_ref()),
             },
         );
     });
     let eff_ev = match &next_event {
-        Some((leg, typ)) => typ.clone().unwrap_or_else(|| SurvivalStatusCode::Number(leg.unwrap_or(1.0))),
-        None => status_codes.map_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)), |sc| sc.resolve_event(event_code)),
+        Some(typ) => typ.clone().unwrap_or(SurvivalStatusCode::Number(table_event)),
+        None => status_codes.and_then(|sc| sc.event.clone()).unwrap_or(SurvivalStatusCode::Number(table_event)),
     };
     let eff_cen = match &next_censored {
-        Some((leg, typ)) => typ.clone().unwrap_or_else(|| SurvivalStatusCode::Number(leg.unwrap_or(0.0))),
-        None => status_codes.map_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)), |sc| sc.resolve_censored(censored_code)),
+        Some(typ) => typ.clone().unwrap_or(SurvivalStatusCode::Number(table_censored)),
+        None => status_codes.and_then(|sc| sc.censored.clone()).unwrap_or(SurvivalStatusCode::Number(table_censored)),
     };
     if eff_ev.conflicts_with(&eff_cen) {
         state.numeric_field_errors.insert(String::from("edit.surv.code_conflict"), String::from(tr(locale, "stat_params.surv.codes_must_differ")));
@@ -944,11 +961,10 @@ fn render_survival_status_coding(
         state,
         &["edit.surv.event_code", "edit.surv.censored_code", "edit.surv.code_conflict"],
     );
-    if let Some((leg, typ)) = next_event {
+    if let Some(typ) = next_event {
         edit_analysis_draft(spec, intents, |kind| match kind {
-            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { event_code: dst, status_codes: sc_dst, .. })
-            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { event_code: dst, status_codes: sc_dst, .. }) => {
-                *dst = leg;
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { status_codes: sc_dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { status_codes: sc_dst, .. }) => {
                 let mut next = sc_dst.clone().unwrap_or_default();
                 next.event = typ;
                 *sc_dst = (!next.is_empty()).then_some(next);
@@ -956,11 +972,10 @@ fn render_survival_status_coding(
             _ => {}
         });
     }
-    if let Some((leg, typ)) = next_censored {
+    if let Some(typ) = next_censored {
         edit_analysis_draft(spec, intents, |kind| match kind {
-            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { censored_code: dst, status_codes: sc_dst, .. })
-            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { censored_code: dst, status_codes: sc_dst, .. }) => {
-                *dst = leg;
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { status_codes: sc_dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { status_codes: sc_dst, .. }) => {
                 let mut next = sc_dst.clone().unwrap_or_default();
                 next.censored = typ;
                 *sc_dst = (!next.is_empty()).then_some(next);

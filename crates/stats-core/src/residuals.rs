@@ -23,8 +23,8 @@
 use curvebook_doc::{
     ChecklistItem, ChecklistStatus, ResidualDefinition, ResidualDiagnosticRow, ResidualKind, ResidualNormalityCalibration, ResultTab, ResultTabKind,
 };
+use curvebook_math::PValueFormat;
 use curvebook_math::dist::norm_ppf;
-use curvebook_math::format_adaptive_scalar;
 
 use crate::common::{TabBuilder, checklist_item, count_cell, num_cell};
 use crate::error::StatsError;
@@ -224,15 +224,12 @@ pub fn build_residual_normality_checklist(res: &ModelResiduals, alpha: f64) -> C
                 }
                 _ => (ChecklistStatus::Info, res.definition.kind.calibration_caveat().to_owned()),
             };
+            let p_str = PValueFormat::FourDecimal.format_p(sw.p_value);
+            let p_clause = if p_str.starts_with('<') || p_str.starts_with('>') { format!("P {p_str}") } else { format!("P = {p_str}") };
             checklist_item(
                 NAME,
                 status,
-                Some(format!(
-                    "Shapiro-Wilk W = {:.4}, P = {} ({})",
-                    sw.statistic,
-                    format_adaptive_scalar(sw.p_value, 4),
-                    res.definition.kind.label()
-                )),
+                Some(format!("Shapiro-Wilk W = {:.4}, {p_clause} ({})", sw.statistic, res.definition.kind.label())),
                 explanation,
             )
         }
@@ -373,7 +370,7 @@ pub fn build_residuals_result_tab(tab_id: &str, title: &str, definition: &Residu
         None => String::from("Default Residual Normal Q-Q reference line omitted (fewer than 3 residuals)."),
     };
     tab.push_footnote(format!(
-        "Residual definition: {} ({}). Expected normal quantiles use Blom (1958) plotting positions p_i = (i - 0.375) / (n + 0.25) with deterministic stable sorting for ties. {line_note}",
+        "Residual definition: {} ({}). Expected normal quantiles use Blom (1958) plotting positions p_i = (i - 0.375) / (n + 0.25) with deterministic stable sorting for ties. {line_note} \"Row\" counts the analyzed observations in order and can differ from the row in the data table.",
         definition.kind.label(),
         definition.model_label,
     ));
@@ -408,12 +405,20 @@ mod tests {
         assert!((wl.values[..3].iter().map(|x| x * x).sum::<f64>() / 2.0 - 1.0).abs() < 1e-12);
         assert!(welch_group_standardized_residuals(&[&[0.0, 1.0, 2.0], &g2], true, "Lognormal Welch t").omitted_reason.is_some());
 
-        // Non-normal residuals on calibrated Gaussian check must emit Warn without small-sample low-power caveat.
+        // Non-normal residuals on calibrated Gaussian check must emit Warn without small-sample low-power caveat,
+        // and tiny Shapiro-Wilk P values must use the `< 0.0001` floor (SP1.5, never `P = 0.000`).
         let skewed = [0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 10.0, 25.0];
         let raw_skew = pooled_group_residuals(&[&skewed], false, "Student t");
         let item = build_residual_normality_checklist(&raw_skew, 0.05);
         assert_eq!(item.status, ChecklistStatus::Warn, "rejected Shapiro-Wilk must not emit Info: {item:?}");
         assert!(!item.explanation.to_ascii_lowercase().contains("small sample"), "rejection must not show small-sample caveat: {}", item.explanation);
+
+        let extreme_skew = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1000.0];
+        let raw_extreme = pooled_group_residuals(&[&extreme_skew], false, "Student t");
+        let item_extreme = build_residual_normality_checklist(&raw_extreme, 0.05);
+        let metric_extreme = item_extreme.diagnostic_metric.as_deref().unwrap();
+        assert!(metric_extreme.contains("P < 0.0001"), "tiny Shapiro-Wilk P must use `< 0.0001` floor: {metric_extreme}");
+        assert!(!metric_extreme.contains("P = 0.000"), "Shapiro-Wilk metric must never print zero P: {metric_extreme}");
 
         let pd = paired_difference_residuals(&[1.0, 3.0, 5.0], false, "Paired t");
         assert!(pd.values.iter().sum::<f64>().abs() < 1e-12);
@@ -463,5 +468,20 @@ mod tests {
         assert!(tab_small.footnotes.iter().any(|f| f.contains("fewer than 3 residuals")));
         assert!(build_residual_diagnostic_rows(&obs, &pred[..3], &res, &ord).is_err());
         assert!(build_residual_diagnostic_rows(&[f64::NAN], &[0.0], &[0.0], &[1]).is_err());
+    }
+
+    #[test]
+    fn residuals_tab_footnote_explains_row_column_is_observation_order() {
+        let rows = build_residual_diagnostic_rows(&[10.0, 12.0, 14.0], &[12.0, 12.0, 12.0], &[-2.0, 0.0, 2.0], &[1, 2, 3]).unwrap();
+        let def = ResidualDefinition::new(ResidualKind::PooledRaw, "One-way ANOVA").with_qq_reference_line_for_n(rows.len());
+        let tab = build_residuals_result_tab("residuals", "Residuals", &def, &rows);
+        assert!(tab.column_headers.iter().any(|h| h == "Row"));
+        assert!(
+            tab.footnotes
+                .iter()
+                .any(|f| f.contains("\"Row\" counts the analyzed observations in order") && f.contains("differ from the row in the data table")),
+            "residuals tab footnote must explain that Row counts analyzed observations in order: {:?}",
+            tab.footnotes
+        );
     }
 }

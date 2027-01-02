@@ -53,7 +53,7 @@ fn duplicate_prompt_and_checklist_counts_work() {
         explanation: String::from("Mild skew"),
         remediation: None,
     });
-    assert_eq!(ResultSheetViewState::checklist_summary_counts(&res), (0, 1, 0, 0));
+    assert_eq!(ResultSheetViewState::checklist_summary_counts(&res), (1, 0, 0));
     doc.add_result_sheet(res).expect("add result");
 
     let mut dialogs = CanvasDialogState::default();
@@ -160,14 +160,14 @@ fn assumption_banner_is_diagnostics_only_without_remediation_or_prescriptions() 
     assert!(!neutralized.limitation_note.to_ascii_lowercase().contains("exclude outlier"));
 
     // Inconclusive / small-N `ChecklistStatus::Info` items also surface diagnostics-only banners,
-    // whereas routine `Pass` items yield `None`.
+    // whereas routine `Info` items yield `None`.
     let anova_spec = AnalysisSpec::new("res-a", "d1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("anova spec");
     let mut anova_res = ResultSheet::new(anova_spec).expect("anova res");
     anova_res.checklist = vec![ChecklistItem {
-        assumption: String::from("Normality test power"),
-        status: ChecklistStatus::Pass,
+        assumption: String::from("Normality check (Shapiro-Wilk)"),
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("p = 0.42")),
-        explanation: String::from("Passed Shapiro-Wilk."),
+        explanation: String::from("Consistent with Gaussian noise."),
         remediation: None,
     }];
     assert!(AssumptionDiagnosticBanner::from_result(&anova_res).is_none());
@@ -258,9 +258,12 @@ fn w6_heatmap_commit_intents_and_grouped_superimposed() -> Result<(), String> {
     assert_eq!(spec.grouped_arrangement, GroupedArrangement::Superimposed);
 
     let mut ep = EditAnalysisParametersState::default();
-    let analysis =
-        AnalysisSpec::new("res-corr", "mv-1", AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }))
-            .map_err(|e| e.to_string())?;
+    let analysis = AnalysisSpec::new(
+        "res-corr",
+        "mv-1",
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
+    )
+    .map_err(|e| e.to_string())?;
     ep.result_sheet_id = Some(SheetId::from("res-corr"));
     ep.draft = Some(analysis);
     ep.mv_corr.correlation_all_pairs = true;
@@ -736,22 +739,15 @@ mod aud09_remediation_tests {
         ));
         ep_ow.set_paired_or_matched(true);
         assert!(ep_ow.paired_or_matched);
-        assert!(matches!(
-            &ep_ow.draft.as_ref().unwrap().kind,
-            AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
-        ));
+        use curvebook_doc::RmSphericityCorrection as Sph;
+        let is_ln_rm = |ep: &EditAnalysisParametersState, sph: Option<Sph>| matches!(&ep.draft.as_ref().unwrap().kind, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures && sph.is_none_or(|s| a.sphericity_correction == s));
+        assert!(is_ln_rm(&ep_ow, None));
         ep_ow.set_geisser_greenhouse(false).unwrap();
-        assert!(matches!(
-            &ep_ow.draft.as_ref().unwrap().kind,
-            AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-        ));
+        assert!(is_ln_rm(&ep_ow, Some(Sph::None)));
         ep_ow.set_assume_gaussian(false);
         assert!(matches!(&ep_ow.draft.as_ref().unwrap().kind, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::Friedman));
         ep_ow.set_assume_gaussian(true);
-        assert!(matches!(
-            &ep_ow.draft.as_ref().unwrap().kind,
-            AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-        ));
+        assert!(is_ln_rm(&ep_ow, Some(Sph::None)));
         ep_ow.set_mixed_effects_reml(true);
         assert!(draft_forces_reml_mode(ep_ow.draft.as_ref().unwrap()));
         ep_ow.set_paired_or_matched(false);

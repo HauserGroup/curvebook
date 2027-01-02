@@ -14,7 +14,9 @@ use crate::power_wizard::{PowerEffectInputMode, PowerField, PowerWizardStage, Po
 
 use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
-use super::super::stats_modals::{ModalActionButtonSpec, render_modal_action_button};
+use super::super::stats_modals::{
+    ModalActionButtonSpec, power_correlation_definition, power_survival_definition, power_two_proportions_definition, render_modal_action_button,
+};
 use super::super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::inputs::{
@@ -419,6 +421,7 @@ pub(super) fn render_stage3_alpha_power(
         edit_power_state(pw, intents, |next| next.target_power = val.clamp_or_lo(0.50, 0.995));
     }
 
+    let locale = form.tokens.locale;
     if pw.family == PowerTestFamily::TwoProportions {
         form.ui.add_space(6.0);
         form.section_title_with_tooltip(
@@ -431,19 +434,22 @@ pub(super) fn render_stage3_alpha_power(
                 "Pooled Null / Unpooled Alt",
                 TwoProportionsMethod::PooledNullUnpooledAlt,
                 pw.two_proportions_mode == TwoProportionsMethod::PooledNullUnpooledAlt,
-            ),
+            )
+            .with_definition(power_two_proportions_definition(locale, TwoProportionsMethod::PooledNullUnpooledAlt)),
             SegmentItem::new(
                 "power.prop_method.unpooled",
                 "Unpooled Wald SE",
                 TwoProportionsMethod::Unpooled,
                 pw.two_proportions_mode == TwoProportionsMethod::Unpooled,
-            ),
+            )
+            .with_definition(power_two_proportions_definition(locale, TwoProportionsMethod::Unpooled)),
             SegmentItem::new(
                 "power.prop_method.cohens_h",
                 "Arcsine Cohen's h",
                 TwoProportionsMethod::CohensH,
                 pw.two_proportions_mode == TwoProportionsMethod::CohensH,
-            ),
+            )
+            .with_definition(power_two_proportions_definition(locale, TwoProportionsMethod::CohensH)),
         ]) {
             edit_power_state(pw, intents, |next| next.two_proportions_mode = m);
         }
@@ -463,13 +469,15 @@ pub(super) fn render_stage3_alpha_power(
                 "Schoenfeld (1983)",
                 curvebook_stats::power::SurvivalPowerMethod::Schoenfeld,
                 pw.survival_method == curvebook_stats::power::SurvivalPowerMethod::Schoenfeld,
-            ),
+            )
+            .with_definition(power_survival_definition(locale, curvebook_stats::power::SurvivalPowerMethod::Schoenfeld)),
             SegmentItem::new(
                 "power.survival_method.freedman",
                 "Freedman (1982)",
                 curvebook_stats::power::SurvivalPowerMethod::Freedman,
                 pw.survival_method == curvebook_stats::power::SurvivalPowerMethod::Freedman,
-            ),
+            )
+            .with_definition(power_survival_definition(locale, curvebook_stats::power::SurvivalPowerMethod::Freedman)),
         ]) {
             edit_power_state(pw, intents, |next| next.survival_method = m);
         }
@@ -485,13 +493,15 @@ pub(super) fn render_stage3_alpha_power(
                 "Fisher z",
                 CorrelationPowerMethod::FisherZ,
                 pw.correlation_method == CorrelationPowerMethod::FisherZ,
-            ),
+            )
+            .with_definition(power_correlation_definition(locale, CorrelationPowerMethod::FisherZ)),
             SegmentItem::new(
                 "power.corr_method.exact_t",
                 "Exact t-transform",
                 CorrelationPowerMethod::ExactTTransform,
                 pw.correlation_method == CorrelationPowerMethod::ExactTTransform,
-            ),
+            )
+            .with_definition(power_correlation_definition(locale, CorrelationPowerMethod::ExactTTransform)),
         ]) {
             edit_power_state(pw, intents, |next| next.correlation_method = m);
         }

@@ -1,4 +1,6 @@
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, SheetId};
+use curvebook_doc::{
+    Cell, CellCoord, CellValue, DataSheet, SheetId, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text,
+};
 use serde_json::json;
 
 use crate::canvas::ToolCommandIntent;
@@ -22,16 +24,56 @@ pub(super) fn build_exclude_box_intent(sheet_id: &SheetId, start: GridCellCoord,
     )
 }
 
-/// Format a single [`Cell`] into its TSV token string, normalizing `-0.0` and marking exclusions with `*`.
+fn quote_tsv_field(raw: &str) -> String {
+    let escaped = raw.replace('"', "\"\"");
+    format!("\"{escaped}\"")
+}
+
+fn is_ambiguous_tsv_text(raw: &str, decimal_separator: char) -> bool {
+    if raw.is_empty() || raw != raw.trim() || raw.starts_with('*') || raw.ends_with('*') {
+        return true;
+    }
+    if default_missing_sentinels().iter().any(|sentinel| raw.eq_ignore_ascii_case(sentinel)) {
+        return true;
+    }
+    let normalized = if decimal_separator == ',' {
+        if raw.contains('.') {
+            return false;
+        }
+        std::borrow::Cow::Owned(raw.replace(',', "."))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    normalized.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+/// Format a single [`Cell`] into its TSV token string, normalizing `-0.0` and preserving
+/// exclusions and ambiguous text tokens for lossless paste round-trips.
 #[must_use]
 pub fn format_cell_tsv_token(cell: &Cell, decimal_separator: char) -> String {
-    let base = format_cell_display(cell, decimal_separator);
-    let with_excl = if cell.excluded && !base.is_empty() { format!("{base}*") } else { base };
-    if with_excl.contains(['\t', '\n', '\r', '"']) {
-        let escaped = with_excl.replace('"', "\"\"");
-        format!("\"{escaped}\"")
-    } else {
-        with_excl
+    match &cell.value {
+        CellValue::Empty => {
+            if cell.excluded {
+                String::from("*")
+            } else {
+                String::new()
+            }
+        }
+        CellValue::Number(_) => {
+            let base = format_cell_display(cell, decimal_separator);
+            if cell.excluded && !base.is_empty() { format!("{base}*") } else { base }
+        }
+        CellValue::Text(raw) => {
+            if cell.excluded {
+                quote_tsv_field(&encode_quoted_excluded_text(raw))
+            } else if let Some(escaped) = escape_quoted_active_text(raw) {
+                quote_tsv_field(&escaped)
+            } else if raw.contains(['\t', '\n', '\r', '"']) || is_ambiguous_tsv_text(raw, decimal_separator) {
+                quote_tsv_field(raw)
+            } else {
+                raw.clone()
+            }
+        }
     }
 }
 

@@ -1368,3 +1368,26 @@ fn textbox_resize_stores_dimensions_and_panel_duplicate_creates_unique_ids_cb184
     assert_eq!(items[1].id(), "p1-copy");
     assert_eq!(items[2].id(), "p1-copy-2");
 }
+
+/// `CB-2142`: graphs with linked axes share a range, so data edited behind one redraws the other,
+/// whichever of them is looked up first.
+#[test]
+fn editing_data_behind_a_linked_graph_invalidates_its_peer() {
+    use curvebook_doc::SheetId;
+    use serde_json::json;
+    let mut app = UiApp::new();
+    for (data, graph) in [("da", "ga"), ("db", "gb")] {
+        app.execute_command("sheet.createData", json!({ "sheet_id": data, "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }))
+            .expect(data);
+        app.execute_command("table.setCell", json!({ "sheet_id": data, "row": 0, "col": 0, "value": 1.0 })).expect("cell");
+        app.execute_command("graph.create", json!({ "sheet_id": graph, "data_sheet_id": data, "title": graph })).expect(graph);
+    }
+    app.execute_command("graph.linkAxes", json!({ "group_id": "y", "axis": "y", "sheet_ids": ["ga", "gb"] })).expect("link");
+    let ctx = egui::Context::default();
+    let revs = |app: &UiApp| ["ga", "gb"].map(|id| super::async_raster::resolve_sheet_content_rev(&ctx, app, &SheetId::new(id)));
+    let before = revs(&app);
+    app.execute_command("table.setCell", json!({ "sheet_id": "da", "row": 0, "col": 0, "value": 500.0 })).expect("edit");
+    let after = revs(&app);
+    assert_ne!(before[0], after[0]);
+    assert_ne!(before[1], after[1], "the linked graph must be redrawn too");
+}

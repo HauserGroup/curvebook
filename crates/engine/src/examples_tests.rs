@@ -1,5 +1,5 @@
 use super::*;
-use curvebook_doc::{ResultStatus, SheetId};
+use curvebook_doc::{BracketLabelMode, MultiplicityMethod, OneWayMethod, ResultStatus, SheetId};
 
 #[test]
 fn all_ten_examples_build_clean_in_starter_and_complete_modes() {
@@ -84,12 +84,28 @@ fn kaplan_meier_survival_example_builds_clean_and_recomputes_on_edit() {
 
 #[test]
 fn tutorial_expected_summary_scalars_match_engine_outputs() {
-    // One-Way ANOVA
+    // One-Way Welch ANOVA + Games-Howell
     let anova = build_example_session(ExampleProjectId::OneWayAnovaTukey).expect("ANOVA");
     let rs = anova.document().result_sheets.first().expect("ANOVA result");
-    let f_stat = rs.scalars.iter().find(|s| s.key == "F").map(|s| s.value).expect("ANOVA F");
-    let p_val = rs.scalars.iter().find(|s| s.key == "P value").map(|s| s.value).expect("ANOVA P");
-    assert!(f_stat > 200.0 && p_val < 1e-4, "expected strong ANOVA effect, got F={f_stat}, P={p_val}");
+    match &rs.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => {
+            assert_eq!(spec.method, OneWayMethod::WelchAnova, "OneWayAnova example must use WelchAnova");
+            assert_eq!(spec.multiplicity.method, MultiplicityMethod::GamesHowell, "OneWayAnova example must use GamesHowell");
+        }
+        other => panic!("expected OneWayAnova, got {other:?}"),
+    }
+    let w_stat = rs.scalars.iter().find(|s| s.key == "Welch W").map(|s| s.value).expect("ANOVA Welch W");
+    let p_val = rs.scalars.iter().find(|s| s.key == "Welch P value").map(|s| s.value).expect("ANOVA Welch P value");
+    assert!(w_stat > 200.0 && p_val < 1e-4, "expected strong Welch ANOVA effect, got W={w_stat}, P={p_val}");
+    let gs = anova.document().graph_sheets.first().expect("ANOVA graph");
+    assert_eq!(gs.spec.comparisons.len(), rs.pairwise_comparisons.len(), "all pairwise comparisons should be bracketed");
+    assert!(gs.spec.comparisons.iter().all(|b| b.label_mode == BracketLabelMode::NumericPOrQ), "brackets must use NumericPOrQ");
+
+    // qPCR Tidy Calculated (Welch t-test on dCt)
+    let qpcr = build_example_session(ExampleProjectId::QpcrTidyCalculated).expect("qPCR");
+    let qpcr_rs = qpcr.document().result_sheets.first().expect("qPCR result");
+    let qpcr_p = qpcr_rs.scalars.iter().find(|s| s.key == "PValue").map(|s| s.value).expect("qPCR Welch PValue");
+    assert!(qpcr_p < 0.001, "expected significant qPCR dCt Welch t-test, got P={qpcr_p}");
 
     // Two-Group Welch t-test
     let tg = build_example_session(ExampleProjectId::TwoGroupComparison).expect("TwoGroup");

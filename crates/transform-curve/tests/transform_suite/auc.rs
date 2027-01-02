@@ -146,7 +146,7 @@ fn partial_auc_and_bailer_se_match_exact_rational_oracle() {
         baseline: AucBaseline::Fixed { value: 2.0 },
         x_min: Some(1.0),
         x_max: Some(10.5),
-        independent_time_points: true,
+        replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
         ..AreaUnderCurveSpec::default()
     };
     let analysis = auc_spec("kinetic-sd", spec.clone()).unwrap();
@@ -246,9 +246,9 @@ fn sampling_design_gating_and_n_equals_one_knot_diagnostics() {
     }
     let sheet = DataSheet::new("rep-sheet", "Replicates", TableArchetype::Xy(xy)).unwrap();
 
-    // 1. Default independent_time_points = false suppresses NetAreaSe for all series + emits Info note.
+    // 1. Default RowMeanOnly suppresses NetAreaSe for all series + emits Info note.
     let spec_dep = AreaUnderCurveSpec::default();
-    assert!(!spec_dep.independent_time_points);
+    assert_eq!(spec_dep.replicate_mode, curvebook_doc::AucReplicateMode::RowMeanOnly);
     let res_dep = run_auc(&sheet, spec_dep);
     res_dep.validate().unwrap();
     assert_eq!(res_dep.lookup_scalar("NetAreaSe", Some(0)), None);
@@ -268,8 +268,9 @@ fn sampling_design_gating_and_n_equals_one_knot_diagnostics() {
         dep_info.explanation
     );
 
-    // 2. independent_time_points = true emits NetAreaSe for Series A, leaves Series B blank (n = 1 at X = 4).
-    let spec_indep = AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() };
+    // 2. IndependentCohortsBailer emits NetAreaSe for Series A, leaves Series B blank (n = 1 at X = 4).
+    let spec_indep =
+        AreaUnderCurveSpec { replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer, ..AreaUnderCurveSpec::default() };
     let res_indep = run_auc(&sheet, spec_indep.clone());
     res_indep.validate().unwrap();
     assert!(res_indep.lookup_scalar("NetAreaSe", Some(0)).is_some());
@@ -282,7 +283,15 @@ fn sampling_design_gating_and_n_equals_one_knot_diagnostics() {
     assert_eq!(n1_info.remediation, None);
 
     // 3. Windowing to [0.0, 2.0] excludes the n = 1 knot at X = 4.0, so Series B DOES get NetAreaSe!
-    let res_sub = run_auc(&sheet, AreaUnderCurveSpec { x_min: Some(0.0), x_max: Some(2.0), independent_time_points: true, ..Default::default() });
+    let res_sub = run_auc(
+        &sheet,
+        AreaUnderCurveSpec {
+            x_min: Some(0.0),
+            x_max: Some(2.0),
+            replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
+            ..Default::default()
+        },
+    );
     assert!(res_sub.lookup_scalar("NetAreaSe", Some(1)).is_some());
     assert!(!res_sub.checklist.iter().any(|i| i.assumption.contains("n = 1")));
 
@@ -321,13 +330,8 @@ fn boundary_tolerance_snaps_jitter_and_retains_unavailable_truncated_rows() {
     )
     .unwrap();
 
-    let spec = AreaUnderCurveSpec {
-        baseline: AucBaseline::Fixed { value: 0.0 },
-        x_min: Some(30.0),
-        x_max: Some(90.0),
-        independent_time_points: false,
-        ..AreaUnderCurveSpec::default()
-    };
+    let spec =
+        AreaUnderCurveSpec { baseline: AucBaseline::Fixed { value: 0.0 }, x_min: Some(30.0), x_max: Some(90.0), ..AreaUnderCurveSpec::default() };
     let res = run_auc(&sheet, spec.clone());
     res.validate().unwrap();
     assert_eq!(res.status, ResultStatus::UpToDate);
@@ -420,13 +424,8 @@ fn peaks_under_clipped_window_and_first_point_stay_within_effective_bounds() {
     let ys: Vec<Option<f64>> = pts.iter().map(|&(_, y)| Some(y)).collect();
     let sheet = make_xy_single("peaks-clip", &xs, &[("Trace", &ys)]).unwrap();
 
-    let spec = AreaUnderCurveSpec {
-        baseline: AucBaseline::Fixed { value: 1.0 },
-        x_min: Some(3.0),
-        x_max: Some(10.0),
-        independent_time_points: false,
-        ..AreaUnderCurveSpec::default()
-    };
+    let spec =
+        AreaUnderCurveSpec { baseline: AucBaseline::Fixed { value: 1.0 }, x_min: Some(3.0), x_max: Some(10.0), ..AreaUnderCurveSpec::default() };
     let res = run_auc(&sheet, spec.clone());
     let peaks_tab = tab(&res, "auc-peaks");
     assert_eq!(peaks_tab.rows.len(), 2, "outside peak at X=1 must not appear");
@@ -849,7 +848,7 @@ fn auc_discloses_repeated_tied_x_rows_and_does_not_flag_replicates() {
     let src = DataSheet::new("auc-tied-x", "AUC Tied X", TableArchetype::Xy(xy)).unwrap();
 
     for mode in [curvebook_doc::AucReplicateMode::RowMeanOnly, curvebook_doc::AucReplicateMode::IndependentCohortsBailer] {
-        let spec = AreaUnderCurveSpec { replicate_mode: Some(mode), ..AreaUnderCurveSpec::default() };
+        let spec = AreaUnderCurveSpec { replicate_mode: mode, ..AreaUnderCurveSpec::default() };
         let an = AnalysisSpec::new("an-auc-tied", src.id.clone(), AnalysisKind::AreaUnderCurve(spec.clone())).unwrap();
         let res = execute_area_under_curve(&src, &an, &spec).unwrap();
         let net = res.scalars.iter().find(|s| s.key == "NetArea").unwrap().value;
@@ -897,7 +896,7 @@ fn auc_discloses_repeated_tied_x_rows_and_does_not_flag_replicates() {
         xy_ps.data_sets[0].cells[r][1] = Cell::number(y1);
     }
     let src_ps = DataSheet::new("auc-ps-tied", "AUC PS Tied", TableArchetype::Xy(xy_ps)).unwrap();
-    let spec_ps = AreaUnderCurveSpec { replicate_mode: Some(curvebook_doc::AucReplicateMode::PerSubject), ..AreaUnderCurveSpec::default() };
+    let spec_ps = AreaUnderCurveSpec { replicate_mode: curvebook_doc::AucReplicateMode::PerSubject, ..AreaUnderCurveSpec::default() };
     let an_ps = AnalysisSpec::new("an-auc-ps", src_ps.id.clone(), AnalysisKind::AreaUnderCurve(spec_ps.clone())).unwrap();
     let res_ps = execute_area_under_curve(&src_ps, &an_ps, &spec_ps).unwrap();
     let ps_tied = res_ps.scalars.iter().find(|s| s.key == "RepeatedXValuesAveraged").expect("per-subject tied X scalar").value;

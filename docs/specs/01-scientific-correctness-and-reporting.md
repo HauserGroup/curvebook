@@ -54,7 +54,7 @@ This specification implements CurveBook's adopted [Statistical Philosophy](../st
 ### 2.2 Explicit Non-Goals & Prohibited Practices
 
 CurveBook **MUST NOT** implement or reintroduce any of the following practices (`SPA1`–`SPA28`):
-- **No preliminary normality or variance pass/fail gates (`SP3.3`, `SP3.4`, `SPA12`):** Assumption checks MUST NEVER emit `ChecklistStatus::Pass` on newly computed results (`SPD3`), prescribe a replacement test/transform/exclusion, or auto-switch between parametric and nonparametric tests.
+- **No preliminary normality or variance pass/fail gates (`SP3.3`, `SP3.4`, `SPA12`):** `ChecklistStatus::Pass` is retired before `v1.0.0` via `#[serde(alias = "Pass")]` on `ChecklistStatus::Info` (`SPD3`); assumption checks MUST NEVER emit pass/fail verdicts, prescribe a replacement test/transform/exclusion, or auto-switch between parametric and nonparametric tests.
 - **No hiding non-significant results or adjusted *P*-values (`SP8.6`, `SPA14`):** Multi-comparison result sheets MUST report every contrast in the family and MUST NOT provide a filter that hides non-significant rows. Figures MAY show a user-selected subset only with a displayed count against the planned family (or an explicit unknown denominator) and a caption stating the selection rule. CurveBook MUST NOT select a subset by default (`SPD19`).
 - **No post-hoc (observed) power (`SP11.1`, `SPA15`):** CurveBook MUST NOT compute power, Type S error, or exaggeration ratio from an analysis's own observed effect size or label integer-rounded planning power `"Achieved power"` (`SPD8`).
 - **No desktop clutter from obsolete/superseded interval or stepwise methods (`DP2.5`, `SP4`, `SP8.4`):** Do NOT promote asymptotic Wald/Katz/Woolf contingency intervals over Baptista–Pike, Koopman, and Newcombe score intervals, and do NOT promote non-FWER stepwise range procedures (Student–Newman–Keuls, Duncan) onto primary desktop post-hoc pickers (retained only as explicit opt-in / legacy compatibility variants where already serialized).
@@ -765,7 +765,7 @@ Every numerical module MUST include property and hostile-input tests confirming 
 ### 6.3 Reopen-vs-Rerun Compatibility Suite (`SP4.3`, `F2.11`)
 
 Add checked-in pre-change fixture tests verifying:
-1. **Reopen invariance:** Opening a saved project with legacy defaults (e.g., KM `MultiplicityMethod::None`, Student *t*, legacy figure profile, old `ChecklistStatus::Pass`) preserves every stored number, tab, checklist status, and rendered figure unchanged.
+1. **Reopen invariance:** Opening a saved project with legacy defaults (e.g., KM `MultiplicityMethod::None`, Student *t*, pre-v12 figure archives, or legacy `"Pass"` checklist entries deserialized via `#[serde(alias = "Pass")]` to `ChecklistStatus::Info`) preserves every stored number, tab, and valid `v1.0.0+` rendered figure unchanged.
 2. **New-analysis defaults:** Creating a fresh analysis/graph on the same data activates Before 1.0 (`Pre-1.0`) / After 1.0 (`1.x`) defaults (KM Holm for $\ge 3$ cohorts, model-appropriate residual Shapiro–Wilk, Greenwood SE, per-group descriptives, SE-aware display formatting).
 3. **Recalculate stability:** Rerunning an unchanged analysis reproduces identical results on the same platform within the release (`SP8.1`).
 

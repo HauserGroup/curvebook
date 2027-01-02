@@ -436,9 +436,9 @@ Establish one shared, **non-persisted (`#[serde(skip)]`, zero `.curvebook` schem
 
 Consolidate all visual figure defaults under `FigureStyle` (`crates/doc/src/figure_style.rs`) and `GraphStyleSnapshot` (`crates/doc/src/graph_style_patch.rs`):
 
-- **Single inheritance hierarchy:** `Built-in Profile (UnifiedV1 | LegacyV1) -> Named Reusable Figure Style (optional) -> GraphSpec.figure_style -> Explicit Series/Axis/Annotation Overrides` (tracked via `Option<T>` inheritance and `SeriesStyleOverrideFlags` from schema `v14`).
+- **Single inheritance hierarchy:** `Built-in Profile (UnifiedV1; "LegacyV1" read alias) -> Named Reusable Figure Style (optional) -> GraphSpec.figure_style -> Explicit Series/Axis/Annotation Overrides` (tracked via `Option<T>` inheritance and `SeriesStyleOverrideFlags` from schema `v14`).
 - **Consolidated graph shape/aspect preference:** Default aspect ratio / shape for newly created graphs (`AspectMode` / canvas dimensions) MUST live inside reusable `FigureStyle` presets rather than introducing a standalone global `"default shape of new graphs"` checkbox in `preferences.json` (`DP2.5`, `VP7.1`, `U13`).
-- **Preservation guarantee:** Applying or updating a figure style is always an explicit, undoable user command (`graph.updateFigureStyle` / `graph.applyStyle`). Reopening preserves saved styles. The `F2.11` exception for invalid live marks never upgrades a profile.
+- **Preservation guarantee:** Applying a figure style is always an explicit, undoable user command (`graph.applyStyle` / `graph.applyStyleFrom`; the pre-1.0 `LegacyV1` profile and `graph.updateFigureStyle` command were retired before `v1.0.0`). Reopening preserves saved styles under `F2.11`.
 
 #### 4.4.4 Unified Project Link Manager & Explicit External-Change Notification
 
@@ -537,7 +537,7 @@ Every `1.x` release MUST pass the automated compatibility matrix in `crates/form
 
 | Scenario | Golden Fixture / Input | Required Outcome |
 |---|---|---|
-| **`1.0` project reopened in `1.x`** | Frozen `v1.0.0` golden fixtures (all 8 archetypes, analyses, graphs, layouts, `LegacyV1` and `UnifiedV1` styles, `NewmanKeuls` legacy ANOVA) | Opens with zero errors; stored numerical results, executed methods, and valid rendered geometry remain byte/tolerance-identical (`SP4.3`, `F2.11`). Pair an affected live graph with an unaffected control and a frozen copy. Verify the precise omission, reopen notice, export preflight, explicit recovery and save/reopen without changing the historical result. |
+| **`1.0` project reopened in `1.x`** | Frozen `v1.0.0` golden fixtures (all 8 archetypes, analyses, graphs, layouts, `UnifiedV1` styles plus backward-compatible `"LegacyV1"` read-alias fixtures, `NewmanKeuls` legacy ANOVA) | Opens with zero errors; stored numerical results, executed methods, and valid rendered geometry remain byte/tolerance-identical (`SP4.3`, `F2.11`). Pair an affected live graph with an unaffected control and a frozen copy. Verify the precise omission, reopen notice, export preflight, explicit recovery and save/reopen without changing the historical result. |
 | **`1.0` project edited & re-saved on same schema version** | Opened `v1.0.0` fixture + routine cell/title edit in a `1.x` release sharing `V_1_0` | Emits `schema_version = V_1_0`; reopens cleanly in `v1.0.0` (`ValidationMode::Strict`) with zero field loss. *(Cross-schema downgrade writing is tested only if the conditional §6.1 prototype gate is later adopted.)* |
 | **Bumped `1.x` archive opened in `1.0`** | Synthetic `V_1_X` archive (`schema_version = V_1_0 + 1`) | Refused deterministically with `FormatError::UnsupportedSchemaVersion` and clear remediation; on-disk file untouched. |
 | **Rerunning unchanged analysis within same release** | Same `DataSheet` + `AnalysisSpec` (including seeded bootstrap/permutation and civil-date origin fits) | Produces bit-identical outputs on the same platform and agrees within documented `D1` tolerances across macOS, Windows, and Linux (`SP8.1`). |

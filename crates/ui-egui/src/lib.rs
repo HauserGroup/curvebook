@@ -80,10 +80,11 @@ pub use menus::{
 };
 pub use modal_predicates::ControlEnablement;
 pub use os_integration::{
-    ClipboardBundle, FIGURE_CLIPBOARD_DPI, GITHUB_FEEDBACK_URL, OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter, PlatformUrlOpener,
-    SystemPlatformClipboardAdapter, SystemPlatformUrlOpener, build_cf_html_payload, discover_os_printers, open_allowlisted_external_url,
-    open_github_issue_url, open_os_print_preview_dialog, open_os_print_preview_dialog_titled, open_os_system_print_dialog_titled,
-    read_os_clipboard_pdf_bytes, read_os_clipboard_text, validate_external_url, validate_github_issue_url,
+    ClipboardBundle, FIGURE_CLIPBOARD_DPI, GITHUB_FEEDBACK_URL, MANUAL_BASE_URL, MANUAL_TOPIC_URLS, ManualTopic, ManualTopicSpec,
+    OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter, PlatformUrlOpener, SystemPlatformClipboardAdapter, SystemPlatformUrlOpener,
+    build_cf_html_payload, discover_os_printers, open_allowlisted_external_url, open_github_issue_url, open_os_print_preview_dialog,
+    open_os_print_preview_dialog_titled, open_os_system_print_dialog_titled, read_os_clipboard_pdf_bytes, read_os_clipboard_text,
+    validate_external_url, validate_github_issue_url,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use os_integration::{StubPlatformClipboardAdapter, StubPlatformUrlOpener};

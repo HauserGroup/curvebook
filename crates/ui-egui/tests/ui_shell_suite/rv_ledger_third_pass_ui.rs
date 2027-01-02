@@ -242,7 +242,7 @@ fn rv78_assumption_and_matching_toggles_preserve_compatible_submethods_and_reml(
     );
 
     let mut rm_spec = OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        method: OneWayMethod::RepeatedMeasures,
         mixed_effects_reml: true,
         df_method: MixedModelDfMethod::KenwardRoger,
         residual_covariance: ResidualCovariance::Unstructured,
@@ -260,7 +260,7 @@ fn rv78_assumption_and_matching_toggles_preserve_compatible_submethods_and_reml(
     };
     assert_eq!(
         (after.method, after.mixed_effects_reml, after.df_method, after.residual_covariance),
-        (OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, true, MixedModelDfMethod::KenwardRoger, ResidualCovariance::Unstructured)
+        (OneWayMethod::RepeatedMeasures, true, MixedModelDfMethod::KenwardRoger, ResidualCovariance::Unstructured)
     );
     Ok(())
 }

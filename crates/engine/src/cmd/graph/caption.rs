@@ -45,175 +45,65 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
         return Vec::new();
     };
     let facts = FigureCaptionFacts::resolve(graph, &scene, doc);
-    let primary_id = graph.spec.primary_source_sheet_id.clone();
-    let mut entries = Vec::new();
+    let primary_id = &graph.spec.primary_source_sheet_id;
+    let bound_to_graph = || CaptionBindingTarget::Graph { sheet_id: graph.id.clone() };
 
-    for clause in &facts.clauses {
-        match clause {
-            CaptionClause::FigureTitle { title } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: String::from("figure_title"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: title.clone(),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
-            }
-            CaptionClause::AxisScaleNotice { axis, scale, unit } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("axis_scale:{axis}"),
-                    binding: CaptionBindingTarget::AxisUnit { axis: axis_slot_from_str(axis) },
-                    group_label: None,
-                    typed_value: format!("{scale:?}"),
-                    unit: unit.clone(),
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: !matches!(scale, curvebook_doc::AxisScale::Linear),
-                });
-            }
-            CaptionClause::UnitUnknown { axis } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("unit_unknown:{axis}"),
-                    binding: CaptionBindingTarget::AxisUnit { axis: axis_slot_from_str(axis) },
-                    group_label: None,
-                    typed_value: String::from("unknown"),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
-            }
-            CaptionClause::GroupCounts { groups, .. } => {
-                for (idx, g) in groups.iter().enumerate() {
-                    let count_str = g.count.to_string();
-                    let label = format!("{} (n = {})", g.label, g.count);
-                    entries.push(ResolvedCaptionEntry {
-                        clause_key: format!("group_count:{idx}"),
-                        binding: CaptionBindingTarget::Group {
-                            source_sheet_id: primary_id.clone(),
-                            group_index: idx,
-                            expected_label: Some(g.label.clone()),
-                        },
-                        group_label: Some(g.label.clone()),
-                        typed_value: count_str,
-                        unit: Some(if g.summary_only { String::from("entries") } else { String::from("observations") }),
-                        rendered_english: label,
-                        required_qualification: false,
-                    });
+    facts
+        .keyed_clauses(graph)
+        .into_iter()
+        .map(|keyed| {
+            let mut unit = None;
+            let (binding, typed_value) = match keyed.clause {
+                CaptionClause::FigureTitle { title } => (bound_to_graph(), title.clone()),
+                CaptionClause::AxisScaleNotice { axis, scale, unit: axis_unit } => {
+                    unit.clone_from(axis_unit);
+                    (CaptionBindingTarget::AxisUnit { axis: axis_slot_from_str(axis) }, format!("{scale:?}"))
                 }
-            }
-            CaptionClause::SelectionRule { label } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("selection_rule:{primary_id}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: label.clone(),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
-            }
-            CaptionClause::ExecutedAdjustment { method, threshold, .. } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("adjustment:{primary_id}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: format!("{method} ({threshold})"),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: true,
-                });
-            }
-            CaptionClause::Normalization(prov) => {
-                if !matches!(prov, curvebook_chart::NormalizationProvenance::None) {
-                    entries.push(ResolvedCaptionEntry {
-                        clause_key: format!("normalization:{primary_id}"),
-                        binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                        group_label: None,
-                        typed_value: format!("{prov:?}"),
-                        unit: None,
-                        rendered_english: curvebook_chart::render_clause_english(clause),
-                        required_qualification: true,
-                    });
+                CaptionClause::UnitUnknown { axis } => (CaptionBindingTarget::AxisUnit { axis: axis_slot_from_str(axis) }, String::from("unknown")),
+                CaptionClause::GroupCounts { .. } => match keyed.group {
+                    Some((group_index, g)) => {
+                        unit = Some(String::from(if g.summary_only { "entries" } else { "observations" }));
+                        let binding =
+                            CaptionBindingTarget::Group { source_sheet_id: primary_id.clone(), group_index, expected_label: Some(g.label.clone()) };
+                        (binding, g.count.to_string())
+                    }
+                    None => (bound_to_graph(), String::new()),
+                },
+                CaptionClause::SelectionRule { label } | CaptionClause::DispersionRule { label } | CaptionClause::NestedSummary { label } => {
+                    (bound_to_graph(), label.clone())
                 }
-            }
-            CaptionClause::FitMembership { result_sheet_id, analyzed, counting_unit, .. } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("fit_membership:{result_sheet_id}"),
-                    binding: CaptionBindingTarget::CountingUnit {
+                CaptionClause::ExecutedAdjustment { method, threshold, .. } => (bound_to_graph(), format!("{method} ({threshold})")),
+                CaptionClause::Normalization(prov) => (bound_to_graph(), format!("{prov:?}")),
+                CaptionClause::FitMembership { result_sheet_id, analyzed, counting_unit, .. } => (
+                    CaptionBindingTarget::CountingUnit {
                         result_sheet_id: Some(result_sheet_id.clone()),
                         source_sheet_id: primary_id.clone(),
                         unit: *counting_unit,
                     },
-                    group_label: None,
-                    typed_value: analyzed.map_or_else(|| String::from("unavailable"), |n| n.to_string()),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
+                    analyzed.map_or_else(|| String::from("unavailable"), |n| n.to_string()),
+                ),
+                CaptionClause::StaleResultNotice { result_sheet_id, state } => {
+                    (CaptionBindingTarget::Result { result_sheet_id: result_sheet_id.clone() }, format!("{state:?}"))
+                }
+                CaptionClause::DisplayAccounting { visible, .. } => {
+                    unit = Some(String::from("visible"));
+                    (bound_to_graph(), visible.to_string())
+                }
+                CaptionClause::OmissionReconciliation { total_recorded, analyzed, visible_active, .. } => {
+                    (bound_to_graph(), format!("{total_recorded}/{analyzed}/{visible_active}"))
+                }
+            };
+            ResolvedCaptionEntry {
+                clause_key: keyed.key,
+                binding,
+                group_label: keyed.group.map(|(_, g)| g.label.clone()),
+                typed_value,
+                unit,
+                rendered_english: keyed.rendered_english,
+                required_qualification: keyed.required_qualification,
             }
-            CaptionClause::StaleResultNotice { result_sheet_id, state } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("stale_notice:{result_sheet_id}"),
-                    binding: CaptionBindingTarget::Result { result_sheet_id: result_sheet_id.clone() },
-                    group_label: None,
-                    typed_value: format!("{state:?}"),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: true,
-                });
-            }
-            CaptionClause::DisplayAccounting { series_label, layer, visible, .. } => {
-                let layer_key = match layer {
-                    curvebook_chart::DisplayLayerKind::ActivePoints => "active",
-                    curvebook_chart::DisplayLayerKind::ExcludedPoints => "excluded",
-                };
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("display_accounting:{series_label}:{layer_key}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: visible.to_string(),
-                    unit: Some(String::from("visible")),
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
-            }
-            CaptionClause::DispersionRule { label } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("dispersion_rule:{primary_id}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: label.clone(),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: true,
-                });
-            }
-            CaptionClause::OmissionReconciliation { total_recorded, analyzed, visible_active, .. } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("reconciliation:{primary_id}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: format!("{total_recorded}/{analyzed}/{visible_active}"),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: false,
-                });
-            }
-            CaptionClause::NestedSummary { label } => {
-                entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("nested_summary:{primary_id}"),
-                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
-                    group_label: None,
-                    typed_value: label.clone(),
-                    unit: None,
-                    rendered_english: curvebook_chart::render_clause_english(clause),
-                    required_qualification: true,
-                });
-            }
-        }
-    }
-    entries
+        })
+        .collect()
 }
 
 /// Build an automatic [`FigureCaptionSpec`] seeded with live source-bound spans.
@@ -527,6 +417,20 @@ pub(crate) fn caption_preflight_issues(doc: &ProjectDocument, graph: &GraphSheet
     (issues, summary)
 }
 
+/// Current fact behind a span, or `None` when its link is broken or the key now names another group.
+fn live_entry_for<'a>(
+    live_by_key: &BTreeMap<&str, &'a ResolvedCaptionEntry>,
+    clause_key: &str,
+    binding: &CaptionBindingTarget,
+) -> Option<&'a ResolvedCaptionEntry> {
+    let live = live_by_key.get(clause_key).copied()?;
+    match binding {
+        CaptionBindingTarget::Broken { .. } => None,
+        CaptionBindingTarget::Group { expected_label: Some(expected), .. } if live.group_label.as_ref() != Some(expected) => None,
+        _ => Some(live),
+    }
+}
+
 fn ensure_seeded_caption(doc: &ProjectDocument, graph: &GraphSheet) -> FigureCaptionSpec {
     match &graph.spec.caption {
         Some(existing) if !existing.spans.is_empty() => existing.clone(),
@@ -621,7 +525,7 @@ pub(crate) fn exec_graph_edit_caption(ctx: &mut Ctx<'_>, params: GraphEditCaptio
             };
             let (clause_key, binding, required_qualification, prev_val, unit) = match &span.kind {
                 CaptionSpanKind::LinkedClause { clause_key, binding, required_qualification, last_value } => {
-                    let live = live_by_key.get(clause_key.as_str());
+                    let live = live_entry_for(&live_by_key, clause_key, binding);
                     let typed = params
                         .reviewed_value
                         .clone()
@@ -692,7 +596,7 @@ pub(crate) fn exec_graph_edit_caption(ctx: &mut Ctx<'_>, params: GraphEditCaptio
                 return Err(bad_input(format!("caption span `{span_id}` not found on `{graph_id}`")));
             };
             if let CaptionSpanKind::RemovedOptionalPlaceholder { clause_key, binding, last_known_value } = &span.kind {
-                let live = live_by_key.get(clause_key.as_str());
+                let live = live_entry_for(&live_by_key, clause_key, binding);
                 span.kind = CaptionSpanKind::LinkedClause {
                     clause_key: clause_key.clone(),
                     binding: binding.clone(),

@@ -30,6 +30,7 @@ pub(super) fn is_contrast_family_result(res: &ResultSheet) -> bool {
 pub(super) struct ContrastForestExtracted {
     pub(super) entries: Vec<ForestEntry>,
     pub(super) is_ratio_scale: bool,
+    pub(super) is_log_difference: bool,
     pub(super) confidence: ConfidenceLevel,
     pub(super) coverage: Option<IntervalCoverage>,
     pub(super) is_fdr: bool,
@@ -75,6 +76,17 @@ fn find_est_col(tab: &ResultTab) -> Option<usize> {
         })
 }
 
+/// Back-transformed ratio column of a lognormal contrast family and the column of its interval.
+fn find_back_transformed_ratio_cols(tab: &ResultTab) -> Option<(usize, Option<usize>)> {
+    let position = |needle: &str| tab.column_headers.iter().position(|h| h.contains(needle));
+    position("Geometric Mean Ratio").map(|est| (est, position("CI of Ratio")))
+}
+
+fn has_log_x_axis(spec: &curvebook_doc::GraphSpec) -> bool {
+    use curvebook_doc::AxisScale;
+    spec.x_axis.segments.first().is_some_and(|s| matches!(s.scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln))
+}
+
 fn find_ci_col(tab: &ResultTab) -> Option<usize> {
     tab.column_headers
         .iter()
@@ -83,26 +95,33 @@ fn find_ci_col(tab: &ResultTab) -> Option<usize> {
         .or_else(|| tab.rows.iter().find_map(|r| r.iter().position(|c| matches!(c, ResultCell::ConfidenceInterval { .. }))))
 }
 
-fn find_adj_p_col(tab: &ResultTab) -> (Option<usize>, bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContrastPColumnKind {
+    FdrQ,
+    AdjustedP,
+    UnadjustedP,
+}
+
+fn find_adj_p_col(tab: &ResultTab) -> Option<(usize, ContrastPColumnKind)> {
     if let Some(idx) = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
         l.contains("fdr") || l.contains("q value") || l.contains("q-value")
     }) {
-        return (Some(idx), true);
+        return Some((idx, ContrastPColumnKind::FdrQ));
     }
     if let Some(idx) = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
-        l.contains("adjusted p") || l.contains("adj. p") || l.contains("adj p")
+        !l.contains("unadj") && (l.contains("adjusted p") || l.contains("adj. p") || l.contains("adj p") || l.contains("p_adj") || l.contains("padj"))
     }) {
-        return (Some(idx), false);
+        return Some((idx, ContrastPColumnKind::AdjustedP));
     }
     if let Some(idx) = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
-        l.contains("unadjusted p") || l.contains("raw p") || l == "p value" || l == "p-value"
+        l.contains("unadjusted p") || l.contains("unadj. p") || l.contains("unadj p") || l.contains("raw p") || l == "p value" || l == "p-value"
     }) {
-        return (Some(idx), false);
+        return Some((idx, ContrastPColumnKind::UnadjustedP));
     }
-    (None, false)
+    None
 }
 
 fn find_sig_col(tab: &ResultTab) -> Option<usize> {
@@ -187,13 +206,20 @@ pub(super) fn extract_contrast_forest_entries(
             format!("Plotting family '{}'; other comparison families not shown: {}.", tab.title, others.join(", ")),
         ));
     }
-    let est_col = find_est_col(tab);
-    let ci_col = find_ci_col(tab);
-    let (adj_p_col, col_is_fdr) = find_adj_p_col(tab);
+    // A lognormal family holds the ln difference and its back-transformed ratio side by side. Plot the
+    // ratio when the figure asks for ratios, so that ln values never stand under a ratio title.
+    let wants_ratio =
+        graph.spec.forest_ratio_scale.unwrap_or_else(|| title_implies_ratio_scale(&graph.spec.x_axis.title) || has_log_x_axis(&graph.spec));
+    let ratio_cols = wants_ratio.then(|| find_back_transformed_ratio_cols(tab)).flatten();
+    let est_col = ratio_cols.map(|(est, _)| est).or_else(|| find_est_col(tab));
+    let ci_col = ratio_cols.map_or_else(|| find_ci_col(tab), |(_, ci)| ci);
+    let p_col_match = find_adj_p_col(tab);
+    let adj_p_col = p_col_match.map(|(idx, _)| idx);
+    let p_col_kind = p_col_match.map(|(_, kind)| kind);
     let sig_col = find_sig_col(tab);
-    let is_fdr = col_is_fdr || res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_fdr());
-    let is_unadjusted = res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_unadjusted())
-        || adj_p_col.and_then(|c| tab.column_headers.get(c)).is_some_and(|h| h.to_ascii_lowercase().contains("unadjusted"));
+    let is_fdr = p_col_kind == Some(ContrastPColumnKind::FdrQ) || res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_fdr());
+    let is_unadjusted = !is_fdr
+        && (p_col_kind == Some(ContrastPColumnKind::UnadjustedP) || res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_unadjusted()));
     let coverage = resolve_coverage(tab, ci_col, res);
     let est_header = est_col.and_then(|c| tab.column_headers.get(c)).map(String::as_str).unwrap_or("");
     let is_ratio_scale = title_implies_ratio_scale(est_header);
@@ -220,7 +246,7 @@ pub(super) fn extract_contrast_forest_entries(
             .and_then(|c| row.get(c))
             .and_then(ResultCell::as_f64)
             .filter(|v| v.is_finite())
-            .or_else(|| pair_rec.and_then(|p| p.estimate_diff));
+            .or_else(|| pair_rec.filter(|_| ratio_cols.is_none()).and_then(|p| p.estimate_diff));
         let p_opt = cell_p_value(adj_p_col.and_then(|c| row.get(c))).or_else(|| pair_rec.map(|p| p.raw_p_or_q).filter(|v| v.is_finite()));
         let row_is_fdr = is_fdr || pair_rec.is_some_and(|p| p.is_fdr_q);
         let significant = match sig_col.and_then(|c| row.get(c)) {
@@ -416,6 +442,7 @@ pub(super) fn extract_contrast_forest_entries(
     Some(ContrastForestExtracted {
         entries,
         is_ratio_scale,
+        is_log_difference: est_header.eq_ignore_ascii_case("Log Mean Diff."),
         confidence: res.analysis.confidence_level,
         coverage,
         is_fdr,
@@ -479,8 +506,10 @@ pub(super) fn default_forest_x_title(
     is_fdr: bool,
     is_unadjusted: bool,
     is_contrast_family: bool,
+    is_log_difference: bool,
     ci_pct: &str,
 ) -> String {
+    let difference = if is_log_difference { "Difference of ln Means" } else { "Contrast Estimate" };
     let p_tag = if is_fdr {
         "FDR q"
     } else if is_unadjusted {
@@ -490,13 +519,13 @@ pub(super) fn default_forest_x_title(
     };
     match (is_ratio, coverage) {
         (true, Some(IntervalCoverage::Simultaneous)) => format!("Effect Ratio ({ci_pct}% simultaneous CI)"),
-        (false, Some(IntervalCoverage::Simultaneous)) => format!("Contrast Estimate ({ci_pct}% simultaneous CI)"),
+        (false, Some(IntervalCoverage::Simultaneous)) => format!("{difference} ({ci_pct}% simultaneous CI)"),
         (true, Some(IntervalCoverage::Marginal)) => format!("Effect Ratio ({ci_pct}% marginal CI, unadjusted)"),
-        (false, Some(IntervalCoverage::Marginal)) => format!("Contrast Estimate ({ci_pct}% marginal CI, unadjusted)"),
+        (false, Some(IntervalCoverage::Marginal)) => format!("{difference} ({ci_pct}% marginal CI, unadjusted)"),
         (true, Some(IntervalCoverage::Omitted)) => format!("Effect Ratio (CI omitted; {p_tag} shown)"),
-        (false, Some(IntervalCoverage::Omitted)) => format!("Contrast Estimate (CI omitted; {p_tag} shown)"),
+        (false, Some(IntervalCoverage::Omitted)) => format!("{difference} (CI omitted; {p_tag} shown)"),
         (true, None) if is_contrast_family => format!("Effect Ratio ({ci_pct}% CI; coverage not stated)"),
-        (false, None) if is_contrast_family => format!("Contrast Estimate ({ci_pct}% CI; coverage not stated)"),
+        (false, None) if is_contrast_family => format!("{difference} ({ci_pct}% CI; coverage not stated)"),
         (true, None) => format!("Effect Ratio ({ci_pct}% CI)"),
         (false, None) => format!("Effect Estimate ({ci_pct}% CI)"),
     }

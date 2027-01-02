@@ -39,7 +39,7 @@ fn audit_39_87_91_92_113_multivariate_corr_pca_clustering_and_mi() {
     }
     let r_cm = run_kind(
         &mv_opt_sheet("cm", &[("A", &a), ("B", &b), ("C", &k), ("D", &d)]),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }),
     )
     .unwrap();
     assert!(matches!(tab_by_id(&r_cm, "corr-matrix-r").rows[0][2], ResultCell::Empty));
@@ -116,7 +116,7 @@ fn audit_39_87_91_92_113_multivariate_corr_pca_clustering_and_mi() {
 fn audit_fa_sec06_02_multivariate_presummarized_xy_parity_and_horn_pa() {
     // 3. Multivariate pre-summarized guards & XY RawReplicates parity (FA-SEC06-02).
     let mv_specs = [
-        MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None },
+        MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson },
         MultivariateSpec::Pca {
             standardize: true,
             parallel_analysis_seed: None,
@@ -570,8 +570,7 @@ fn cb172_correlation_matrix_omits_diagonal_p_q_and_reports_pairwise_n_tab() {
         ],
     );
     for method in [CorrelationMethod::Pearson, CorrelationMethod::Spearman, CorrelationMethod::KendallTauB] {
-        let res =
-            run_kind(&sh, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) })).unwrap();
+        let res = run_kind(&sh, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method })).unwrap();
         let tab_p = tab_by_id(&res, "corr-matrix-p");
         let tab_q = tab_by_id(&res, "corr-matrix-fdr");
         let tab_n = tab_by_id(&res, "corr-matrix-n");
@@ -643,7 +642,7 @@ fn cb173_kendall_knight_matches_bruteforce_with_ties_scales_and_cancels() {
     assert!(matches!(
         run_kind_cancellable(
             &sh,
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::KendallTauB) }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::KendallTauB }),
             Some(&cancel),
         ),
         Err(CancellableStatsError::Cancelled)
@@ -832,11 +831,8 @@ fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearma
         curvebook_doc::ColumnDesignHint::UnpairedReplicates,
         &[("X1", x1.as_slice()), ("X2", x2.as_slice()), ("X3", &x3)],
     );
-    let res_mixed = run_kind(
-        &mixed,
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) }),
-    )
-    .unwrap();
+    let res_mixed =
+        run_kind(&mixed, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman })).unwrap();
     let p_notes = tab_by_id(&res_mixed, "corr-matrix-p").footnotes.join(" ");
     assert!(
         p_notes.contains("2 of 2 exact test(s) (out of 3 pairwise test(s); exact for n <= 9)"),
@@ -1252,19 +1248,12 @@ fn correlation_cis_and_named_constants_parity() {
     let mut spec = curvebook_doc::AnalysisSpec::new(
         "r-ci",
         "mv-ci",
-        curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::CorrelationMatrix {
-            spearman_rank: true,
-            method: Some(CorrelationMethod::Spearman),
-        }),
+        curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman }),
     )
     .expect("spec");
     spec.confidence_level = conf999;
-    let rs = run_multivariate_analysis(
-        &sheet,
-        &spec,
-        &curvebook_doc::MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) },
-    )
-    .expect("run");
+    let rs = run_multivariate_analysis(&sheet, &spec, &curvebook_doc::MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman })
+        .expect("run");
     let ci_tab = tab_by_id(&rs, "corr-matrix-ci");
     assert!(ci_tab.title.contains("99.9%") && ci_tab.title.to_lowercase().contains("marginal"));
     assert!(

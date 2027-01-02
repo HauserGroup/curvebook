@@ -9,6 +9,7 @@ mod keyboard_nav;
 mod state;
 mod table_layout;
 mod table_paint;
+mod term_help;
 #[cfg(test)]
 mod tests;
 
@@ -518,6 +519,14 @@ pub(super) fn render_results_view_for_sheet_with_options(
         }
     }
     report.active_tab_index = active_idx;
+
+    // Dismiss any open workspace-level Results term popover when a modal opens or when switching
+    // Result sheets or sub-tabs (safe when a modal is open: never clears modal term popovers).
+    let current_sheet_tab = (rs.id.clone(), active_idx);
+    if !enabled || state.last_rendered_sheet_tab.as_ref() != Some(&current_sheet_tab) {
+        super::ui_kit::dismiss_workspace_term_definition_popover(ui.ctx());
+        state.last_rendered_sheet_tab = Some(current_sheet_tab);
+    }
 
     let avail = ui.available_rect_before_wrap();
     if avail.width() < 40.0 || avail.height() < 40.0 {

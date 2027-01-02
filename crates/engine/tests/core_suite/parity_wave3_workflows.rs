@@ -307,8 +307,11 @@ fn nonlinear_fit_overrides_parameter_scopes_and_lrt_parity() {
             && nl.parameter_rules[1].scope == ParameterScope::ColumnTitleConstant
     );
     assert_eq!(
-        nl.comparison,
-        Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("log_agonist_vs_response_3pl") })
+        nl.effective_comparison(),
+        Some((
+            curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest,
+            curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") },
+        ))
     );
     assert_eq!(
         (nl.x_range_filter, nl.y_range_filter, nl.plot_x_min, nl.plot_x_max),

@@ -276,6 +276,9 @@ pub struct GenerateReportParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure_sheet_id: Option<String>,
+    /// Append sheet-scoped pre-flight audit notices (and wrap Markdown output with a concise analysis summary header; default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_audit: Option<bool>,
     /// Optional output file path.
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,8 +517,9 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
         })?,
     };
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
+    let include_audit = params.include_audit.unwrap_or(false);
     let doc = ctx.session.document();
-    let (report, figure_caption, resolved_figure_id) = match params.figure_sheet_id.as_deref() {
+    let (base_report, figure_caption, resolved_figure_id) = match params.figure_sheet_id.as_deref() {
         None => (generate_methods_report_with_scope(doc, &id, format, scope)?, None, None),
         Some(raw_gid) => {
             let gid = parse_sheet_id(raw_gid)?;
@@ -531,6 +535,7 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
             (rendered, Some(facts.render_english()), Some(gid))
         }
     };
+    let report = if include_audit { decorate_report_with_audit(doc, &id, format, base_report) } else { base_report };
     let mut payload = json!({
         "sheet_id": id.as_str(),
         "format": format.as_str(),
@@ -538,6 +543,9 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
         "byte_len": report.len(),
         "path": params.path,
     });
+    if include_audit && let Some(obj) = payload.as_object_mut() {
+        obj.insert(String::from("include_audit"), json!(true));
+    }
     if let (Some(caption), Some(gid)) = (figure_caption, resolved_figure_id) {
         set_payload_str(&mut payload, "figure_sheet_id", gid.as_str());
         set_payload_str(&mut payload, "figure_caption", &caption);
@@ -556,6 +564,177 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
         },
         payload,
     )
+}
+
+fn collect_audit_target_sheet_ids(doc: &ProjectDocument, result_id: &SheetId) -> std::collections::BTreeSet<String> {
+    let mut target_ids = std::collections::BTreeSet::new();
+    target_ids.insert(result_id.as_str().to_owned());
+
+    let mut visited = std::collections::BTreeSet::new();
+    visited.insert(result_id);
+    let mut cursor = doc.result_sheet(result_id).and_then(|res| res.analysis.source_sheet_id.as_ref());
+    while let Some(sid) = cursor {
+        if !visited.insert(sid) {
+            break;
+        }
+        if doc.data_sheet(sid).is_some() {
+            target_ids.insert(sid.as_str().to_owned());
+            break;
+        }
+        cursor = doc.result_sheet(sid).and_then(|up| up.analysis.source_sheet_id.as_ref());
+    }
+    target_ids
+}
+
+fn escape_inline_single_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+fn escape_latex_audit_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\textbackslash{}"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '_' => out.push_str("\\_"),
+            '%' => out.push_str("\\%"),
+            '&' => out.push_str("\\&"),
+            '#' => out.push_str("\\#"),
+            '$' => out.push_str("\\$"),
+            '^' => out.push_str("\\textasciicircum{}"),
+            '~' => out.push_str("\\textasciitilde{}"),
+            '\r' | '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn decorate_report_with_audit(doc: &ProjectDocument, result_id: &SheetId, format: ReportFormat, base_report: String) -> String {
+    use std::fmt::Write as _;
+
+    let sheet_title = doc.result_sheet(result_id).map_or_else(|| result_id.as_str(), |res| res.title());
+    let audit = crate::preflight_audit::audit_project(doc);
+    let target_ids = collect_audit_target_sheet_ids(doc, result_id);
+    let matching_findings: Vec<&crate::preflight_audit::AuditFinding> =
+        audit.findings.iter().filter(|finding| target_ids.contains(&finding.sheet_id)).collect();
+    let partial_notice = audit.partial_sheets.iter().find(|sheet| sheet.sheet_id == result_id.as_str());
+
+    let mut out = match format {
+        ReportFormat::Markdown => {
+            let header = format!("# CurveBook Analysis Summary \u{2014} {}", escape_inline_single_line(sheet_title));
+            if base_report.starts_with("# Statistical Methods and Results Report:") {
+                match base_report.split_once('\n') {
+                    Some((_, rest)) => format!("{header}\n{rest}"),
+                    None => header,
+                }
+            } else if base_report.starts_with("# ") {
+                base_report
+            } else {
+                format!("{header}\n\n{base_report}")
+            }
+        }
+        ReportFormat::PlainText | ReportFormat::Latex => base_report,
+    };
+
+    while out.ends_with('\n') {
+        out.pop();
+    }
+
+    match format {
+        ReportFormat::Markdown => {
+            let _ = writeln!(out, "\n\n## Pre-flight Audit Notices\n");
+            if matching_findings.is_empty() && partial_notice.is_none() {
+                let _ = writeln!(out, "No pre-flight audit notices for this result.");
+            } else {
+                if let Some(partial) = partial_notice {
+                    let _ = writeln!(
+                        out,
+                        "- **[{}]** {} (`{}`): {}",
+                        escape_inline_single_line(&partial.status),
+                        escape_inline_single_line(&partial.sheet_title),
+                        escape_inline_single_line(&partial.sheet_id),
+                        escape_inline_single_line(&partial.reason)
+                    );
+                }
+                for finding in matching_findings {
+                    let _ = writeln!(
+                        out,
+                        "- **[{}]** `{}` ({} `{}`): {} *Evidence:* {}",
+                        finding.severity.as_str(),
+                        escape_inline_single_line(&finding.rule_id),
+                        escape_inline_single_line(&finding.sheet_title),
+                        escape_inline_single_line(&finding.sheet_id),
+                        escape_inline_single_line(&finding.summary),
+                        escape_inline_single_line(&finding.evidence)
+                    );
+                }
+            }
+        }
+        ReportFormat::PlainText => {
+            let _ = writeln!(out, "\n\nPre-flight Audit Notices\n------------------------");
+            if matching_findings.is_empty() && partial_notice.is_none() {
+                let _ = writeln!(out, "No pre-flight audit notices for this result.");
+            } else {
+                if let Some(partial) = partial_notice {
+                    let _ = writeln!(
+                        out,
+                        "- [{}] {} ({}): {}",
+                        escape_inline_single_line(&partial.status),
+                        escape_inline_single_line(&partial.sheet_title),
+                        escape_inline_single_line(&partial.sheet_id),
+                        escape_inline_single_line(&partial.reason)
+                    );
+                }
+                for finding in matching_findings {
+                    let _ = writeln!(
+                        out,
+                        "- [{}] {} ({} {}): {} [evidence: {}]",
+                        finding.severity.as_str(),
+                        escape_inline_single_line(&finding.rule_id),
+                        escape_inline_single_line(&finding.sheet_title),
+                        escape_inline_single_line(&finding.sheet_id),
+                        escape_inline_single_line(&finding.summary),
+                        escape_inline_single_line(&finding.evidence)
+                    );
+                }
+            }
+        }
+        ReportFormat::Latex => {
+            let _ = writeln!(out, "\n\n\\subsection*{{Pre-flight Audit Notices}}");
+            if matching_findings.is_empty() && partial_notice.is_none() {
+                let _ = writeln!(out, "No pre-flight audit notices for this result.");
+            } else {
+                let _ = writeln!(out, "\\begin{{itemize}}");
+                if let Some(partial) = partial_notice {
+                    let _ = writeln!(
+                        out,
+                        "  \\item \\textbf{{[{}]}} {} (\\texttt{{{}}}): {}",
+                        escape_latex_audit_text(&partial.status),
+                        escape_latex_audit_text(&partial.sheet_title),
+                        escape_latex_audit_text(&partial.sheet_id),
+                        escape_latex_audit_text(&partial.reason)
+                    );
+                }
+                for finding in matching_findings {
+                    let _ = writeln!(
+                        out,
+                        "  \\item \\textbf{{[{}]}} \\texttt{{{}}} ({} \\texttt{{{}}}): {} Evidence: {}",
+                        escape_latex_audit_text(finding.severity.as_str()),
+                        escape_latex_audit_text(&finding.rule_id),
+                        escape_latex_audit_text(&finding.sheet_title),
+                        escape_latex_audit_text(&finding.sheet_id),
+                        escape_latex_audit_text(&finding.summary),
+                        escape_latex_audit_text(&finding.evidence)
+                    );
+                }
+                let _ = writeln!(out, "\\end{{itemize}}");
+            }
+        }
+    }
+
+    out
 }
 
 pub(super) fn validate_bland_altman_for_sheet(source_ds: &DataSheet, ba: &BlandAltmanSpec) -> Result<(), EngineError> {

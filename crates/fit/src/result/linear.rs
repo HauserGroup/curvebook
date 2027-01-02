@@ -478,7 +478,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
 
     append_auc_scalars_and_tab(&mut result, &datasets, None);
     let fit_refs: Vec<(&str, &SimpleLinearResult)> = fits.iter().map(|(_, lbl, f, _, _)| (lbl.as_str(), f)).collect();
-    let total_resid_rows = append_linear_residuals_tab(&mut result, &fit_refs);
+    let source_rows: Vec<Vec<usize>> = datasets.iter().map(|ds| ds.points.iter().map(|p| p.row).collect()).collect();
+    let total_resid_rows = append_linear_residuals_tab(&mut result, &fit_refs, &source_rows);
     result.residual_definition = Some(linear_residual_definition(false).with_qq_reference_line_for_n(total_resid_rows));
     accounting.analyzed = fits.iter().map(|(_, _, f, _, _)| f.n).sum();
     append_observation_accounting_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
@@ -1007,8 +1008,9 @@ fn build_linear_overlay_points(
 }
 
 /// Emit canonical `linear_residuals` tab (`SC-A5.2`–`SC-A5.5`) with Blom (1958) expected normal
-/// quantiles assigned via deterministic stable sort `(residual, row_order)`.
-fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(&str, &SimpleLinearResult)]) -> usize {
+/// quantiles assigned via deterministic stable sort `(residual, observation order)`.
+/// `source_rows` holds the zero-based table row of each observation, per fit.
+fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(&str, &SimpleLinearResult)], source_rows: &[Vec<usize>]) -> usize {
     let total_rows: usize = fits.iter().map(|(_, f)| f.residuals.len()).sum();
     if total_rows == 0 {
         return 0;
@@ -1037,19 +1039,28 @@ fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(&str, &SimpleL
     }
 
     let multi_ds = fits.len() > 1;
-    let mut headers = vec!["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile"];
+    let mut headers = vec!["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile", "X"];
     if multi_ds {
         headers.push("Data Set");
     }
     let mut tab = TabBuilder::new("linear_residuals", "Residuals", ResultTabKind::Residuals).headers(headers);
     let mut flat_idx = 0_usize;
-    for (lbl, f) in fits {
+    for (ds_pos, (lbl, f)) in fits.iter().enumerate() {
         for (i, r) in f.residuals.iter().enumerate() {
-            let row_order = i + 1;
-            let row_lbl = if multi_ds { format!("{lbl} #{row_order}") } else { format!("Obs {row_order}") };
+            let obs = i + 1;
+            let table_row = source_rows.get(ds_pos).and_then(|rows| rows.get(i)).map_or(obs, |row| row + 1);
+            let row_lbl = if multi_ds { format!("{lbl} #{obs}") } else { format!("Obs {obs}") };
             let abs_res = if r.residual.is_finite() { r.residual.abs() } else { f64::NAN };
             let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
-            let mut cells = vec![num_cell(r.y), num_cell(r.predicted), num_cell(r.residual), num_cell(abs_res), count_cell(row_order), num_cell(qq)];
+            let mut cells = vec![
+                num_cell(r.y),
+                num_cell(r.predicted),
+                num_cell(r.residual),
+                num_cell(abs_res),
+                count_cell(table_row),
+                num_cell(qq),
+                num_cell(r.x),
+            ];
             if multi_ds {
                 cells.push(text_cell(*lbl));
             }
@@ -1087,6 +1098,22 @@ mod tests {
             }
         }
         Ok(DataSheet::new(SheetId::new(name), name, TableArchetype::Xy(xy))?)
+    }
+
+    /// `CB-2137`: "Row" is the row in the table, also after blank or filtered rows.
+    #[test]
+    fn residual_rows_name_the_table_row() -> Result<(), Box<dyn std::error::Error>> {
+        let mut ds = make_xy("lin-gap", &[("A", &[(1.0, 2.1), (2.0, 0.0), (3.0, 6.2), (4.0, 7.9), (0.0, 0.3), (6.0, 12.1)])])?;
+        if let TableArchetype::Xy(xy) = &mut ds.archetype {
+            xy.data_sets[0].cells[1][0] = Cell::empty();
+        }
+        for (x_range_filter, expected) in [(None, vec![1, 3, 4, 5, 6]), (Some((Some(0.5), None)), vec![1, 3, 4, 6])] {
+            let lin = LinearRegressionSpec { x_range_filter, ..LinearRegressionSpec::default() };
+            let spec = AnalysisSpec::new(SheetId::new("r-gap"), ds.id.clone(), AnalysisKind::LinearRegression(lin))?;
+            let coords = execute_linear_analysis(&spec, &lin, &ds)?.diagnostic_coordinates().ok_or("missing coordinates")?;
+            assert_eq!(coords.rows.iter().map(|r| r.row_order).collect::<Vec<_>>(), expected);
+        }
+        Ok(())
     }
 
     #[test]

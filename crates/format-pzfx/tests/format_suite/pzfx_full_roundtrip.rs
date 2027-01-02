@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, CellCoord, CellExclusionNote, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSheet, FloatingNote,
     GraphSheet, GroupedTable, InfoConstant, InfoSheet, LayoutSheet, LayoutSpec, LevelOrderKind, LinkSource, LinkedDataRegion, MultipleVariablesTable,
-    NamedCheckpoint, NestedGroupColumn, NestedTable, OneWayAnovaSpec, PartsOfWholeTable, PlateCellOrigin, ProjectDocument, RectPt, ReplicateStacking,
+    NamedCheckpoint, NestedGroupColumn, NestedTable, OneWayAnovaSpec, PartsOfWholeTable, PlateCellOrigin, ProjectDocument, RectPt,
     SequenceProgression, SheetCellRange, SheetId, SheetOrigin, SubcolumnMode, SurvivalTable, TableArchetype, ThreeWayColumnGrouping, VariableRole,
     XColumnMode, XyTable,
 };
@@ -269,9 +269,8 @@ fn pzfx_export_preflight_and_report_list_every_dropped_and_unrepresentable_categ
     mv.variables[2].cells = vec![Cell::number(0.0), Cell::number(1.0)].into();
     doc.add_data_sheet(DataSheet::new("d-mv", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
 
-    // 3. Grouped with Stacked + row_numeric_spacing + 3-way grouping + custom factor titles
+    // 3. Grouped with row_numeric_spacing + 3-way grouping + custom factor titles
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 2).unwrap();
-    grp.replicate_stacking = ReplicateStacking::Stacked;
     grp.row_numeric_spacing = Some(vec![Some(1.0), Some(4.0)]);
     grp.row_factor_title = String::from("Genotype");
     grp.column_factor_title = String::from("Drug");

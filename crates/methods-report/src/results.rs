@@ -275,8 +275,7 @@ pub(super) fn append_diagnostics_section(blocks: &mut Vec<ReportBlock>, res: &Re
 
 fn format_checklist_item(item: &ChecklistItem) -> Vec<TextRun> {
     let badge = match item.status {
-        // Legacy `Pass` items on reopened sheets render as informational (`SP7.3`, decision 17).
-        ChecklistStatus::Pass | ChecklistStatus::Info => "[INFO]",
+        ChecklistStatus::Info => "[INFO]",
         ChecklistStatus::Warn => "[WARN]",
         ChecklistStatus::Violated => "[VIOLATED]",
     };

@@ -1,6 +1,8 @@
 //! Shared diagnostic scatter, axis-frame, reference-line, polyline, and whisker helpers.
 
-use curvebook_doc::{GraphSheet, GraphSpec, ProjectDocument};
+use std::borrow::Cow;
+
+use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, GraphSpec, ProjectDocument, TableArchetype};
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::RichText;
 
@@ -11,12 +13,8 @@ use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, Positi
 use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome};
 use crate::xy::SegmentedAxis;
 
-/// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges on
-/// `UnifiedV1` while keeping saved `LegacyV1` figures bit-identical (`F2.11`).
-pub(in crate::multivariate_layout) fn proportional_axis_pad(spec: &GraphSpec, min_v: f64, max_v: f64, frac: f64) -> f64 {
-    if matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-        return (max_v - min_v).max(1.0) * frac;
-    }
+/// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges.
+pub(in crate::multivariate_layout) fn proportional_axis_pad(_spec: &GraphSpec, min_v: f64, max_v: f64, frac: f64) -> f64 {
     let span = (max_v - min_v).abs();
     if span.is_finite() && span > 0.0 {
         span * frac
@@ -47,6 +45,28 @@ pub(super) fn emit_empty_diagnostic(scene: &mut ChartScene, code: &'static str, 
     scene.warnings.push(ChartWarning::new(code, message));
     draw_empty_open_frame(scene);
     Ok(())
+}
+
+/// Drop the X title that a new graph takes from its table when the plot draws something else on X
+/// (quantiles, fitted values, effect sizes), so that the plot's own default title is used.
+pub(in crate::multivariate_layout) fn without_inherited_x_title<'a>(graph: &'a GraphSheet, doc: &ProjectDocument) -> Cow<'a, GraphSheet> {
+    let GraphKind::Diagnostic(kind) = graph.spec.kind else {
+        return Cow::Borrowed(graph);
+    };
+    if matches!(kind, DiagnosticPlotKind::EstimationPlot | DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap) {
+        return Cow::Borrowed(graph);
+    }
+    let table_title = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id).and_then(|ds| match &ds.archetype {
+        TableArchetype::Xy(xy) => Some(xy.x_title.as_str()),
+        TableArchetype::Survival(s) => Some(s.time_title.as_str()),
+        _ => None,
+    });
+    if table_title.is_none_or(|t| t.trim().is_empty() || t == "X" || t != graph.spec.x_axis.title) {
+        return Cow::Borrowed(graph);
+    }
+    let mut own = graph.clone();
+    own.spec.x_axis.title = String::from("X");
+    Cow::Owned(own)
 }
 
 pub(super) fn apply_default_axis_titles(
@@ -96,10 +116,15 @@ pub(super) fn diag_points_xy_extents(pts: &[DiagPoint]) -> ((f64, f64), (f64, f6
     ((x_min, x_max), (y_min, y_max))
 }
 
-pub(super) fn diag_circle_marker(spec: &GraphSpec, fill_color: Rgba8, size_pt: f64, legacy_stroke_width_pt: f64) -> MarkerStyle {
-    let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let (stroke_color, stroke_width_pt) = if legacy_v1 { (Rgba8::WHITE, legacy_stroke_width_pt) } else { (fill_color, 0.0) };
-    MarkerStyle { shape: MarkerShape::Circle, fill_mode: MarkerFillMode::Filled, size_pt, fill_color, stroke_color, stroke_width_pt }
+pub(super) fn diag_circle_marker(_spec: &GraphSpec, fill_color: Rgba8, size_pt: f64, _legacy_stroke_width_pt: f64) -> MarkerStyle {
+    MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Filled,
+        size_pt,
+        fill_color,
+        stroke_color: fill_color,
+        stroke_width_pt: 0.0, // design-token-exempt: unstroked filled diagnostic circle marker
+    }
 }
 
 pub(super) struct DiagScatterStyle<'a> {

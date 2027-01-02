@@ -58,12 +58,11 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     let hidden = curve.iter().filter(|&&(x, y)| x_axis.map_value(x).is_none() || y_axis.map_value(y).is_none()).count();
     warn_hidden_marks(scene, hidden, "ROC curve point");
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     crate::xy::emit_area_under_line(scene, &curve, (&x_axis, &y_axis), 0.0, color.with_alpha(34));
     let curve_stroke = solid_stroke(color, 2.0, LineDashStyle::Solid);
     let mut diag = crate::scales::ScaleDiagnostics::default();
     for part in crate::scales::split_polyline_across_segments(&curve, &x_axis.resolved, &y_axis.resolved, &mut diag) {
-        let clip = if legacy_v1 { part.clip_rect } else { part.clip_rect.expand(1.5) };
+        let clip = part.clip_rect.expand(1.5);
         scene.primitives.push(ScenePrimitive::Path { path: part.path, fill: None, stroke: Some(curve_stroke), clip: Some(clip) });
     }
 
@@ -71,7 +70,7 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
         rich: parse_markup(&format!("<b>AUC = {auc:.3}</b>")),
         anchor_pt: PointPt::new(r.right() - 8.0, r.bottom() - 12.0),
         anchor: TextAnchor::End,
-        font_size_pt: style.roc_auc_pt,
+        font_size_pt: style.annotation_pt,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
@@ -339,6 +338,8 @@ struct ForestExtracted {
     is_covariate_regression: bool,
     is_contrast_family: bool,
     is_ratio_scale: bool,
+    /// Estimates are differences of natural logarithms.
+    is_log_difference: bool,
     confidence: ConfidenceLevel,
     /// `true` when `confidence` is an assumed 95% (raw data tables carry no interval level).
     confidence_assumed: bool,
@@ -382,13 +383,16 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         );
         scene.warnings.push(ChartWarning::new("forest_ratio_read_as_difference", message));
     }
+    let available = || extracted.entries.iter().filter(|e| !e.is_unavailable);
+    let all_positive = available().all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0));
+    let any_negative = available().any(|e| (!e.lower_open && e.lower < 0.0) || e.estimate < 0.0 || (!e.upper_open && e.upper < 0.0));
     let mut working_graph = graph.clone();
     if is_ratio
         && let [seg] = working_graph.spec.x_axis.segments.as_mut_slice()
         && seg.scale == AxisScale::Linear
         && seg.min.is_none()
         && seg.max.is_none()
-        && extracted.entries.iter().all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0))
+        && all_positive
     {
         seg.scale = AxisScale::Log10;
     }
@@ -400,6 +404,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         extracted.is_fdr,
         extracted.is_unadjusted,
         extracted.is_contrast_family,
+        extracted.is_log_difference,
         ci_pct,
     );
     let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
@@ -407,14 +412,10 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
 
     let x_scale = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_log = matches!(x_scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
-    let all_positive = extracted
-        .entries
-        .iter()
-        .filter(|e| !e.is_unavailable)
-        .all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0));
-    let ref_x: f64 = if is_log || (all_positive && is_ratio) { 1.0 } else { 0.0 };
+    // A ratio of exactly 0 (a group without events) keeps the axis linear, but "no effect" is still 1.
+    let ref_x: f64 = if is_log || (is_ratio && !any_negative) { 1.0 } else { 0.0 };
 
-    maybe_append_pooled_forest_entry(&mut extracted, graph, is_log || ref_x == 1.0, &mut scene.warnings);
+    maybe_append_pooled_forest_entry(&mut extracted, graph, is_log || (all_positive && is_ratio), &mut scene.warnings);
     let disclosure_label = extracted.disclosure_label.take();
     let entries = extracted.entries;
 
@@ -442,7 +443,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                     sp.weight = curvebook_text::SpanWeight::Bold;
                 }
             }
-            curvebook_text::measure_text_pt_with_typography(&rich, style.forest_label_pt, typography, None).width_pt
+            curvebook_text::measure_text_pt_with_typography(&rich, style.tick_pt, typography, None).width_pt
         })
         .fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
@@ -493,11 +494,11 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                 sp.weight = curvebook_text::SpanWeight::Bold;
             }
         }
-        let raw_lbl_w = curvebook_text::measure_text_pt_with_typography(&raw_rich, style.forest_label_pt, typography, None).width_pt;
+        let raw_lbl_w = curvebook_text::measure_text_pt_with_typography(&raw_rich, style.tick_pt, typography, None).width_pt;
         let lbl_font_pt = if raw_lbl_w > avail_left_w && raw_lbl_w > 0.0 {
-            crate::clamp_f64_safe(style.forest_label_pt * (avail_left_w / raw_lbl_w), 5.0, style.forest_label_pt)
+            crate::clamp_f64_safe(style.tick_pt * (avail_left_w / raw_lbl_w), 5.0, style.tick_pt)
         } else {
-            style.forest_label_pt
+            style.tick_pt
         };
         let fitted_label = super::contrast_forest::fit_forest_text(&entry.label, entry.is_pooled, avail_left_w, lbl_font_pt, typography);
         let mut label_rich = RichText::plain(&fitted_label);
@@ -879,6 +880,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         is_covariate_regression: false,
         is_contrast_family: false,
         is_ratio_scale: false,
+        is_log_difference: false,
         confidence: ConfidenceLevel::DEFAULT_95,
         confidence_assumed: true,
         omitted_zero_width_ci: false,
@@ -895,6 +897,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 is_covariate_regression: false,
                 is_contrast_family: true,
                 is_ratio_scale: cf.is_ratio_scale,
+                is_log_difference: cf.is_log_difference,
                 confidence: cf.confidence,
                 confidence_assumed: false,
                 omitted_zero_width_ci: false,
@@ -1000,6 +1003,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     is_covariate_regression: is_covariate_regression_kind(&res.analysis.kind),
                     is_contrast_family: false,
                     is_ratio_scale,
+                    is_log_difference: false,
                     confidence: res.analysis.confidence_level,
                     confidence_assumed: false,
                     omitted_zero_width_ci: sink.omitted_zero_width_ci,
@@ -1107,6 +1111,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         is_covariate_regression: false,
         is_contrast_family: false,
         is_ratio_scale: false,
+        is_log_difference: false,
         confidence: ConfidenceLevel::DEFAULT_95,
         confidence_assumed: true,
         omitted_zero_width_ci: sink.omitted_zero_width_ci,

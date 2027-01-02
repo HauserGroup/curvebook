@@ -989,6 +989,10 @@ fn reconstruct_svg_shapes(svg: &str) -> (Vec<ReconstructedShape>, usize, usize) 
                         let uy: f64 = attrs.get("y").map_or(0.0, |v| v.parse().expect("use y"));
                         parse_svg_d_to_abs_segs(local_d, ux, uy)
                     };
+                    assert!(
+                        tag == "path" || !attrs.contains_key("clip-path"),
+                        "a clip on <use> moves with its x/y and hides the marker in browsers (`CB-2119`)"
+                    );
                     shapes.push(ReconstructedShape { segs, paint: eff, clip_rect });
                 }
             }
@@ -1005,6 +1009,34 @@ fn reconstruct_svg_shapes(svg: &str) -> (Vec<ReconstructedShape>, usize, usize) 
         }
     }
     (shapes, defs_paths.len(), use_count)
+}
+
+#[test]
+fn svg_single_clipped_marker_keeps_its_clip_off_the_use_element() {
+    use curvebook_chart::{ChartScene, PointPt, RectPt, emit_marker};
+    use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, OKABE_ITO_BLUE, OKABE_ITO_VERMILION, Rgba8};
+
+    use crate::{SvgExportOptions, render_svg, validate_svg_structure};
+
+    // CB-2119: neighbours with different paint are never grouped, so each is a clipped single marker.
+    let mut scene = ChartScene::new("cb-2119", "Alternating", 400.0, 320.0, Some(Rgba8::WHITE));
+    let plot_clip = RectPt::new(30.0, 20.0, 340.0, 260.0);
+    for i in 0..6u32 {
+        let style = MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 6.0,
+            fill_color: if i % 2 == 0 { OKABE_ITO_BLUE } else { OKABE_ITO_VERMILION },
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 1.0,
+        };
+        emit_marker(&mut scene.primitives, PointPt::new(55.5 + f64::from(i) * 21.5, 240.25), &style, Some(plot_clip));
+    }
+    let svg = render_svg(&scene, &SvgExportOptions::default()).expect("svg");
+    validate_svg_structure(&svg).expect("well-formed");
+    let (shapes, _, use_count) = reconstruct_svg_shapes(&svg);
+    assert_eq!(use_count, 6, "{svg}");
+    assert_eq!(shapes.iter().filter(|s| s.clip_rect == Some(plot_clip)).count(), 6, "{svg}");
 }
 
 #[test]

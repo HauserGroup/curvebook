@@ -14,6 +14,8 @@ mod checkpoint;
 mod export;
 mod io;
 #[cfg(test)]
+mod io_tests;
+#[cfg(test)]
 mod tests;
 
 pub use checkpoint::{CheckpointRefParams, CreateCheckpointParams, ListCheckpointsParams};

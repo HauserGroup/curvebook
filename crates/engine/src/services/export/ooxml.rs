@@ -545,11 +545,23 @@ pub(super) fn export_docx_artifact_with_typography(
     }
     let dpi = validate_dpi(req.dpi)?;
 
+    let mut omitted_failed_warnings: Vec<ChartWarning> = Vec::new();
     let methods_target_ids: Vec<SheetId> = if req.include_methods {
         let raw_ids: Vec<SheetId> = if !req.result_sheet_ids.is_empty() {
             req.result_sheet_ids.clone()
         } else {
-            doc.result_sheets.iter().filter(|r| !matches!(r.status, ResultStatus::Failed { .. })).map(|r| r.id.clone()).collect()
+            let mut ok_ids = Vec::new();
+            for r in &doc.result_sheets {
+                if matches!(r.status, ResultStatus::Failed { .. }) {
+                    omitted_failed_warnings.push(ChartWarning::new(
+                        "failed_result_sheet_omitted",
+                        format!("omitted failed result sheet `{}` ({}) from Word methods export", r.id.as_str(), r.title()),
+                    ));
+                } else {
+                    ok_ids.push(r.id.clone());
+                }
+            }
+            ok_ids
         };
         let mut seen_methods: std::collections::HashSet<SheetId> = std::collections::HashSet::with_capacity(raw_ids.len());
         let mut deduped = Vec::with_capacity(raw_ids.len());
@@ -602,8 +614,10 @@ pub(super) fn export_docx_artifact_with_typography(
 
     let mut items = Vec::with_capacity(fig_batch.figures.len().saturating_add(req.result_sheet_ids.len()));
     let mut warnings = fig_batch.warnings;
+    warnings.extend(omitted_failed_warnings);
     let first_dims = fig_batch.first_dims;
     let mut warned_result_ids: Vec<SheetId> = Vec::new();
+    let mut warned_pending_ids: Vec<SheetId> = Vec::new();
     let mut cached_result_items: BTreeMap<SheetId, Vec<DocxItem>> = BTreeMap::new();
 
     for (sheet_title, figure, companion_opt) in fig_batch.figures {
@@ -624,7 +638,7 @@ pub(super) fn export_docx_artifact_with_typography(
                         .map(|v| {
                             vec![
                                 v.series_label.clone(),
-                                v.row_index.to_string(),
+                                (v.row_index + 1).to_string(),
                                 v.x.map(format_exact_float).unwrap_or_default(),
                                 v.y.map(format_exact_float).unwrap_or_default(),
                                 if v.excluded { String::from("yes") } else { String::from("no") },
@@ -684,6 +698,7 @@ pub(super) fn export_docx_artifact_with_typography(
         }
         if let Some(w) = pending_result_sheet_warning(rs) {
             warnings.push(w);
+            warned_pending_ids.push(sid.clone());
         }
         let sheet_items = result_sheet_to_docx_items(rs);
         cached_result_items.insert(sid.clone(), sheet_items.clone());
@@ -703,6 +718,12 @@ pub(super) fn export_docx_artifact_with_typography(
                 {
                     warnings.push(super::imported_result_warning(rs, msg));
                     warned_result_ids.push(sid.clone());
+                }
+                if !warned_pending_ids.contains(sid)
+                    && let Some(w) = pending_result_sheet_warning(rs)
+                {
+                    warnings.push(w);
+                    warned_pending_ids.push(sid.clone());
                 }
                 if req.methods_scope == ReportScope::Methods && multi_methods {
                     items.push(DocxItem::Heading { level: 2, text: rs.title().to_owned() });

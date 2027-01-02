@@ -1,29 +1,23 @@
 //! Default group-graph error-bar presentation helpers (`F4.1`, `SP2.2`).
 
 use curvebook_doc::{ErrorBarSpec, GraphicalDataObject, SmallNErrorBars, SummaryMeasure};
-use curvebook_palette::{FillPattern, Rgba8};
+use curvebook_math::SafeClamp;
+use curvebook_palette::{FillPattern, MarkerStyle, Rgba8};
 
 use super::items::{emit_clipped_domain_warning, oriented_pt, oriented_span_rect};
 use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values};
 use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
-use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
+use crate::scene::{ChartScene, ChartWarning, FillPaint, LineCap, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, format_point_value, is_log_like};
 
 pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBarSpec>);
 
 /// Omit the app-chosen 95% CI error bar at `n <= 3` in the default group-graph view (`F4.1`, `SP2.2`),
-/// without overriding user-chosen error bars or saved `LegacyV1` figures.
-pub(crate) fn should_omit_default_small_n_error_bar(
-    gdo: &GraphicalDataObject,
-    eb: &ErrorBarSpec,
-    n: usize,
-    has_stack_group: bool,
-    legacy_v1: bool,
-) -> bool {
+/// without overriding user-chosen error bars.
+pub(crate) fn should_omit_default_small_n_error_bar(gdo: &GraphicalDataObject, eb: &ErrorBarSpec, n: usize, has_stack_group: bool) -> bool {
     let is_stacked =
         has_stack_group && (eb.small_n == SmallNErrorBars::BeforeSchema16 || matches!(gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    !legacy_v1
-        && !is_stacked
+    !is_stacked
         && eb.is_omitted_at(n)
         && matches!(gdo, GraphicalDataObject::BarWithReplicates { replicate_overlay: Some(_), .. } | GraphicalDataObject::AlignedDotPlot { .. })
 }
@@ -34,23 +28,22 @@ pub(super) fn omission_hides_bar(item: &CategorySlotItem, active_eb: Option<&Err
     active_eb.is_none() && item.y_error_bars.is_some_and(|eb| eb.small_n == SmallNErrorBars::BeforeSchema16)
 }
 
-pub(super) fn effective_raw_error_bars(item: &CategorySlotItem, n: usize, legacy_v1: bool) -> Option<&ErrorBarSpec> {
+pub(super) fn effective_raw_error_bars(item: &CategorySlotItem, n: usize) -> Option<&ErrorBarSpec> {
     let eb = item.y_error_bars.as_ref()?;
-    (!should_omit_default_small_n_error_bar(&item.gdo, eb, n, item.stack_group.is_some(), legacy_v1)).then_some(eb)
+    (!should_omit_default_small_n_error_bar(&item.gdo, eb, n, item.stack_group.is_some())).then_some(eb)
 }
 
 pub(super) fn effective_raw_error_bars_for_graph<'a>(
     item: &'a CategorySlotItem,
     n: usize,
-    graph: &curvebook_doc::GraphSheet,
+    _graph: &curvebook_doc::GraphSheet,
 ) -> Option<&'a ErrorBarSpec> {
-    effective_raw_error_bars(item, n, matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1))
+    effective_raw_error_bars(item, n)
 }
 
 pub(super) fn resolve_summary_and_eb<'a>(
     item: &'a CategorySlotItem,
     summary: SummaryMeasure,
-    legacy_v1: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<SummaryEb<'a>> {
     match &item.payload {
@@ -58,7 +51,7 @@ pub(super) fn resolve_summary_and_eb<'a>(
         ExtractedKind::Raw(obs) => {
             let vals = raw_values(obs);
             let c = compute_central_tendency(&vals, summary, warnings)?;
-            let eb_eff = effective_raw_error_bars(item, vals.len(), legacy_v1);
+            let eb_eff = effective_raw_error_bars(item, vals.len());
             let (lo, hi) = eb_eff.map_or((c, c), |eb| compute_raw_error_bounds(&vals, c, summary, eb.metric, 0.05, warnings));
             Some((c, lo, hi, obs.clone(), eb_eff))
         }
@@ -69,12 +62,90 @@ pub(super) fn emit_center_crossbar(scene: &mut ChartScene, cx: f64, pv: f64, wid
     let h = (width_pt * 0.35).max(5.0);
     let p0 = if is_horizontal { PointPt::new(pv, cx - h) } else { PointPt::new(cx - h, pv) };
     let p1 = if is_horizontal { PointPt::new(pv, cx + h) } else { PointPt::new(cx + h, pv) };
+    let stroke_w = 1.5;
+    if let Some(bg) = scene.background.filter(|c| c.a == 255) {
+        let mut knockout = StrokePaint::solid(bg, stroke_w + 1.5);
+        knockout.cap = LineCap::Round;
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(knockout), clip: Some(clip) });
+    }
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(p0, p1),
         fill: None,
-        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, stroke_w)),
         clip: Some(clip),
     });
+}
+
+/// Floor diameter (pt) for adaptive beeswarm dot downscaling on tight saturated clusters.
+const ADAPTIVE_DOT_MIN_SIZE_PT: f64 = 3.0;
+/// Floor stroke width (pt) for adaptive beeswarm dot downscaling on stroked markers.
+const ADAPTIVE_DOT_MIN_STROKE_PT: f64 = 0.6;
+
+fn scale_marker_for_density(m: MarkerStyle, scale: f64) -> MarkerStyle {
+    if scale >= 1.0 - 1e-6 {
+        return m;
+    }
+    let size_pt =
+        if m.size_pt.is_finite() && m.size_pt > ADAPTIVE_DOT_MIN_SIZE_PT { (m.size_pt * scale).max(ADAPTIVE_DOT_MIN_SIZE_PT) } else { m.size_pt };
+    let stroke_width_pt = if m.stroke_width_pt.is_finite() && m.stroke_width_pt > ADAPTIVE_DOT_MIN_STROKE_PT {
+        (m.stroke_width_pt * scale).max(ADAPTIVE_DOT_MIN_STROKE_PT)
+    } else {
+        m.stroke_width_pt
+    };
+    MarkerStyle { size_pt, stroke_width_pt, ..m }
+}
+
+/// Compute deterministic beeswarm offsets for `mapped`, proportionally scaling down marker sizes
+/// (down to `3.0 pt` diameter / `0.6 pt` stroke) when a tight group would otherwise saturate
+/// `±max_half_w`, so clusters fit cleanly with minimal or zero overlap (`F4.2`).
+pub(super) fn resolve_adaptive_beeswarm_offsets(
+    pts_v: &[f64],
+    max_half_w: f64,
+    max_dot_r: f64,
+    mapped: &mut [(f64, &RawObs, MarkerStyle)],
+) -> Vec<f64> {
+    let (offsets, saturated) = crate::scales::position::deterministic_beeswarm_offsets_with_saturation(pts_v, max_half_w, max_dot_r);
+    if !saturated || mapped.len() < 2 || !max_half_w.is_finite() || max_half_w <= 0.0 {
+        return offsets;
+    }
+
+    let max_size_pt = mapped.iter().map(|(_, _, m)| m.size_pt).filter(|v| v.is_finite()).fold(0.0_f64, f64::max);
+    if max_size_pt <= ADAPTIVE_DOT_MIN_SIZE_PT + 1e-6 {
+        return offsets;
+    }
+    let min_scale = (ADAPTIVE_DOT_MIN_SIZE_PT / max_size_pt).clamp_or_lo(0.0, 1.0);
+    let max_r_at_scale = |scale: f64| -> f64 {
+        mapped.iter().map(|(_, _, m)| crate::markers::marker_outer_radius_pt(&scale_marker_for_density(*m, scale))).fold(1.2_f64, f64::max)
+    };
+
+    let (min_offsets, min_saturated) =
+        crate::scales::position::deterministic_beeswarm_offsets_with_saturation(pts_v, max_half_w, max_r_at_scale(min_scale));
+    let (best_scale, best_offsets) = if min_saturated {
+        (min_scale, min_offsets)
+    } else {
+        let mut lo = min_scale;
+        let mut hi = 1.0_f64;
+        let mut best_s = min_scale;
+        let mut best_off = min_offsets;
+        for _ in 0..6 {
+            let mid = 0.5 * (lo + hi);
+            let (cand_off, cand_sat) =
+                crate::scales::position::deterministic_beeswarm_offsets_with_saturation(pts_v, max_half_w, max_r_at_scale(mid));
+            if cand_sat {
+                hi = mid;
+            } else {
+                lo = mid;
+                best_s = mid;
+                best_off = cand_off;
+            }
+        }
+        (best_s, best_off)
+    };
+
+    for (_, _, m) in mapped.iter_mut() {
+        *m = scale_marker_for_density(*m, best_scale);
+    }
+    best_offsets
 }
 
 pub(super) const MAX_REPLICATE_MARKERS: usize = 4_096;
@@ -270,7 +341,6 @@ pub(super) struct SegmentedViolinContourCfg<'a> {
     pub right_scale: f64,
     pub val_axis: &'a SegmentedAxis,
     pub is_horizontal: bool,
-    pub legacy_v1: bool,
     pub clip: RectPt,
 }
 
@@ -287,14 +357,7 @@ where
 
     let flush = |scene: &mut ChartScene, seg_idx: usize, right_pts: &mut Vec<PointPt>, left_pts: &mut Vec<PointPt>, emit_path: &mut F| {
         if right_pts.len() >= 2 {
-            let path = if cfg.legacy_v1 {
-                let mut contour = Vec::with_capacity(right_pts.len() + left_pts.len());
-                contour.extend_from_slice(right_pts);
-                contour.extend(left_pts.iter().rev().copied());
-                Path2D::polygon(&contour)
-            } else {
-                crate::curve_geom::build_fitted_violin_path(right_pts, left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
-            };
+            let path = crate::curve_geom::build_fitted_violin_path(right_pts, left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT);
             let seg_clip = cfg.val_axis.segment_clip_rect(cfg.clip, seg_idx);
             emit_path(scene, path, seg_clip);
         }

@@ -308,6 +308,60 @@ fn render_prefs_general(
             },
         );
     });
+
+    render_prefs_file_associations(ui, locale, tokens, meta, intents, std::env::consts::OS);
+}
+
+fn render_prefs_file_associations(
+    ui: &mut Ui,
+    locale: &str,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+    target_os: &str,
+) {
+    if !matches!(target_os, "macos" | "windows") {
+        return;
+    }
+    let body_key = if target_os == "windows" { "banner.default_handler_external.body_windows" } else { "banner.default_handler_external.body_macos" };
+    let body = tr(locale, body_key);
+    ui.add_space(tokens.metrics.space_lg);
+    settings_card(ui, tokens, Some(tr(locale, "settings.file_associations.heading")), |ui| {
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: tr(locale, "settings.file_associations.heading"),
+                description: Some(body),
+                tooltip: None,
+                enabled: true,
+                compact: true,
+            },
+            |ui, meta| {
+                if target_os == "windows"
+                    && super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "prefs.general.open_default_apps",
+                            label: tr(locale, "settings.file_associations.open_default_apps"),
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                            role: AppBtnRole::Ghost,
+                        },
+                        tokens,
+                        body,
+                    )
+                    .clicked()
+                {
+                    intents.push(UiIntent::OpenWindowsDefaultApps);
+                }
+            },
+        );
+    });
 }
 
 fn render_prefs_appearance(
@@ -759,5 +813,49 @@ mod tests {
         assert_eq!(app.number_format(), crate::NumberFormatPreference::FollowUiLanguage);
         assert_eq!(app.number_preset().decimal_separator, ',');
         assert_eq!(app.grid.decimal_separator, ',');
+    }
+
+    #[test]
+    fn settings_file_associations_row_renders_across_themes_and_exposes_windows_button() {
+        for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+            let theme = crate::theme::UiThemeSpec::for_mode(mode);
+            let tokens = Tokens::from_theme_spec(&theme, "en");
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            let mut win_meta = FrameInspectMeta::default();
+            let mut win_out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 480.0))), ..Default::default() },
+                |ui| {
+                    render_prefs_file_associations(ui, "en", &tokens, &mut win_meta, &mut PendingUiIntents::default(), "windows");
+                },
+            );
+            win_out.textures_delta.clear();
+            let btn = win_meta.find_by_widget_id("prefs.general.open_default_apps").expect("Windows Default Apps button");
+            let ak = win_out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+            let (_, node) = ak.nodes.iter().find(|(id, _)| *id == btn.accesskit_id).expect("AccessKit node for Windows Default Apps button");
+            assert_eq!(node.role(), egui::accesskit::Role::Button, "mode={mode:?}");
+
+            // macOS renders prose row without Windows button; Linux omits the row completely.
+            let mut mac_meta = FrameInspectMeta::default();
+            let mut mac_out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 480.0))), ..Default::default() },
+                |ui| {
+                    render_prefs_file_associations(ui, "en", &tokens, &mut mac_meta, &mut PendingUiIntents::default(), "macos");
+                },
+            );
+            mac_out.textures_delta.clear();
+            assert!(mac_meta.find_by_widget_id("prefs.general.open_default_apps").is_none());
+
+            let mut linux_meta = FrameInspectMeta::default();
+            let mut linux_out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 480.0))), ..Default::default() },
+                |ui| {
+                    render_prefs_file_associations(ui, "en", &tokens, &mut linux_meta, &mut PendingUiIntents::default(), "linux");
+                },
+            );
+            linux_out.textures_delta.clear();
+            assert!(linux_meta.entries.is_empty());
+        }
     }
 }

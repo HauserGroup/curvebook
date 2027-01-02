@@ -664,21 +664,7 @@ impl DesktopHostRuntime {
         let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
         match self.pick_file_dialog(adapter, req)? {
             Some(path) => {
-                let path_str = path.to_string_lossy().into_owned();
-                let img_cmd = if command_id == "graph.insertImage" {
-                    curvebook_engine::EngineCommand::GraphInsertImage(curvebook_engine::cmd::graph::GraphInsertImageParams {
-                        sheet_id: target_sheet_id.as_str().to_owned(),
-                        path: Some(path_str),
-                        ..Default::default()
-                    })
-                } else {
-                    curvebook_engine::EngineCommand::LayoutInsertImage(curvebook_engine::cmd::layout::LayoutInsertImageParams {
-                        sheet_id: target_sheet_id.as_str().to_owned(),
-                        path: Some(path_str),
-                        ..Default::default()
-                    })
-                };
-                self.window_mut(window_id)?.execute_typed_and_journal(img_cmd)?;
+                self.window_mut(window_id)?.execute_insert_image_at_path(command_id, &target_sheet_id, &path)?;
                 Ok(Self::completed_file_dialog_outcome(window_id, command_id, &path))
             }
             None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
@@ -1125,6 +1111,7 @@ impl DesktopHostRuntime {
 
     pub(super) fn copy_window_preferences(dst: &mut UiApp, src: &UiApp) {
         dst.copy_preferences_from(src);
+        super::types::sync_external_default_handler_prefs(dst, src);
     }
 
     pub(super) fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
@@ -1249,7 +1236,14 @@ impl DesktopHostRuntime {
 
         for id in ordered {
             self.persist_window_preferences(id);
-            let outcome = self.handle_window_close_requested(id, false)?;
+            let outcome = match self.handle_window_close_requested(id, false) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    // Bring the window that could not close to the front: the error is about that one.
+                    let _ = self.focus_window(id);
+                    return Err(err);
+                }
+            };
             if matches!(outcome.close_disposition, Some(CloseDisposition::PromptUnsaved { .. })) {
                 return Ok(outcome);
             }

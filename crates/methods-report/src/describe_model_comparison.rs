@@ -1,6 +1,6 @@
 //! Model-comparison narrative helpers shared by regression methods reporting.
 
-use curvebook_doc::{ChecklistStatus, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ResultSheet};
+use curvebook_doc::{ChecklistStatus, ModelComparisonMethod, ModelComparisonQuestion, ResultSheet};
 use curvebook_fit::get_builtin_model;
 use curvebook_math::format_exact_float;
 
@@ -60,16 +60,7 @@ pub(crate) fn describe_model_comparison_question_runs(
     let m_txt = model_comparison_method_label(method);
     let mut runs = match question {
         ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
-            let legacy = match method {
-                ModelComparisonMethod::ExtraSumOfSquaresF => {
-                    ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alternative_equation_id.clone() }
-                }
-                ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: alternative_equation_id.clone() },
-                ModelComparisonMethod::LikelihoodRatioTest => {
-                    ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alternative_equation_id.clone() }
-                }
-            };
-            describe_model_comparison_runs(&legacy)
+            describe_alternative_equation_runs(method, alternative_equation_id)
         }
         ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
             if method == ModelComparisonMethod::Aicc {
@@ -130,23 +121,18 @@ pub(crate) fn describe_model_comparison_question_runs(
     runs
 }
 
-pub(crate) fn describe_model_comparison_runs(cmp: &ModelComparisonSpec) -> Vec<TextRun> {
-    let (prefix, alt_id, suffix): (&str, &str, Vec<TextRun>) = match cmp {
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id } => (
-            "Nested model selection compared the primary model against ",
-            alternative_equation_id,
-            vec![plain(") using the extra-sum-of-squares F-test.")],
-        ),
-        ModelComparisonSpec::Aicc { alternative_equation_id } => (
+fn describe_alternative_equation_runs(method: ModelComparisonMethod, alt_id: &str) -> Vec<TextRun> {
+    let (prefix, suffix): (&str, Vec<TextRun>) = match method {
+        ModelComparisonMethod::ExtraSumOfSquaresF => {
+            ("Nested model selection compared the primary model against ", vec![plain(") using the extra-sum-of-squares F-test.")])
+        }
+        ModelComparisonMethod::Aicc => (
             "Model selection compared the primary model against ",
-            alternative_equation_id,
             vec![plain(") via "), math_pm("AICc", "\\mathrm{AIC}_c"), plain(", Akaike weights, and evidence ratio.")],
         ),
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id } => (
-            "Nested model selection compared the primary model against ",
-            alternative_equation_id,
-            vec![plain(") using the likelihood-ratio test (D = 2 * delta ln L).")],
-        ),
+        ModelComparisonMethod::LikelihoodRatioTest => {
+            ("Nested model selection compared the primary model against ", vec![plain(") using the likelihood-ratio test (D = 2 * delta ln L).")])
+        }
     };
     let mut runs = vec![plain(prefix), code(alt_equation_name(alt_id)), plain(" ("), code(alt_id)];
     runs.extend(suffix);

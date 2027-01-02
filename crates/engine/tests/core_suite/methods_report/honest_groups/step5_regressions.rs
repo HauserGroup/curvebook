@@ -275,10 +275,7 @@ fn honest_groups_step5_f37_unstructured_rm_shrinkage_fallback_honesty() {
         "PairedRepeatedMeasures",
         &[("T0", &[10.0, 14.0]), ("T1", &[12.0, 15.5]), ("T2", &[15.0, 18.0]), ("T3", &[17.5, 21.0])],
     );
-    for (res_id, method) in [
-        ("res-f37-ow-rm", OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }),
-        ("res-f37-ow-ln", OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }),
-    ] {
+    for (res_id, method) in [("res-f37-ow-rm", OneWayMethod::RepeatedMeasures), ("res-f37-ow-ln", OneWayMethod::LognormalRepeatedMeasures)] {
         let spec = AnalysisSpec::new(
             res_id,
             "f37-ow",
@@ -456,8 +453,8 @@ fn honest_groups_step5_f41_f42_f43_factorial_overrides_and_dunnett_smm() {
         "res-f42-smm",
         "f42-rm",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-            sphericity_correction: Some(RmSphericityCorrection::GreenhouseGeisser),
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..Default::default() },
             ..Default::default()
         }),
@@ -746,7 +743,7 @@ fn honest_groups_step5_f46_f47_f52_f58a_scope_effect_sizes_run_blocked_and_cld_g
         "res-f52-rb",
         "f52-rb",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::LinearTrend, ..Default::default() },
             ..Default::default()
         }),
@@ -1092,7 +1089,8 @@ fn honest_groups_step5_round2_f66_f67_f75b_f77b_f80b_f80f() {
         "res-f80f-rb",
         "f80f-rb",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, report_confidence_intervals: false, ..Default::default() },
             ..Default::default()
         }),

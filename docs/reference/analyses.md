@@ -35,14 +35,16 @@ Analyses that support post-hoc or family-wise adjustments offer the following pr
 | Family | Procedures | Threshold meaning |
 |---|---|---|
 | **Unadjusted / omnibus** | None, Fisher's LSD, Test for linear trend | Significance level $\alpha$ (default 0.05) |
-| **FWER — equal variance** | Tukey HSD, Dunnett (treatment vs. control), Šidák, Bonferroni, Holm–Bonferroni, Hochberg, Hommel, Holm–Šidák, Scheffé, Newman–Keuls, Duncan | Family-wise $\alpha$ (default 0.05) |
+| **FWER — equal variance** | Tukey HSD, Dunnett (treatment vs. control), Šidák, Bonferroni, Holm–Bonferroni, Hochberg, Hommel, Holm–Šidák, Scheffé, Newman–Keuls*, Duncan* | Family-wise $\alpha$ (default 0.05) |
 | **FWER — unequal variance** | Dunnett's T3, Games–Howell, Tamhane's T2 | Family-wise $\alpha$ (default 0.05) |
 | **Nonparametric rank-sum** | Dunn's rank-sum test | Family-wise $\alpha$ (default 0.05) |
 | **False discovery rate (FDR)** | Benjamini–Hochberg, Benjamini–Yekutieli, Two-stage Benjamini–Krieger–Yekutieli (BKY) | False discovery rate $Q$ (default 0.05) |
 
+\* Newman–Keuls ($k > 3$) and Duncan ($k > 2$) do not guarantee strong FWER control.
+
 Default multiplicity procedure by analysis:
 
-- **One-way ANOVA:** defaults by omnibus method—**Games–Howell** for Welch unequal-variance methods, **Tukey–Kramer** (Tukey HSD) for equal-variance ordinary and repeated-measures ANOVA, **Dunn** for Kruskal–Wallis and Friedman rank tests, and **Holm–Bonferroni** for trimmed-means ANOVA.
+- **One-way ANOVA:** defaults by omnibus method—**Games–Howell** for Welch unequal-variance methods, **Tukey–Kramer** (Tukey HSD) for equal-variance ordinary and repeated-measures ANOVA for all pairs (or **Holm-adjusted Welch** / **Dunnett** vs. control), **Dunn** for Kruskal–Wallis and Friedman rank tests, and **Holm–Bonferroni** for trimmed-means ANOVA.
 - **Multi-column one-sample tests** (one-sample *t*, ratio *t*, Wilcoxon) and **Kaplan–Meier survival ($\ge 3$ cohorts):** default to **Holm–Bonferroni** FWER control on new analyses (single-column one-sample and 1–2 cohort survival remain unadjusted).
 - **Multiple row-wise tests** (and ***P*-value stacks**): default to **Benjamini–Hochberg** FDR ($Q = 0.05$).
 - **Factorial ANOVA, nested ANOVA, and ANCOVA:** run no post-hoc follow-ups by default (**None**), because the comparison family depends on the scientific question. When you opt in to post-hoc comparisons on a two-way or factorial ANOVA, CurveBook starts with **Holm–Bonferroni** across the chosen factor's comparison family (`two_factor_families`), with **Tukey HSD**, **Dunnett**, and **Holm–Šídák** one choice away.

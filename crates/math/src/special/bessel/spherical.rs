@@ -26,7 +26,7 @@ use std::f64::consts::{FRAC_PI_2, LN_2, PI};
 
 use super::integer::{
     INV_RESCALE_LIMIT, LN_RESCALE_LIMIT, MAX_MILLER_ORDER, MAX_RECURRENCE_ORDER, MAX_SERIES_ITERS, POW2_DN, POW2_STEP, RESCALE_LIMIT,
-    hankel_phase_nu0,
+    hankel_phase_nu0, miller_start,
 };
 use crate::error::MathError;
 use crate::special::gamma::ln_gamma;
@@ -218,12 +218,28 @@ fn spherical_j_series(n: u32, x: f64) -> Result<f64, MathError> {
     Err(MathError::NotConverged { algorithm: "spherical_j_series", iterations: MAX_SERIES_ITERS })
 }
 
+/// Upward recurrence for `j_n(x)` (DLMF §10.51.1), stable while the order stays below `x`
+/// (DLMF §3.6(ii), §10.74(iv)). Used where the downward recurrence would need too many steps.
+fn spherical_j_upward(n: u32, x: f64) -> Result<f64, MathError> {
+    let mut prev = x.sin() / x;
+    if n == 0 {
+        return Ok(prev);
+    }
+    let mut curr = (prev - x.cos()) / x;
+    for k in 1..n {
+        charge_math_work_step()?;
+        (prev, curr) = (curr, (2.0 * f64::from(k) + 1.0) / x * curr - prev);
+    }
+    Ok(curr)
+}
+
 /// Miller's downward recurrence for `j_n(x)` (DLMF §10.51.1), normalized by whichever of
 /// `j_0(x), j_1(x)` has larger magnitude to avoid dividing near zeros of `sin(x)`.
 fn spherical_j_miller(n: u32, x: f64) -> Result<f64, MathError> {
-    let base = f64::from(n).max(x.ceil());
-    let margin = 44.0 + (2.6 * base.sqrt()).ceil();
-    let m_top_f = base + margin;
+    let m_top_f = miller_start(n, x);
+    if m_top_f > f64::from(MAX_MILLER_ORDER) && f64::from(n) < x {
+        return spherical_j_upward(n, x);
+    }
     if !m_top_f.is_finite() || m_top_f > f64::from(MAX_MILLER_ORDER) {
         return Err(MathError::NotConverged { algorithm: "spherical_j_miller", iterations: MAX_MILLER_ORDER as usize });
     }

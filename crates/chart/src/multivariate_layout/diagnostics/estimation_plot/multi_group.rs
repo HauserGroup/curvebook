@@ -265,7 +265,6 @@ fn emit_cumming_contrasts(
                     fill: FillPaint::solid(c.color.with_alpha(95)),
                     stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
                     clip: eff_rect,
-                    legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
                 },
             );
         }
@@ -305,12 +304,10 @@ fn layout_vertical_panels(
 ) -> bool {
     let _ = update_plot_rect_for_labels(scene, spec, y_ticks, PlotMarginConfig::default(), typography);
     let foot = scene.plot_rect_pt.bottom();
-    if !matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-        let mut preview = graph.clone();
-        preview.spec = spec.clone();
-        preview.spec.x_axis.segments = vec![AxisSegment::default()];
-        fit_names_under_axis(scene, &preview, doc, (&data.cat_coords, data.x_bounds), y_ticks, PlotMarginConfig::default(), typography);
-    }
+    let mut preview = graph.clone();
+    preview.spec = spec.clone();
+    preview.spec.x_axis.segments = vec![AxisSegment::default()];
+    fit_names_under_axis(scene, &preview, doc, (&data.cat_coords, data.x_bounds), y_ticks, PlotMarginConfig::default(), typography);
     scene.plot_rect_pt.bottom() < foot - 1.0
 }
 
@@ -329,48 +326,31 @@ fn compile_cumming_horizontal(
     frame_cfg.spec.x_axis.title = raw_y_title.to_owned();
     let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
     let (mut raw_rect, mut eff_rect) = split_side_by_side(scene.plot_rect_pt);
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let mut contrast_title = contrast_title.to_owned();
-    let mut contrast_title_pt = crate::resolve_figure_style(doc, &graph.spec).axis_title_pt;
-    if !legacy_v1 {
-        // Each title stands under its own panel; break them where they would meet or leave the page.
-        let font_pt = contrast_title_pt;
-        let centre = |r: RectPt| r.x + 0.5 * r.width;
-        let room_right = 2.0 * (scene.width_pt - 2.0 - centre(eff_rect));
-        let between = centre(eff_rect) - centre(raw_rect) - 4.0;
-        let widest = |title: &str| title.lines().map(|l| text_metrics(l, font_pt, typography).width_pt).fold(0.0_f64, f64::max);
-        let (raw_title, _) = fit_title(raw_y_title, raw_rect.width, font_pt, typography);
-        (contrast_title, contrast_title_pt) = fit_title(&contrast_title, room_right.min(2.0 * between - widest(&raw_title)), font_pt, typography);
-        frame_cfg.spec.x_axis.title = raw_title.clone();
-        if contrast_title.lines().count() > raw_title.lines().count() {
-            let mut taller = frame_cfg.spec.clone();
-            taller.x_axis.title = contrast_title.clone();
-            let _ = update_plot_rect_for_labels(scene, &taller, &data.cat_coords, PlotMarginConfig::default(), typography);
-        } else {
-            let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
-        }
-        (raw_rect, eff_rect) = split_side_by_side(scene.plot_rect_pt);
+    let font_pt = crate::resolve_figure_style(doc, &graph.spec).axis_title_pt;
+    // Each title stands under its own panel; break them where they would meet or leave the page.
+    let centre = |r: RectPt| r.x + 0.5 * r.width;
+    let room_right = 2.0 * (scene.width_pt - 2.0 - centre(eff_rect));
+    let between = centre(eff_rect) - centre(raw_rect) - 4.0;
+    let widest = |title: &str| title.lines().map(|l| text_metrics(l, font_pt, typography).width_pt).fold(0.0_f64, f64::max);
+    let (raw_title, _) = fit_title(raw_y_title, raw_rect.width, font_pt, typography);
+    let (contrast_title, contrast_title_pt) = fit_title(contrast_title, room_right.min(2.0 * between - widest(&raw_title)), font_pt, typography);
+    frame_cfg.spec.x_axis.title = raw_title.clone();
+    if contrast_title.lines().count() > raw_title.lines().count() {
+        let mut taller = frame_cfg.spec.clone();
+        taller.x_axis.title = contrast_title.clone();
+        let _ = update_plot_rect_for_labels(scene, &taller, &data.cat_coords, PlotMarginConfig::default(), typography);
+    } else {
+        let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
     }
+    (raw_rect, eff_rect) = split_side_by_side(scene.plot_rect_pt);
     let union_r = scene.plot_rect_pt;
     let mut left_graph = frame_cfg.clone();
     left_graph.spec.x_axis.segments = value_segments(graph);
     left_graph.spec.y_axis.segments = vec![AxisSegment::default()];
-    let raw_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &left_graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        raw_rect.x,
-        raw_rect.right(),
-        raw_bounds,
-        legacy_v1,
-    );
-    let cat_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &left_graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        raw_rect.bottom(),
-        raw_rect.y,
-        data.x_bounds,
-        legacy_v1,
-    );
+    let raw_x_axis =
+        SegmentedAxis::build_exact(&left_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, raw_rect.x, raw_rect.right(), raw_bounds);
+    let cat_y_axis =
+        SegmentedAxis::build_exact(&left_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, raw_rect.bottom(), raw_rect.y, data.x_bounds);
     scene.plot_rect_pt = raw_rect;
     render_cartesian_chrome_full(
         scene,
@@ -383,28 +363,14 @@ fn compile_cumming_horizontal(
     let mut right_graph = frame_cfg;
     right_graph.spec.title.clear();
     right_graph.spec.x_axis.title = contrast_title;
-    if !legacy_v1 {
-        right_graph.spec.figure_style.type_roles.axis_title_pt = Some(contrast_title_pt);
-    }
+    right_graph.spec.figure_style.type_roles.axis_title_pt = Some(contrast_title_pt);
     right_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.show_tick_labels = false;
-    let eff_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &right_graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        eff_rect.x,
-        eff_rect.right(),
-        eff_bounds,
-        legacy_v1,
-    );
-    let eff_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &right_graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        eff_rect.bottom(),
-        eff_rect.y,
-        data.x_bounds,
-        legacy_v1,
-    );
+    let eff_x_axis =
+        SegmentedAxis::build_exact(&right_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, eff_rect.x, eff_rect.right(), eff_bounds);
+    let eff_y_axis =
+        SegmentedAxis::build_exact(&right_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, eff_rect.bottom(), eff_rect.y, data.x_bounds);
     scene.plot_rect_pt = eff_rect;
     render_cartesian_chrome_full(
         scene,
@@ -444,30 +410,23 @@ fn is_customized(axis: &AxisSpec) -> bool {
     axis.segments.len() > 1 || axis.segments.iter().any(|s| s.min.is_some() || s.max.is_some() || s.scale != AxisSegment::default().scale)
 }
 
-/// Limits, scale and breaks of the panel with the values. Older figures always show all values.
+/// Limits, scale and breaks of the panel with the values.
 fn value_segments(graph: &GraphSheet) -> Vec<AxisSegment> {
     let axis = if graph.spec.orientation == CartesianOrientation::Horizontal { &graph.spec.x_axis } else { &graph.spec.y_axis };
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    if legacy_v1 || !is_customized(axis) { vec![AxisSegment::default()] } else { axis.segments.clone() }
+    if !is_customized(axis) { vec![AxisSegment::default()] } else { axis.segments.clone() }
 }
 
 /// The panels always show all groups, and the differences have an automatic axis. Say so when the user
 /// asked for something else.
 fn warn_ignored_axis_settings(graph: &GraphSheet, scene: &mut ChartScene) {
-    let (x, y) = (&graph.spec.x_axis, &graph.spec.y_axis);
-    let message = if matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-        if !is_customized(x) && !is_customized(y) {
-            return;
-        }
-        "two-panel estimation plot always shows all values on automatic linear axes; ignoring the axis limits, scale or breaks"
-    } else {
-        let groups = if graph.spec.orientation == CartesianOrientation::Horizontal { y } else { x };
-        if !is_customized(groups) {
-            return;
-        }
-        "two-panel estimation plot always shows all groups; ignoring the limits, scale or breaks of the group axis"
-    };
-    scene.warnings.push(ChartWarning::new("estimation_plot_axis_settings_ignored", message));
+    let groups = if graph.spec.orientation == CartesianOrientation::Horizontal { &graph.spec.y_axis } else { &graph.spec.x_axis };
+    if !is_customized(groups) {
+        return;
+    }
+    scene.warnings.push(ChartWarning::new(
+        "estimation_plot_axis_settings_ignored",
+        "two-panel estimation plot always shows all groups; ignoring the limits, scale or breaks of the group axis",
+    ));
 }
 
 pub(super) fn compile_cumming_estimation(
@@ -500,27 +459,24 @@ pub(super) fn compile_cumming_estimation(
         return Ok(());
     }
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let policy = LocaleNumberPolicy::default();
     let mut preview_spec = graph.spec.clone();
     preview_spec.y2_axis = None;
     preview_spec.y_axis.title = raw_y_title.clone();
     preview_spec.x_axis.title.clear();
-    let y_raw_preview = SegmentedAxis::build_exact_with_legacy_v1_mode(
+    let y_raw_preview = SegmentedAxis::build_exact(
         &AxisSpec { segments: value_segments(graph), ..AxisSpec::linear(&raw_y_title) },
         crate::scales::AxisOrientation::Vertical,
         scene.height_pt - 40.0,
         20.0,
         raw_bounds,
-        legacy_v1,
     );
-    let y_eff_preview = SegmentedAxis::build_exact_with_legacy_v1_mode(
+    let y_eff_preview = SegmentedAxis::build_exact(
         &AxisSpec::linear(&contrast_title),
         crate::scales::AxisOrientation::Vertical,
         scene.height_pt - 40.0,
         20.0,
         eff_bounds,
-        legacy_v1,
     );
     let y_preview_ticks: Vec<(f64, String)> = y_raw_preview
         .preview_tick_labels(&policy, typography)
@@ -539,7 +495,7 @@ pub(super) fn compile_cumming_estimation(
     let eff_h = (usable_h - raw_h).max(1.0);
     let mut raw_rect = RectPt::new(union_r.x, union_r.y, union_r.width, raw_h);
     let axis_title_pt = crate::resolve_figure_style(doc, &graph.spec).axis_title_pt;
-    let mut contrast_title = if legacy_v1 { contrast_title } else { break_title_to_panel(&contrast_title, eff_h, axis_title_pt, typography) };
+    let mut contrast_title = break_title_to_panel(&contrast_title, eff_h, axis_title_pt, typography);
     let mut contrast_title_pt = axis_title_pt;
     if slanted {
         // The names take the corner below, so the title has the height of its own panel only.
@@ -562,22 +518,10 @@ pub(super) fn compile_cumming_estimation(
     top_graph.spec.x_axis.title.clear();
     top_graph.spec.x_axis.show_tick_labels = false;
     top_graph.spec.x_axis.segments = vec![AxisSegment::default()];
-    let top_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &top_graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        raw_rect.x,
-        raw_rect.right(),
-        data.x_bounds,
-        legacy_v1,
-    );
-    let top_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &top_graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        raw_rect.bottom(),
-        raw_rect.y,
-        raw_bounds,
-        legacy_v1,
-    );
+    let top_x_axis =
+        SegmentedAxis::build_exact(&top_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, raw_rect.x, raw_rect.right(), data.x_bounds);
+    let top_y_axis =
+        SegmentedAxis::build_exact(&top_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, raw_rect.bottom(), raw_rect.y, raw_bounds);
     scene.plot_rect_pt = raw_rect;
     render_cartesian_chrome_full(
         scene,
@@ -590,16 +534,14 @@ pub(super) fn compile_cumming_estimation(
     let mut bot_graph = graph.clone();
     bot_graph.spec.title.clear();
     bot_graph.spec.y2_axis = None;
-    if !legacy_v1 {
-        // The title is centred on the lower panel; keep its longer line on the page.
-        let longest = contrast_title.lines().map(|l| text_metrics(l, contrast_title_pt, typography).width_pt).fold(0.0_f64, f64::max);
-        let room = 2.0 * (scene.height_pt - 2.0 - (eff_rect.y + 0.5 * eff_rect.height));
-        if longest > room && room > 0.0 {
-            contrast_title_pt = (contrast_title_pt * room / longest).max(contrast_title_pt.min(7.0));
-        }
-        if contrast_title_pt < axis_title_pt {
-            bot_graph.spec.figure_style.type_roles.axis_title_pt = Some(contrast_title_pt);
-        }
+    // The title is centred on the lower panel; keep its longer line on the page.
+    let longest = contrast_title.lines().map(|l| text_metrics(l, contrast_title_pt, typography).width_pt).fold(0.0_f64, f64::max);
+    let room = 2.0 * (scene.height_pt - 2.0 - (eff_rect.y + 0.5 * eff_rect.height));
+    if longest > room && room > 0.0 {
+        contrast_title_pt = (contrast_title_pt * room / longest).max(contrast_title_pt.min(7.0));
+    }
+    if contrast_title_pt < axis_title_pt {
+        bot_graph.spec.figure_style.type_roles.axis_title_pt = Some(contrast_title_pt);
     }
     bot_graph.spec.y_axis.title = contrast_title;
     bot_graph.spec.y_axis.segments = vec![AxisSegment::default()];
@@ -607,22 +549,10 @@ pub(super) fn compile_cumming_estimation(
         bot_graph.spec.x_axis.title.clear();
     }
     bot_graph.spec.x_axis.segments = vec![AxisSegment::default()];
-    let bot_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &bot_graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        eff_rect.x,
-        eff_rect.right(),
-        data.x_bounds,
-        legacy_v1,
-    );
-    let bot_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &bot_graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        eff_rect.bottom(),
-        eff_rect.y,
-        eff_bounds,
-        legacy_v1,
-    );
+    let bot_x_axis =
+        SegmentedAxis::build_exact(&bot_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, eff_rect.x, eff_rect.right(), data.x_bounds);
+    let bot_y_axis =
+        SegmentedAxis::build_exact(&bot_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, eff_rect.bottom(), eff_rect.y, eff_bounds);
     scene.plot_rect_pt = eff_rect;
     render_cartesian_chrome_full(
         scene,
@@ -685,7 +615,6 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
             color: slot.group.color,
             dot_r: 2.2,
             stroke_width_pt: 0.4, // design-token-exempt: estimation plot observation marker outline
-            legacy_spacing_mult: 2.1,
             paired: slot.paired,
             is_horizontal: slot.is_horizontal,
         },

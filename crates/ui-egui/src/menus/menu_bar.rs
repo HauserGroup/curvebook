@@ -456,6 +456,7 @@ fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.results")));
     push_action(&mut nodes, app, "ui.result.inspectDiagnostics", None);
     push_action(&mut nodes, app, "ui.result.copyMethodsReport", None);
+    push_action(&mut nodes, app, "ui.result.copyAiBundle", None);
     push_action(&mut nodes, app, "ui.result.appendClusterColumn", None);
     CuratedMenuSection { menu_key: "menu.analyze", title: app.tr("menu.analyze"), nodes }
 }
@@ -476,7 +477,6 @@ fn build_change_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.graph.bubblePlot.open", None);
     push_action(&mut nodes, app, "ui.formatPoints.open", None);
     push_action(&mut nodes, app, "ui.applyStyleFrom.open", Some("menu.graph.apply_style_from"));
-    push_action(&mut nodes, app, "ui.graph.updateFigureStyle", None);
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.layout_objects")));
     push_action(&mut nodes, app, "ui.canvas.applyPreset", None);

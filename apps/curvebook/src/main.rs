@@ -113,6 +113,7 @@ fn collect_utf8_cli_args(args_os: impl IntoIterator<Item = std::ffi::OsString>) 
 
 fn main() -> ExitCode {
     curvebook::startup_log::install_panic_hook();
+    curvebook::startup_log::install_log_bridge();
     let args = match collect_utf8_cli_args(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(msg) => {
@@ -277,6 +278,8 @@ fn launch_application_with_env_and_reexec(
     let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), env_get)?;
     if !no_prefs && !cfg.headless_once {
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
+    } else {
+        curvebook::startup_log::disable_early_buffering();
     }
     let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(env_get)?) } else { None };
     if let Some(token_dir) = control_token_dir.as_deref() {

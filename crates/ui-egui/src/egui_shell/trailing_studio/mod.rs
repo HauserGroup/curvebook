@@ -308,6 +308,15 @@ pub struct MvFormulaStudioState {
     eval_cache: Option<mv_formula::MvFormulaEvalCache>,
 }
 
+impl MvFormulaStudioState {
+    /// Show another formula. The remembered caret belonged to the old text, so the next inserted
+    /// function or variable goes at the end.
+    fn replace_formula_draft(&mut self, formula: String) {
+        self.formula_draft = formula;
+        self.formula_caret = None;
+    }
+}
+
 impl Default for MvFormulaStudioState {
     fn default() -> Self {
         Self {

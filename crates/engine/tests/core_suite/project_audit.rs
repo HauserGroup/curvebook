@@ -642,25 +642,53 @@ fn calculation_provenance_mixed_version_preservation_advisories_and_explicit_rec
     assert!(audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "missing-prov" && f.severity == AuditSeverity::Info));
     assert!(!audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "same-build-unaffected"));
 
-    // Explicit bare recalculation updates unaffected old sheets, but preserves the historical
-    // calculation notice on unchanged legacy `UnpairedT` until settings are explicitly reviewed.
+    // Explicit bare recalculation stamps the current producer_revision while preserving
+    // legacy_advisory_origin on unchanged legacy `UnpairedT` until settings are explicitly reviewed.
     let mut sess = Session::from_document(reopened_2);
     assert!(sess.execute("project.recalculate", json!({ "sheet_id": "frozen-old" })).is_err());
     assert!(sess.execute("project.recalculate", json!({ "sheet_id": "imported-snap" })).is_err());
     sess.execute("project.recalculate", json!({ "sheet_id": "old-unpaired" })).expect("recalc old-unpaired");
-    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    let old_after_recalc = sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap();
+    assert_eq!(old_after_recalc.producer_revision.as_ref(), Some(&current));
+    assert_eq!(old_after_recalc.legacy_advisory_origin.as_ref(), Some(&curvebook_doc::LegacyAdvisoryOrigin::Confirmed { revision: old_rev.clone() }));
+    let old_assess = assess_result_producer_provenance(old_after_recalc);
+    assert_eq!(old_assess.producer_revision.as_ref(), Some(&current));
+    assert_eq!(old_assess.advisories.len(), 1);
+    assert_eq!(old_assess.advisories[0].certainty, ProvenanceCertainty::ConfirmedFromProducerRevision);
+    assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
+
+    // Untouched sibling sheets remain unmodified until explicitly recalculated.
     assert_eq!(sess.document().result_sheet(&SheetId::new("missing-prov")).unwrap().producer_revision, None);
     assert_eq!(sess.document().result_sheet(&SheetId::new("frozen-old")).unwrap().producer_revision.as_ref(), Some(&old_rev));
-    assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
 
-    // Automatic recalculation on a data edit also preserves the active historical-default notice.
+    // Recalculating `missing-prov` stamps current producer_revision and preserves UnknownOrigin advisory.
+    sess.execute("project.recalculate", json!({ "sheet_id": "missing-prov" })).expect("recalc missing-prov");
+    let missing_after_recalc = sess.document().result_sheet(&SheetId::new("missing-prov")).unwrap();
+    assert_eq!(missing_after_recalc.producer_revision.as_ref(), Some(&current));
+    assert_eq!(missing_after_recalc.legacy_advisory_origin, Some(curvebook_doc::LegacyAdvisoryOrigin::UnknownOrigin));
+    let missing_assess = assess_result_producer_provenance(missing_after_recalc);
+    assert_eq!(missing_assess.producer_revision.as_ref(), Some(&current));
+    assert_eq!(missing_assess.advisories.len(), 1);
+    assert_eq!(missing_assess.advisories[0].certainty, ProvenanceCertainty::UncertainMissingProvenance);
+    assert!(
+        audit_project(sess.document())
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "missing-prov" && f.severity == AuditSeverity::Info)
+    );
+
+    // Automatic recalculation on a data edit also stamps current producer_revision and preserves legacy_advisory_origin.
     sess.execute("table.setCells", json!({ "sheet_id": "col3", "start_row": 0, "start_col": 0, "rows": [[10.5]] })).expect("edit data cell");
-    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    let old_after_edit = sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap();
+    assert_eq!(old_after_edit.producer_revision.as_ref(), Some(&current));
+    assert_eq!(old_after_edit.legacy_advisory_origin.as_ref(), Some(&curvebook_doc::LegacyAdvisoryOrigin::Confirmed { revision: old_rev }));
     assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
 
-    // Explicitly confirming/updating settings clears the notice and stamps the current producer revision.
+    // Explicitly confirming/updating settings clears legacy_advisory_origin and AUDIT-16 while keeping current producer_revision.
     sess.execute("analysis.updateParams", json!({ "sheet_id": "old-unpaired" })).expect("confirm settings");
-    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&current));
+    let old_after_confirm = sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap();
+    assert_eq!(old_after_confirm.producer_revision.as_ref(), Some(&current));
+    assert_eq!(old_after_confirm.legacy_advisory_origin, None);
     assert!(!audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
 
     // Verify failing recalculation clears producer_revision and gates scalar hooks to None.
@@ -686,4 +714,27 @@ fn calculation_provenance_mixed_version_preservation_advisories_and_explicit_rec
     assert!(matches!(failed_rs.status, ResultStatus::Failed { .. }));
     assert_eq!(failed_rs.producer_revision, None, "failed recalculation must clear producer_revision");
     assert!(failed_rs.scalars.is_empty(), "failed recalculation must clear scalar hooks");
+}
+
+/// `CB-2141`: a result that failed for lack of data and then runs again was computed by this build.
+#[test]
+fn a_result_refilled_after_a_failure_has_no_earlier_version_notice() {
+    use curvebook_engine::{assess_result_producer_provenance, current_producer_revision};
+    let mut s = create_three_group_column_session();
+    s.execute("stats.run", json!({ "sheet_id": "t", "source_sheet_id": "col3", "kind": "ordinary_anova" })).expect("anova");
+    let filled = s.document().data_sheet(&SheetId::new("col3")).expect("col3").clone();
+    let curvebook_doc::TableArchetype::Column(table) = &filled.archetype else { panic!("column table") };
+    let (rows, cols) = (table.data_sets[0].cells.len(), table.data_sets.len());
+    for blank in [true, false] {
+        for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
+            let value = if blank { None } else { table.data_sets[col].cells[row][0].active_number() };
+            s.execute("table.setCell", json!({ "sheet_id": "col3", "row": row, "col": col, "value": value })).expect("set cell");
+        }
+        s.execute("project.recalculate", json!({})).expect("recalculate");
+        let failed = matches!(s.document().result_sheet(&SheetId::new("t")).expect("t").status, curvebook_doc::ResultStatus::Failed { .. });
+        assert_eq!(failed, blank);
+    }
+    let result = s.document().result_sheet(&SheetId::new("t")).expect("t");
+    assert_eq!(result.producer_revision, Some(current_producer_revision()));
+    assert!(assess_result_producer_provenance(result).advisories.is_empty());
 }
