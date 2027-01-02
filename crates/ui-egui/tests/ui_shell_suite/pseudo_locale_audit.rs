@@ -236,7 +236,8 @@ fn is_about_box_verbatim_metadata(trimmed: &str) -> bool {
         || trimmed == "— Jakob"
         || trimmed == "GitHub ↗"
         || trimmed == "Releases ↗"
-        || trimmed.starts_with("“Hey, thanks for using CurveBook.")
+        || trimmed == "Hey,"
+        || trimmed.starts_with("Thanks for using CurveBook.")
 }
 
 fn is_scientific_or_brand_token(token: &str) -> bool {

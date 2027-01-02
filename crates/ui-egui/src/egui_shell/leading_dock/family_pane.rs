@@ -622,7 +622,7 @@ pub(super) fn render_family_pane(
         });
     });
     saved_scroll.restore(ui);
-    crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+    crate::egui_shell::ui_kit::paint_vertical_scroll_overflow_cue(
         ui,
         tokens,
         fam_scroll.inner_rect,

@@ -691,12 +691,14 @@ where
                     }
                     let scroll_out = sa.show(ui, |ui| {
                         saved_scroll.restore(ui);
-                        ui.set_width(scroll_w);
-                        ui.set_max_width(scroll_w);
-                        body_fn(ui, scroll_w, body_h, meta, shared);
+                        let w = scroll_w.min(ui.available_width()).max(120.0);
+                        ui.set_width(w);
+                        ui.set_max_width(w);
+                        body_fn(ui, w, body_h, meta, shared);
                     });
                     saved_scroll.restore(ui);
-                    super::paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
+                    let off = scroll_out.state.clamped_offset();
+                    super::paint_vertical_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, off);
                 }
             }
 

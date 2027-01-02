@@ -258,6 +258,46 @@ fn paint_edge_overflow_fade(painter: &egui::Painter, tokens: &Tokens, inner_rect
     }
 }
 
+/// Paint subtle non-intrusive edge overflow cues when clipped content continues along enabled
+/// scroll axes (`axes = [horizontal, vertical]`) on platforms whose dormant overlay scrollbars
+/// hide at rest (`R10.65` #5.1, `V4.9`).
+///
+/// Clamps `inner_rect` to `content_size` so auto-shrunk `ScrollArea`s (whose
+/// `ScrollAreaOutput::inner_rect` retains the pre-shrink `max_height`/`max_width`) never paint
+/// cues past the visible frame.
+pub fn paint_scroll_overflow_cue_axes_for_platform(
+    ui: &Ui,
+    tokens: &Tokens,
+    inner_rect: Rect,
+    content_size: egui::Vec2,
+    offset: egui::Vec2,
+    axes: [bool; 2],
+    is_macos: bool,
+) {
+    if !is_macos || !inner_rect.is_positive() {
+        return;
+    }
+    let cue_rect = Rect::from_min_size(
+        inner_rect.min,
+        egui::vec2(content_size.x.min(inner_rect.width()).max(0.0), content_size.y.min(inner_rect.height()).max(0.0)),
+    );
+    if !cue_rect.is_positive() {
+        return;
+    }
+    let cue_color = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
+    let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, cue_color);
+    let clipped_bottom = axes[1] && content_size.y > inner_rect.height() + 1.0 && offset.y < content_size.y - inner_rect.height() - 1.0;
+    if clipped_bottom {
+        paint_edge_overflow_fade(ui.painter(), tokens, cue_rect, true);
+        paint_hline_snapped(ui.painter(), cue_rect.left(), cue_rect.right(), cue_rect.bottom(), stroke);
+    }
+    let clipped_right = axes[0] && content_size.x > inner_rect.width() + 1.0 && offset.x < content_size.x - inner_rect.width() - 1.0;
+    if clipped_right {
+        paint_edge_overflow_fade(ui.painter(), tokens, cue_rect, false);
+        paint_vline_snapped(ui.painter(), cue_rect.right(), cue_rect.top(), cue_rect.bottom(), stroke);
+    }
+}
+
 /// Paint subtle non-intrusive edge overflow cues when clipped content continues below or right of
 /// `inner_rect` on platforms whose dormant overlay scrollbars hide at rest (`R10.65` #5.1, `V4.9`).
 pub fn paint_scroll_overflow_cue_for_platform(
@@ -268,26 +308,17 @@ pub fn paint_scroll_overflow_cue_for_platform(
     offset: egui::Vec2,
     is_macos: bool,
 ) {
-    if !is_macos || !inner_rect.is_positive() {
-        return;
-    }
-    let cue_color = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
-    let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, cue_color);
-    let clipped_bottom = content_size.y > inner_rect.height() + 1.0 && offset.y < content_size.y - inner_rect.height() - 1.0;
-    if clipped_bottom {
-        paint_edge_overflow_fade(ui.painter(), tokens, inner_rect, true);
-        paint_hline_snapped(ui.painter(), inner_rect.left(), inner_rect.right(), inner_rect.bottom(), stroke);
-    }
-    let clipped_right = content_size.x > inner_rect.width() + 1.0 && offset.x < content_size.x - inner_rect.width() - 1.0;
-    if clipped_right {
-        paint_edge_overflow_fade(ui.painter(), tokens, inner_rect, false);
-        paint_vline_snapped(ui.painter(), inner_rect.right(), inner_rect.top(), inner_rect.bottom(), stroke);
-    }
+    paint_scroll_overflow_cue_axes_for_platform(ui, tokens, inner_rect, content_size, offset, [true, true], is_macos);
 }
 
 /// Paint macOS overlay overflow cues for the current host OS (`R10.65` #5.1, `V4.9`).
 pub fn paint_scroll_overflow_cue(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
-    paint_scroll_overflow_cue_for_platform(ui, tokens, inner_rect, content_size, offset, cfg!(target_os = "macos"));
+    paint_scroll_overflow_cue_axes_for_platform(ui, tokens, inner_rect, content_size, offset, [true, true], cfg!(target_os = "macos"));
+}
+
+/// Paint macOS overlay overflow cues for a vertical-only `ScrollArea::vertical()` (`V4.9`).
+pub fn paint_vertical_scroll_overflow_cue(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
+    paint_scroll_overflow_cue_axes_for_platform(ui, tokens, inner_rect, content_size, offset, [false, true], cfg!(target_os = "macos"));
 }
 
 /// Paint a right-edge horizontal overflow fade (or `border` hairline in `HighContrast`) for wide

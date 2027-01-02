@@ -294,7 +294,8 @@ pub(crate) fn render_shell_action_modal(
     spec.close_widget_id = (!is_manual).then_some(close_wid.as_str());
     spec.close_label = (!is_manual).then_some(close_lbl);
     spec.post_header_space = if is_manual { 0.0 } else { 4.0 };
-    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
+    spec.scroll_mode =
+        ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: if is_manual { 0.0 } else { (inner_w - body_w).max(0.0) }, always_visible: false };
     spec.scroll_max_height = if is_manual { Some((max_h - 32.0).max(120.0)) } else { Some((max_h - 110.0).max(120.0)) };
 
     let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);

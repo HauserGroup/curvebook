@@ -856,7 +856,7 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
                 a.canvas_dialogs.active_dialog = ActiveDialog::About;
                 a.sync_views();
             }),
-            &["dialog.about.cite", "dialog.about.github_link", "dialog.about.help_email", "dialog.about.close"],
+            &["dialog.about.releases_link", "dialog.about.github_link", "dialog.about.help_email", "dialog.about.close"],
         ),
         ("Cite", Some(|a| a.canvas_dialogs.active_dialog = ActiveDialog::Cite), &["dialog.cite.copy_reference", "dialog.cite.close"]),
         (
@@ -1256,7 +1256,7 @@ fn r15_gui_31_to_33_checkpoints_cut_copy_and_about_modal() -> TestRes {
         let joined: String = cap.text_runs.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" | ");
         assert!(!joined.contains("Active Beta locales") && !joined.contains("Registered keyboard shortcuts") && joined.contains("MIT OR Apache-2.0"));
         assert!(!has_widget(&driver, "dialog.button.ok"));
-        assert_present(&driver, &["dialog.about.cite", "dialog.about.github_link", "dialog.about.help_email"], "about modal");
+        assert_present(&driver, &["dialog.about.releases_link", "dialog.about.github_link", "dialog.about.help_email"], "about modal");
         for mode in ["button", "backdrop", "escape"] {
             if driver.state().app.canvas_dialogs.active_dialog != ActiveDialog::About {
                 click_seq(&mut driver, &["menu.help", "menu.app.about"])?;

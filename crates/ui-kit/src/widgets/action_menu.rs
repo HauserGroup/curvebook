@@ -917,7 +917,13 @@ pub fn action_menu_popup(
                             clicked_swatch = hit_swatch;
                         });
                     saved_scroll.restore(ui);
-                    super::paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
+                    super::paint_vertical_scroll_overflow_cue(
+                        ui,
+                        tokens,
+                        scroll_out.inner_rect,
+                        scroll_out.content_size,
+                        scroll_out.state.clamped_offset(),
+                    );
                 } else {
                     let (hit_entry, hit_swatch) = render_action_menu_entries(ui, rcx, entries, &mut meta, &mut focus_targets);
                     clicked_entry = hit_entry;

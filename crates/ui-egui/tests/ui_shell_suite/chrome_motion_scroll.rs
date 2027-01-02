@@ -6,7 +6,7 @@
 use crate::prelude::*;
 use curvebook_ui_egui::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup, paint_grid_horizontal_overflow_fade,
-    paint_scroll_overflow_cue_for_platform,
+    paint_scroll_overflow_cue_axes_for_platform, paint_scroll_overflow_cue_for_platform,
 };
 use egui::{MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase};
 
@@ -413,6 +413,37 @@ fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(),
         );
         assert_eq!(paint_cue_counts(true, vec2(400.0, 300.0), vec2(200.0, 180.0)), (0, 0), "{mode:?}: scrolled to end emits 0 cues");
         assert_eq!(paint_cue_counts(false, vec2(400.0, 300.0), Vec2::ZERO), (0, 0), "{mode:?}: desktop visible bars need 0 extra overlay cues");
+
+        // Vertical-only scroll areas (`axes = [false, true]`) MUST NOT emit a right-edge cue when
+        // content is slightly wider than `inner_rect`, and auto-shrunk `inner_rect`s MUST clamp
+        // painted cues to `content_size` so cues never shoot past the visible container bottom.
+        let mut vert_only_out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                paint_scroll_overflow_cue_axes_for_platform(ui, &tokens, rect, vec2(220.0, 60.0), Vec2::ZERO, [false, true], true);
+            });
+        vert_only_out.textures_delta.clear();
+        let mut vert_only_flat = Vec::new();
+        let vert_only_shapes: Vec<Shape> = vert_only_out.shapes.into_iter().map(|c| c.shape).collect();
+        collect_flat_shapes(&vert_only_shapes, &mut vert_only_flat);
+        assert!(vert_only_flat.is_empty(), "{mode:?}: vertical-only scroll area must emit 0 cues when only horizontally wider than inner_rect");
+
+        let mut shrunk_out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                paint_scroll_overflow_cue_axes_for_platform(ui, &tokens, rect, vec2(400.0, 60.0), Vec2::ZERO, [true, true], true);
+            });
+        shrunk_out.textures_delta.clear();
+        let mut shrunk_flat = Vec::new();
+        let shrunk_shapes: Vec<Shape> = shrunk_out.shapes.into_iter().map(|c| c.shape).collect();
+        collect_flat_shapes(&shrunk_shapes, &mut shrunk_flat);
+        let max_expected_y = rect.top() + 60.0 + 1.0;
+        assert!(!shrunk_flat.is_empty(), "{mode:?}: horizontally clipped both-axis area must still paint right cue");
+        for shape in shrunk_flat {
+            assert!(
+                shape.visual_bounding_rect().bottom() <= max_expected_y,
+                "{mode:?}: cue shape {:?} extended below auto-shrunk content bottom {max_expected_y}",
+                shape.visual_bounding_rect()
+            );
+        }
 
         // Unwrapped `ScrollArea`s under `V3.6` (`TRANSPARENT` in Light/Dark; dark `button_bg` in
         // HighContrast) MUST still paint a visible resting thumb when configured via `Tokens`.

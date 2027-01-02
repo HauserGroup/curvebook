@@ -1010,7 +1010,7 @@ fn show_dropdown_popup<R>(ui: &Ui, t: &Tokens, spec: DropdownPopupSpec<'_>, add_
                                 ui.set_max_width(inner_max_w);
                                 add_contents(ui)
                             });
-                        super::ui_kit::paint_scroll_overflow_cue(
+                        super::ui_kit::paint_vertical_scroll_overflow_cue(
                             ui,
                             t,
                             scroll_out.inner_rect,

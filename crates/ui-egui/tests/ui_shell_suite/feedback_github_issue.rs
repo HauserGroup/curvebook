@@ -196,13 +196,12 @@ fn human_path_cite_dialog_opens_from_help_about_and_methods_copies_and_opens_lin
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
 
-    // 2. Open from About CurveBook dialog.
+    // 2. Open About CurveBook dialog and confirm Cite CurveBook is not embedded inside About.
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.about")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
-    driver.click_widget_id("dialog.about.cite")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Cite);
-    driver.click_widget_id("dialog.cite.close")?;
+    assert!(driver.frame_meta().find_by_widget_id("dialog.about.cite").is_none(), "About dialog should not embed Cite CurveBook");
+    driver.click_widget_id("dialog.about.close")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
 
     // 3. Open from Result Methods panel `Cite` button.
