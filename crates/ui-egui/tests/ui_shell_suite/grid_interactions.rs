@@ -1201,6 +1201,8 @@ fn manage_variables_modal_master_detail_level_rename_merge_reorder_pin_and_backd
     let before_active = driver.state().app.grid.tool.active;
     driver.click_at(Pos2::new(8.0, 760.0))?;
     assert_eq!(driver.state().app.grid.tool.active, before_active);
+    assert!(!driver.state().app.grid.variables_dialog.open, "clean Manage Variables modal must dismiss on backdrop click");
+    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::from("ds-mv"), column: Some(1) })?;
     driver.click_widget_id("mv_formula.vars.filter.calc")?;
     assert!(has_widget(&driver, "mv_formula.vars.col.3"));
     click_seq(&mut driver, &["mv_formula.vars.filter.all", "mv_formula.vars.col.1"])?;

@@ -266,8 +266,11 @@ pub(super) fn render_checkpoints_modal(
         state.checkpoint_focus_requested = false;
         state.checkpoint_was_open = false;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if state.checkpoint_pending_restore_id.is_none() {
-        let _ = crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
+    } else if state.checkpoint_pending_restore_id.is_none()
+        && crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents)
+    {
+        state.checkpoint_focus_requested = false;
+        state.checkpoint_was_open = false;
     }
 
     out.capture

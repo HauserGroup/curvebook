@@ -215,11 +215,8 @@ pub fn render_decimal_format_popover(
     let mut dropdown_popup_rect: Option<Rect> = None;
     let mut dropdown_interacted = false;
 
-    let area_resp = egui::Area::new(area_id)
-        .fixed_pos(Pos2::new(desired_x.round(), desired_y.round()))
-        .order(Order::Foreground)
-        .fade_in(false)
-        .show(ctx, |ui| {
+    let area_resp =
+        egui::Area::new(area_id).fixed_pos(Pos2::new(desired_x.round(), desired_y.round())).order(Order::Foreground).fade_in(false).show(ctx, |ui| {
             ui_kit::show_elevated_frame(
                 ui,
                 tokens,
@@ -302,16 +299,8 @@ fn render_data_table_body(
     kind: &mut DecimalFormatPopoverKind,
     intents: &mut PendingUiIntents,
 ) -> (Option<Rect>, bool) {
-    let DecimalFormatPopoverKind::DataTable {
-        sheet_id,
-        is_xy,
-        column_labels,
-        target_decimals,
-        selected_target,
-        automatic,
-        decimals,
-        all_cols_mixed,
-    } = kind
+    let DecimalFormatPopoverKind::DataTable { sheet_id, is_xy, column_labels, target_decimals, selected_target, automatic, decimals, all_cols_mixed } =
+        kind
     else {
         return (None, false);
     };
@@ -332,9 +321,7 @@ fn render_data_table_body(
     let mut picked_col = false;
     let dd = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
         for (i, ch) in choices.iter().enumerate() {
-            if ui
-                .add(crate::egui_shell::ui_kit::egui_button(ui, ch, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_target == i))
-                .clicked()
+            if ui.add(crate::egui_shell::ui_kit::egui_button(ui, ch, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_target == i)).clicked()
             {
                 *selected_target = i;
                 picked_col = true;
@@ -473,14 +460,8 @@ fn render_result_sheet_body(
         }
         if !*automatic_sig {
             let sig_text = sig_digits.to_string();
-            let step = indented_stepper(
-                ui,
-                tokens,
-                meta,
-                "dialog.table.decimal_format.sig_digits",
-                tr(locale, "dialog.decimal_format.digits"),
-                &sig_text,
-            );
+            let step =
+                indented_stepper(ui, tokens, meta, "dialog.table.decimal_format.sig_digits", tr(locale, "dialog.decimal_format.digits"), &sig_text);
             if step != 0 {
                 let next = step_u8(*sig_digits, step).clamp_or_lo(1, 15);
                 if next != *sig_digits {
@@ -524,7 +505,12 @@ fn render_result_sheet_body(
             } else {
                 Some(format!("{} \u{b7} {}", fmt.format_p(P_EXAMPLE_TYPICAL), fmt.format_p(P_EXAMPLE_TINY)))
             };
-            if render_p_value_format_row(col, tokens, meta, widget_id, tr(locale, label_key), preview.as_deref(), selected, is_custom) {
+            if render_p_value_format_row(
+                col,
+                tokens,
+                meta,
+                PValueRowSpec { widget_id, label: tr(locale, label_key), preview: preview.as_deref(), selected, record_custom_example: is_custom },
+            ) {
                 picked = Some(fmt);
             }
         }
@@ -541,14 +527,8 @@ fn render_result_sheet_body(
     if let PValueFormat::Custom { decimals, scientific_below } = p_value_format {
         ui.add_space(tokens.metrics.space_xxs);
         let p_text = decimals.to_string();
-        let step = indented_stepper(
-            ui,
-            tokens,
-            meta,
-            "dialog.table.decimal_format.p_decimals",
-            tr(locale, "dialog.decimal_format.decimal_places"),
-            &p_text,
-        );
+        let step =
+            indented_stepper(ui, tokens, meta, "dialog.table.decimal_format.p_decimals", tr(locale, "dialog.decimal_format.decimal_places"), &p_text);
         if step != 0 {
             let next = step_u8(*decimals, step).clamp_or_lo(1, 15);
             if next != *decimals {
@@ -564,17 +544,16 @@ fn render_result_sheet_body(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_p_value_format_row(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    preview: Option<&str>,
+struct PValueRowSpec<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    preview: Option<&'a str>,
     selected: bool,
     record_custom_example: bool,
-) -> bool {
+}
+
+fn render_p_value_format_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: PValueRowSpec<'_>) -> bool {
+    let PValueRowSpec { widget_id, label, preview, selected, record_custom_example } = spec;
     let m = tokens.metrics;
     let row_w = ui.available_width().max(120.0);
     let row_h = m.min_hit_target_pt.max(30.0);
@@ -598,10 +577,7 @@ fn render_p_value_format_row(
     let ppp = ui.painter().pixels_per_point();
     let pad_x = m.space_sm;
     let radio_r = 7.5_f32;
-    let radio_box = snap_rect_px(
-        Rect::from_min_size(Pos2::new(rect.left() + pad_x, rect.center().y - radio_r), Vec2::splat(radio_r * 2.0)),
-        ppp,
-    );
+    let radio_box = snap_rect_px(Rect::from_min_size(Pos2::new(rect.left() + pad_x, rect.center().y - radio_r), Vec2::splat(radio_r * 2.0)), ppp);
     let radio_center = Pos2::new(snap_px(radio_box.center().x, ppp), snap_px(radio_box.center().y, ppp));
     let radio_fill = if selected {
         if pressed {

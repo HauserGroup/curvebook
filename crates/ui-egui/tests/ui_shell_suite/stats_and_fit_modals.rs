@@ -2012,6 +2012,8 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> BoxR
     let dlg = driver.state_mut().app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true).dialog.ok_or("missing dialog")?;
     assert_eq!(dlg.buttons.iter().find(|b| b.widget_id == "modal.ok").ok_or("missing ok")?.label, "OK");
     assert_backdrop_captures(&mut driver, pos2(6.0, 120.0), "ANOVA modal")?;
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "clean ANOVA modal must dismiss on backdrop click");
+    driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
 
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Welch's ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
@@ -3535,8 +3537,9 @@ fn r10_1_spike_analyze_and_edit_params_one_way_anova_human_path() {
     h.assert_parity_and_layout("EditAnalysisParameters").expect("EditAnalysisParameters parity");
     let res_before = h.app().document().result_sheets.len();
     h.driver.click_at(Pos2::new(8.0, 20.0)).expect("backdrop click");
-    assert!(matches!(h.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+    assert_eq!(h.app().canvas_dialogs.active_dialog, ActiveDialog::None);
     assert_eq!(h.app().document().result_sheets.len(), res_before);
+    h.open_cmd_t().expect("reopen Cmd+T after clean backdrop dismiss");
     for mods in [
         KeyModifiers::default(),
         KeyModifiers::default(),

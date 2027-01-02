@@ -178,6 +178,7 @@ pub fn render_insert_col_rows_popover(
     let mut enter_submitted = false;
     let mut can_commit = true;
 
+    // popup-size-exempt: fixed-width structured insert-rows/column popover with explicit set_width and viewport-constrained placement
     let area_resp = egui::Area::new(area_id)
         .order(Order::Foreground)
         .fade_in(false)

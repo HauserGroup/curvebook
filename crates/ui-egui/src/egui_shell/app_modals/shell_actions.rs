@@ -1,5 +1,5 @@
-//! Shell action modals for decimal/P-value format, categorical level recoding,
-//! row/column insertion, and the offline CurveBook User Manual.
+//! Shell action modals for categorical level recoding, fill series, external link
+//! authorization/relinking, and the offline CurveBook User Manual & Help links.
 
 use std::collections::BTreeSet;
 
@@ -9,7 +9,7 @@ use egui::{Context, Key, Ui, Vec2};
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -25,15 +25,8 @@ use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, mo
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellActionModal {
-    RecodeLevels {
-        sheet_id: SheetId,
-        columns: Vec<(usize, String)>,
-        selected_col_pos: usize,
-        mappings: Vec<(String, String)>,
-    },
-    UserManual {
-        section: usize,
-    },
+    RecodeLevels { sheet_id: SheetId, columns: Vec<(usize, String)>, selected_col_pos: usize, mappings: Vec<(String, String)> },
+    UserManual { section: usize },
     HelpLinks,
     AuthorizeExternalLinks(AuthorizeExternalLinksState),
     RelinkExternalSource(RelinkExternalSourceState),
@@ -160,7 +153,6 @@ pub(crate) fn render_shell_action_modal(
     let mut keep_open = true;
     let is_manual = matches!(dialog, ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks);
     let mut can_commit = true;
-    let mut enter_submitted = false;
 
     let close_wid = format!("{widget_id}.close");
     let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_app_modal", widget_id)), widget_id, title);
@@ -177,13 +169,13 @@ pub(crate) fn render_shell_action_modal(
         ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: if is_manual { 0.0 } else { (inner_w - body_w).max(0.0) }, always_visible: false };
     spec.scroll_max_height = if is_manual { Some((max_h - 32.0).max(120.0)) } else { Some((max_h - 110.0).max(120.0)) };
 
-    let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);
+    let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, intents);
     let out = show_modal_shell(
         ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},
-        |ui, scroll_w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, _enter_ref, intents)| {
+        |ui, scroll_w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, intents)| {
             **can_commit_ref = match &mut **dialog_ref {
                 ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                     render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
@@ -205,7 +197,7 @@ pub(crate) fn render_shell_action_modal(
                 ShellActionModal::FillSeries(st) => render_fill_series_body(ui, app, tokens, meta, locale, st),
             };
         },
-        |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
+        |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, intents)| {
             if is_manual {
                 return;
             }
@@ -243,9 +235,9 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::RecodeLevels { .. } => "Edit at least one level name before recoding",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
-                        ShellActionModal::FillSeries(_)
-                        | ShellActionModal::UserManual { .. }
-                        | ShellActionModal::HelpLinks => "Enter valid values before continuing",
+                        ShellActionModal::FillSeries(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
+                            "Enter valid values before continuing"
+                        }
                     });
                     if app_button(
                         ui,
@@ -269,12 +261,8 @@ pub(crate) fn render_shell_action_modal(
                 },
             );
             if !is_manual && can_commit_val && **keep_ref && !**close_ref {
-                let enter_pressed = if **enter_ref {
-                    let _ = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter);
-                    true
-                } else {
-                    !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-                };
+                let enter_pressed =
+                    !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter);
                 if enter_pressed {
                     emit_shell_action_commit(dialog_ref, doc, intents);
                     **keep_ref = false;
@@ -283,7 +271,7 @@ pub(crate) fn render_shell_action_modal(
         },
     );
 
-    let intents = shared.5;
+    let intents = shared.4;
     if out.backdrop_clicked || out.close_x_clicked || close_now || !keep_open {
         if matches!(dialog, ShellActionModal::HelpLinks) {
             super::help_modals::clear_help_links_ephemeral_state(ctx);

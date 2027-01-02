@@ -152,7 +152,9 @@ pub(super) fn render_user_guide_position_popover(ui: &mut egui::Ui, app: &UiApp,
                 });
                 if was_just_opened {
                     te_resp.request_focus();
-                    edit.just_opened = false;
+                    if !row.ctx().will_discard() {
+                        edit.just_opened = false;
+                    }
                     row.ctx().request_repaint();
                 }
                 let del_resp = row.small_button("×");

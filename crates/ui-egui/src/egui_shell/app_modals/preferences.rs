@@ -214,6 +214,8 @@ pub(super) fn render_preferences_modal(
                 && snap.alt_selects_menu_bar == app.alt_selects_menu_bar
         })
     {
+        state.preferences.shortcut_capture_armed = false;
+        state.preferences.shortcut_search_focus_requested = false;
         intents.push(UiIntent::ClosePreferences { save: false });
     }
 

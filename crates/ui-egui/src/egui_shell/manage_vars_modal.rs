@@ -183,9 +183,11 @@ fn cached_recode_preview(
     res
 }
 
-fn compute_manage_vars_revert_steps(app: &UiApp, state: &mut ManageVarsModalEguiState) -> usize {
-    let undo_delta = state.session_undo_depth.take().map_or(0, |d| app.session().undo_depth().saturating_sub(d));
-    let mut_delta = state.session_mutation_seq.take().and_then(|s| usize::try_from(app.mutation_seq().saturating_sub(s)).ok()).unwrap_or(0);
+fn manage_vars_revert_steps(app: &UiApp, state: &mut ManageVarsModalEguiState, consume: bool) -> usize {
+    let undo_d = if consume { state.session_undo_depth.take() } else { state.session_undo_depth };
+    let mut_s = if consume { state.session_mutation_seq.take() } else { state.session_mutation_seq };
+    let undo_delta = undo_d.map_or(0, |d| app.session().undo_depth().saturating_sub(d));
+    let mut_delta = mut_s.and_then(|s| usize::try_from(app.mutation_seq().saturating_sub(s)).ok()).unwrap_or(0);
     undo_delta.max(mut_delta).min(app.session().undo_depth())
 }
 
@@ -397,7 +399,7 @@ pub fn render_manage_vars_modal(
         state.session_mutation_seq = Some(app.mutation_seq());
     }
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
-        let steps = compute_manage_vars_revert_steps(app, state);
+        let steps = manage_vars_revert_steps(app, state, true);
         state.staged_title_unit_drafts.clear();
         state.staged_level_renames.clear();
         intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
@@ -570,7 +572,7 @@ pub fn render_manage_vars_modal(
                     FormCtx::modal(footer, tokens, meta).record_modal_button(r, "modal.cancel", cancel_lbl, true);
                 }
                 if cancel_clicked {
-                    let steps = compute_manage_vars_revert_steps(app, state);
+                    let steps = manage_vars_revert_steps(app, state, true);
                     state.staged_title_unit_drafts.clear();
                     state.staged_level_renames.clear();
                     intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
@@ -582,12 +584,13 @@ pub fn render_manage_vars_modal(
     let (state, intents) = shared;
     let cur_var =
         mv_ctx.and_then(|(_, mv)| mv.variables.get(app.grid.variables_dialog.selected_column.unwrap_or(0).min(mv.variables.len().saturating_sub(1))));
-    let manage_vars_clean = compute_manage_vars_revert_steps(app, state) == 0
+    let manage_vars_clean = manage_vars_revert_steps(app, state, false) == 0
         && state.staged_title_unit_drafts.is_empty()
         && state.staged_level_renames.is_empty()
         && [state.recode_from_draft.as_str(), state.recode_to_draft.as_str(), state.rename_draft.as_str()].iter().all(|s| s.trim().is_empty())
         && cur_var.is_none_or(|var| title_unit_draft_matches(&var.title, &state.title_draft, &state.unit_draft));
     if out.backdrop_clicked && manage_vars_clean && !egui::Popup::is_any_open(ctx) {
+        let _ = manage_vars_revert_steps(app, state, true);
         let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
         intents.push(UiIntent::CancelManageVariables { revert_steps: 0 });
     } else if !wants_kb_before

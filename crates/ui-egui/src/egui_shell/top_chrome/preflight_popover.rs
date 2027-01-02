@@ -90,6 +90,7 @@ pub(super) fn render_preflight_popover(
         StatusBadgeTone::Warning
     };
 
+    // popup-size-exempt: fixed-width export preflight diagnostic popover with explicit set_width and ScrollArea max_height
     let area_resp = egui::Area::new(area_id)
         .fixed_pos(Pos2::new(desired_x.round(), desired_y.round()))
         .default_size(Vec2::new(popup_w, est_popup_h))
