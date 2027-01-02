@@ -283,6 +283,7 @@ impl Session {
             session_id: self.session_id,
             mutation_epoch: self.mutation_epoch,
             history_epoch: self.history_epoch,
+            document_epoch: self.document_epoch,
             clean_epoch: self.clean_epoch,
             baseline_verified: self.baseline_verified,
             cached_cell_text_bytes: self.cached_cell_text_bytes,
@@ -327,7 +328,6 @@ impl Session {
         // Detached-history workers only run background compute/analysis commands and never own
         // file-save metadata; preserve the live session's `file_path`, `file_fingerprint`, and
         // `clean_epoch` so a concurrent save while the worker ran is never clobbered (`CB-1369`).
-        let saved_concurrently = self.clean_epoch != worker.clean_epoch;
         if mutated {
             self.dirty = true;
         }
@@ -337,10 +337,7 @@ impl Session {
         self.mutation_epoch = worker.mutation_epoch;
         self.recalc_fingerprints = worker.recalc_fingerprints;
         if mutated {
-            while let Some(mut entry) = worker.undo_stack.pop_front() {
-                if saved_concurrently {
-                    entry.sync_file_metadata(&self.file_path, &self.file_fingerprint);
-                }
+            while let Some(entry) = worker.undo_stack.pop_front() {
                 self.push_undo_entry(entry);
             }
             self.redo_stack.clear();

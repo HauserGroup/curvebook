@@ -49,7 +49,7 @@ use curvebook_doc::{MAX_SHEETS_PER_PROJECT, ProjectDocument, SheetId, TableArche
 use curvebook_format::FormatError;
 use curvebook_platform::FileFingerprint;
 use serde_json::{Value, json};
-use undo::{SingleCellDelta, UndoEntry, document_allocated_cell_slots, document_checkpoint_bytes};
+use undo::{ReplacedFile, SingleCellDelta, UndoEntry, document_allocated_cell_slots, document_checkpoint_bytes};
 
 #[cfg(test)]
 mod dispatch_tests {
@@ -165,6 +165,8 @@ pub struct Session {
     session_id: u64,
     mutation_epoch: u64,
     history_epoch: u64,
+    /// Incremented when a command opens or creates another document in this session.
+    document_epoch: u64,
     clean_epoch: u64,
     baseline_verified: bool,
     cached_cell_text_bytes: Option<usize>,
@@ -396,6 +398,7 @@ impl Session {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             mutation_epoch: 0,
             history_epoch: 0,
+            document_epoch: 0,
             clean_epoch: 0,
             baseline_verified: empty_baseline,
             cached_cell_text_bytes: empty_baseline.then_some(0),
@@ -749,15 +752,8 @@ impl Session {
         }
     }
 
-    fn push_undo_snapshot(
-        &mut self,
-        doc: ProjectDocument,
-        file_path: Option<PathBuf>,
-        file_fingerprint: Option<FileFingerprint>,
-        cp_verified: bool,
-        metadata: UndoMetadata,
-    ) {
-        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, file_fingerprint, cp_verified, metadata));
+    fn push_undo_snapshot(&mut self, doc: ProjectDocument, replaced_file: Option<ReplacedFile>, cp_verified: bool, metadata: UndoMetadata) {
+        self.push_undo_entry(UndoEntry::from_snapshot(doc, replaced_file, cp_verified, metadata));
     }
 
     /// Collapse a sequence of mutating operations executed after `baseline` into a single atomic
@@ -786,15 +782,15 @@ impl Session {
 
         if content_changed {
             let pre_doc = std::mem::take(&mut baseline.doc);
-            let pre_path = baseline.file_path.take();
-            let pre_fp = baseline.file_fingerprint.take();
+            let replaced_file = (self.document_epoch != baseline.document_epoch)
+                .then(|| ReplacedFile { path: baseline.file_path.take(), fingerprint: baseline.file_fingerprint.take() });
             let group_meta = self.pending_group_metadata.take().unwrap_or_else(|| UndoMetadata::fallback_group(self.doc.active_sheet_id.as_ref()));
             self.undo_stack = baseline.undo_stack;
             if !saved_or_opened_clean {
                 self.clean_undo_depth = baseline.clean_undo_depth;
             }
             if self.record_undo {
-                self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified, group_meta);
+                self.push_undo_snapshot(pre_doc, replaced_file, baseline.baseline_verified, group_meta);
             } else {
                 UndoMetadata::merge_group(&mut self.pending_group_metadata, group_meta);
             }
@@ -1327,14 +1323,7 @@ impl Session {
                 family_anchor_sheet_id: self.doc.family_anchor_sheet_id.clone(),
             };
             let metadata = UndoMetadata::from_cell_delta(spec, &delta);
-            self.push_undo_entry(UndoEntry::from_cell_delta(
-                delta,
-                self.file_path.clone(),
-                self.file_fingerprint.clone(),
-                checkpoint_bytes,
-                true,
-                metadata,
-            ));
+            self.push_undo_entry(UndoEntry::from_cell_delta(delta, checkpoint_bytes, true, metadata));
         } else {
             let metadata = UndoMetadata {
                 command_id: spec.id.to_owned(),
@@ -1449,6 +1438,9 @@ impl Session {
                         self.file_path = None;
                         self.file_fingerprint = None;
                     }
+                    if is_doc_replacement {
+                        self.document_epoch = self.document_epoch.wrapping_add(1);
+                    }
                     if clears_fingerprints_on_mutate {
                         self.recalc_fingerprints.clear();
                     }
@@ -1467,8 +1459,7 @@ impl Session {
                     if self.record_undo {
                         self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
                             before,
-                            before_path,
-                            before_fingerprint,
+                            is_doc_replacement.then_some(ReplacedFile { path: before_path, fingerprint: before_fingerprint }),
                             before_snapshot_verified,
                             omit_checkpoints,
                             omit_image_assets,
