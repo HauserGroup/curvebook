@@ -18,6 +18,10 @@ use curvebook_transform::TransformError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Default bug-report guidance attached to internal failures (`InternalError` / `InternalPanic`).
+pub const INTERNAL_BUG_REPORT_REMEDIATION: &str =
+    "Please open an issue at https://github.com/HauserGroup/curvebook/issues or email jakob@curvebook.org.";
+
 /// Boxed inner payload for [`EngineError`] so `Result<T, EngineError>` stays pointer-sized
 /// (`8` bytes on 64-bit targets) across all engine commands (`R37.8`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,12 +71,14 @@ impl EngineError {
     /// Construct a structured engine error with an explicit [`ErrorCode`].
     #[must_use]
     pub fn with_code(code: ErrorCode, message: impl Into<String>) -> Self {
+        let default_remediation =
+            matches!(code, ErrorCode::InternalError | ErrorCode::InternalPanic).then(|| String::from(INTERNAL_BUG_REPORT_REMEDIATION));
         Self(Box::new(EngineErrorInner {
             code,
             category: code.category(),
             message: message.into(),
             retryable: false,
-            remediation: None,
+            remediation: default_remediation,
             details: None,
         }))
     }

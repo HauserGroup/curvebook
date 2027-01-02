@@ -562,9 +562,9 @@ pub fn check_and_consume_unread_notice(data_dir: &Path) -> Option<StatusNotice> 
     }
     let message = String::from("CurveBook recorded an unexpected error in a previous session.");
     let remediation = if excerpt.is_empty() {
-        format!("Diagnostic crash logs are saved in {}.", report.logs_dir.display())
+        format!("Diagnostic crash logs are saved in {}. {}", report.logs_dir.display(), curvebook_engine::INTERNAL_BUG_REPORT_REMEDIATION)
     } else {
-        format!("Diagnostic crash logs are saved in {} ({excerpt}).", report.logs_dir.display())
+        format!("Diagnostic crash logs are saved in {} ({excerpt}). {}", report.logs_dir.display(), curvebook_engine::INTERNAL_BUG_REPORT_REMEDIATION)
     };
     Some(StatusNotice::new(NoticeSeverity::Warning, message, Some(remediation), Some(NoticeKey::Operation(String::from("crash.unread_log")))))
 }
