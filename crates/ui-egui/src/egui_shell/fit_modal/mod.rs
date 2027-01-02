@@ -241,6 +241,8 @@ pub struct FitModalEguiState {
     pub custom_equation_draft: String,
     pub custom_dsl_enabled: bool,
     pub previous_dsl_draft_before_preset: Option<String>,
+    /// Parameter rules that went with `previous_dsl_draft_before_preset`.
+    pub previous_dsl_rules_before_preset: dsl_editor::DslRules,
     pub dsl_fn_browser_open: bool,
     pub dsl_fn_search: String,
     pub dsl_selected_fn: Option<String>,
@@ -303,6 +305,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.custom_dsl_enabled = false;
     state.custom_equation_draft.clear();
     state.previous_dsl_draft_before_preset = None;
+    state.previous_dsl_rules_before_preset = Default::default();
     state.dsl_fn_browser_open = false;
     state.dsl_fn_search.clear();
     state.dsl_selected_fn = None;

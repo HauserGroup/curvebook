@@ -31,8 +31,37 @@ DEFAULT_CASE_FILE = REPO_ROOT / "crates" / "math" / "tests" / "oracles" / "dlmf_
 SOURCE_PREFIX = "crates/math/tests/reference/dlmf_bessel_oracles.py"
 
 
+def _hankel_large_x(nu, x):
+    """`(J_nu(x), Y_nu(x))` from Hankel's expansion (DLMF 10.17.3-4), for `x` where the power
+    series needs too many terms. Extra digits absorb the cancellation when `nu**2 > x`."""
+    with mp.workdps(mp.dps + 30 + int(nu * nu / (2 * x))):
+        tol = mp.mpf(10) ** -(mp.dps + 5)
+        p = q = mp.mpf(0)
+        term, k = mp.mpf(1), 0
+        while k <= nu + 1 or abs(term) > tol:
+            if k % 2 == 0:
+                p += term if k % 4 == 0 else -term
+            else:
+                q += term if k % 4 == 1 else -term
+            k += 1
+            term *= (4 * nu * nu - (2 * k - 1) ** 2) / (8 * k * x)
+            if term == 0 or (k > nu + 1 and abs(term) < tol):
+                break
+        omega = x - nu * mp.pi / 2 - mp.pi / 4
+        amp = mp.sqrt(2 / (mp.pi * x))
+        c, s = mp.cos(omega), mp.sin(omega)
+        return amp * (c * p - s * q), amp * (s * p + c * q)
+
+
 def _eval_case(fn_name: str, inp: dict) -> float:
     x = mp.mpf(str(inp["x"]))
+    if x >= 100_000:
+        nu = mp.mpf(str(inp["nu"])) if "nu" in inp else mp.mpf(int(inp["n"])) + mp.mpf("0.5")
+        j, y = _hankel_large_x(nu, x)
+        if fn_name in ("bessel_j_nu", "bessel_y_nu"):
+            return float(j if fn_name == "bessel_j_nu" else y)
+        if fn_name == "spherical_bessel_j":
+            return float(mp.sqrt(mp.pi / (2 * x)) * j)
     if fn_name == "bessel_i_scaled":
         n = int(inp["n"])
         return float(mp.exp(-abs(x)) * mp.besseli(n, x))
@@ -196,6 +225,11 @@ def _initial_case_file() -> dict:
         ("spherical_k_10_8", "spherical_bessel_k", {"n": 10, "x": 8.0}, 1e-12),
         ("spherical_k_4_50", "spherical_bessel_k", {"n": 4, "x": 50.0}, 1e-12),
         ("spherical_k_0_710", "spherical_bessel_k", {"n": 0, "x": 710.0}, 1e-11),
+        ("j_nu_500_250000", "bessel_j_nu", {"nu": 500.0, "x": 250000.0}, 1e-10),
+        ("j_nu_700p5_300000", "bessel_j_nu", {"nu": 700.5, "x": 300000.0}, 1e-10),
+        ("y_nu_700p5_300000", "bessel_y_nu", {"nu": 700.5, "x": 300000.0}, 1e-10),
+        ("j_nu_90000p25_250000", "bessel_j_nu", {"nu": 90000.25, "x": 250000.0}, 1e-10),
+        ("spherical_j_1000_200000", "spherical_bessel_j", {"n": 1000, "x": 200000.0}, 1e-10),
     ]
     cases = []
     for cid, fn_name, inputs, tol in specs:

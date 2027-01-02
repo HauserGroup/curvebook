@@ -171,6 +171,15 @@ fn bessel_j_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     if x >= 35.0 && mf * mf <= 0.5 * x {
         return Ok(hankel_j_y(m, x).0);
     }
+    if miller_start(m, x) > f64::from(MAX_MILLER_ORDER) && mf < x {
+        // Upward recurrence (DLMF §10.6.1) is stable while the order stays below `x` (DLMF §10.74(iv)).
+        let (mut prev, mut curr) = (hankel_j_y(0, x).0, hankel_j_y(1, x).0);
+        for k in 1..m {
+            charge_math_work_step()?;
+            (prev, curr) = (curr, 2.0 * f64::from(k) / x * curr - prev);
+        }
+        return Ok(curr);
+    }
     let (_, j_m, _, _, _) = miller_j_and_y_sums(m, x)?;
     Ok(j_m)
 }
@@ -288,11 +297,15 @@ fn hankel_j_y(m: u32, x: f64) -> (f64, f64) {
     (amp * (p_sum * c - q_sum * s), amp * (p_sum * s + q_sum * c))
 }
 
+/// Order at which the downward recurrence for orders up to `m` has to start.
+pub(super) fn miller_start(m: u32, x: f64) -> f64 {
+    let base = f64::from(m).max(x.ceil());
+    base + 44.0 + (2.6 * base.sqrt()).ceil()
+}
+
 /// Miller's downward recurrence returning `(J_0, J_m, J_1, y0_neumann_sum, y1_neumann_sum)`.
 fn miller_j_and_y_sums(m: u32, x: f64) -> Result<(f64, f64, f64, f64, f64), MathError> {
-    let base = f64::from(m).max(x.ceil());
-    let margin = 44.0 + (2.6 * base.sqrt()).ceil();
-    let m_top_f = base + margin;
+    let m_top_f = miller_start(m, x);
     if !m_top_f.is_finite() || m_top_f > f64::from(MAX_MILLER_ORDER) {
         return Err(MathError::NotConverged { algorithm: "bessel_j_miller", iterations: MAX_MILLER_ORDER as usize });
     }

@@ -1521,6 +1521,81 @@
         "kind": "rel",
         "tol": 1e-11
       }
+    },
+    {
+      "id": "j_nu_500_250000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_bessel_oracles.py#bessel_j_nu",
+      "inputs": {
+        "fn": "bessel_j_nu",
+        "nu": 500.0,
+        "x": 250000.0
+      },
+      "expected": -0.00058417445416043714,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
+    },
+    {
+      "id": "j_nu_700p5_300000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_bessel_oracles.py#bessel_j_nu",
+      "inputs": {
+        "fn": "bessel_j_nu",
+        "nu": 700.5,
+        "x": 300000.0
+      },
+      "expected": -0.00095017133170702999,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
+    },
+    {
+      "id": "y_nu_700p5_300000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_bessel_oracles.py#bessel_y_nu",
+      "inputs": {
+        "fn": "bessel_y_nu",
+        "nu": 700.5,
+        "x": 300000.0
+      },
+      "expected": 0.0011041947895661947,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
+    },
+    {
+      "id": "j_nu_90000p25_250000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_bessel_oracles.py#bessel_j_nu",
+      "inputs": {
+        "fn": "bessel_j_nu",
+        "nu": 90000.25,
+        "x": 250000.0
+      },
+      "expected": 0.0011221330856864776,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
+    },
+    {
+      "id": "spherical_j_1000_200000",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/dlmf_bessel_oracles.py#spherical_bessel_j",
+      "inputs": {
+        "fn": "spherical_bessel_j",
+        "n": 1000,
+        "x": 200000.0
+      },
+      "expected": 3.2614647752838939e-06,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-10
+      }
     }
   ]
 }

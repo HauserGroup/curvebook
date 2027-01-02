@@ -194,3 +194,26 @@ fn fit_modal_dsl_editor_screenshot_audit() -> BoxRes {
     }
     Ok(())
 }
+
+/// `CB-2143`: restoring the previous equation also restores the bounds set for its parameters.
+#[test]
+fn restoring_an_equation_draft_brings_back_its_parameter_rules() -> BoxRes {
+    let (mut driver, _) = open_custom_dsl_driver(UiThemeMode::Light)?;
+    set_textbox(&mut driver, "fit.eq.custom_dsl", "Y = Slope * X + Base")?;
+    let rule = curvebook_doc::ParameterRule {
+        name: String::from("Slope"),
+        scope: curvebook_doc::ParameterScope::Local,
+        initial_override: None,
+        lower_bound: Some(0.5),
+        upper_bound: None,
+    };
+    let draft = driver.state_mut().app.canvas_dialogs.edit_params.draft.as_mut().ok_or("missing draft")?;
+    if let AnalysisKind::NonlinearRegression(fit) = &mut draft.kind {
+        fit.parameter_rules = vec![rule.clone()];
+    }
+    driver.click_widget_id("fit.eq.dsl.explicit")?;
+    assert!(matches!(draft_kind(&driver), AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules.is_empty()));
+    driver.click_widget_id("fit.eq.dsl.restore_draft")?;
+    assert!(matches!(draft_kind(&driver), AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules == vec![rule]));
+    Ok(())
+}

@@ -209,6 +209,69 @@ Each fix carries a test that failed on the old code. See [the run file](runs/202
 - **Trigger / Impact:** The omitted-row counts in the result and the report are too high.
 - **Suggested Fix:** Count one reason, exclusion first. Test: `tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_positional`.
 
+### CB-2141 — A result refilled after a failure is marked as made by an earlier version (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/engine/src/dag/recalc.rs`
+- **Evidence:** A failed run empties the result and its version stamp. The next run then treated the empty result as one of unknown origin.
+- **Trigger / Impact:** Clear a table, recalculate, paste new data: the fresh result carries a notice about historical calculations and no version.
+- **Suggested Fix:** Only a result that still holds output can be historical. Test: `a_result_refilled_after_a_failure_has_no_earlier_version_notice`.
+
+### CB-2142 — A graph with linked axes keeps an old range after its partner's data change (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/async_raster/scene_cache.rs`
+- **Evidence:** Linked graphs depend on each other. The one visited second was cached without the first one's data.
+- **Trigger / Impact:** Two panels share a Y axis; edit the data of one and the other is still drawn with the old range. Predates v0.5.0.
+- **Suggested Fix:** Hash the partners directly instead of recursing. Test: `editing_data_behind_a_linked_graph_invalidates_its_peer`.
+
+### CB-2143 — Restore Previous Draft loses the parameter rules of the equation (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/dsl_editor.rs`
+- **Evidence:** Choosing a preset cleared the rules, and restoring the text cleared them again.
+- **Trigger / Impact:** Bounds, constants and sharing set for the equation are gone without a word.
+- **Suggested Fix:** Keep the rules with the text. Test: `restoring_an_equation_draft_brings_back_its_parameter_rules`.
+
+### CB-2144 — The caption section compiles the whole graph on every frame (fixed)
+- **Severity:** `P2` · Pass 3
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/caption_section.rs`
+- **Evidence:** `compile_graph` ran in the drawing code whenever the Annotations tab was open with a custom caption.
+- **Trigger / Impact:** Moving the pointer over the window repeats the full compile, which is slow for large tables.
+- **Suggested Fix:** Keep the text until the document changes. Test: `live_caption_text_is_computed_once_per_document_change`.
+
+### CB-2145 — Bessel functions of the first kind are blank for a high order and a very large X (fixed)
+- **Severity:** `P3` · Pass 1
+- **Location:** `crates/math/src/special/bessel/{integer,spherical,real_order}.rs`
+- **Evidence:** The downward recurrence starts above X and stops at 200,000 steps.
+- **Trigger / Impact:** `besselj(500, 250000)` and `sph_besselj(1000, 200000)` are missing, though the values are ordinary numbers.
+- **Suggested Fix:** Use the upward recurrence, which is stable while the order is below X. Five reference values from Hankel's expansion at 120 digits, in `dlmf_bessel.json`.
+
+### CB-2146 — Differences in LogTau are reported as an EC50 ratio, in the wrong direction (open)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/fit/src/solver/contrasts/ratio.rs`, `crates/fit/src/result/contrasts_tab.rs`
+- **Evidence:** `classify_potency_parameter` treats `LogTau` as a log concentration. Tau is the transducer ratio: a larger tau means more effect, and it is not a concentration.
+- **Trigger / Impact:** `fit.run` with `operational_model_depletion_log` and `parameter_contrasts` prints *Relative potency (EC50_A / EC50_B)* and *Values > 1 indicate B is more potent* for the curve with the smaller tau.
+- **Suggested Fix:** Leave tau out of the potency parameters. Two tests pin the present classification, so the maintainer has to decide.
+
+### CB-2147 — A noisy fit is called near-exact when Y has a large offset (open)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/fit/src/result/checklist.rs` (`is_near_exact_relative_rms`), `crates/fit/src/result/linear.rs` (`classify_linear_fit_precision`)
+- **Evidence:** Residuals are compared with the size of Y, not with its spread. The same rule is written twice.
+- **Trigger / Impact:** A line through Y = 1013 plus noise of 0.5 has R² 0.097 and is labelled near-exact.
+- **Suggested Fix:** Compare with the spread of Y around its mean, in one shared function. This changes a documented criterion, so the maintainer has to decide.
+
+### CB-2148 — `project.recalculate` ignores the link options when a sheet is named (open)
+- **Severity:** `P3` · Pass 2
+- **Location:** `crates/engine/src/cmd/project/io.rs`
+- **Evidence:** With `sheet_id`, the command returns before it reads `include_external_links` and `authorized_external_paths`.
+- **Trigger / Impact:** A script that names both gets no refresh and no warning.
+- **Suggested Fix:** Refuse the combination, or refresh the links the sheet depends on.
+
+### CB-2149 — Old recovery items are discarded in bulk without a question (open)
+- **Severity:** `P2` · Pass 2
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/recovery_prompt.rs`
+- **Evidence:** Discarding one item asks for confirmation. *Discard items older than 30 days* does not.
+- **Trigger / Impact:** One click permanently removes every older unsaved project.
+- **Suggested Fix:** Ask the same question once for the group. This changes the dialog, so the maintainer has to decide.
+
 ### Unsettled leads
 
 Questions reviewers raised but did not confirm. They are not findings: reproduce one before giving it an ID, and delete it once settled.
