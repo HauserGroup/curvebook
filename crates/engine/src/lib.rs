@@ -24,7 +24,7 @@ pub use cmd::{Caller, EngineCommand};
 pub mod dag;
 mod error;
 mod file_constant_hooks;
-pub use error::EngineError;
+pub use error::{EngineError, INTERNAL_BUG_REPORT_REMEDIATION};
 pub mod examples;
 pub use examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, ExampleProjectSpec, build_example_session, build_example_session_with_mode};
 mod group_refs;

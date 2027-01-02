@@ -39,7 +39,7 @@ where
                 serde_json::json!({ "operation": op, "panic_reason": reason })
             };
             Err(EngineError::with_code(crate::ErrorCode::InternalPanic, message)
-                .with_remediation("Report this internal failure; the document was rolled back cleanly.")
+                .with_remediation(format!("The document was rolled back cleanly. {}", crate::INTERNAL_BUG_REPORT_REMEDIATION))
                 .with_details(details))
         }
     }
@@ -77,6 +77,12 @@ mod tests {
         assert!(err_str.to_string().contains("index out of bounds in transform"));
         assert_eq!(err_str.code, crate::ErrorCode::InternalPanic);
         assert_eq!(err_str.category, crate::ErrorCategory::Internal);
+        assert!(
+            err_str
+                .remediation
+                .as_deref()
+                .is_some_and(|r| r.contains("https://github.com/HauserGroup/curvebook/issues") && r.contains("jakob@curvebook.org"))
+        );
         assert_eq!(committed, vec![1, 2, 3]);
 
         let err_string = run_guarded::<(), _>("fit.solve", || {
