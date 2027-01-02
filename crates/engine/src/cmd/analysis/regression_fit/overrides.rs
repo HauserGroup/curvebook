@@ -20,7 +20,6 @@ use super::super::{
 use crate::services::UserEquationEntry;
 use crate::{EngineError, ExternalPathPolicy};
 
-#[allow(dead_code)]
 use super::resolve_user_equation_library_for_read;
 
 fn is_key_allowed_for_transform(tr: &TransformAnalysisSpec, key: &str) -> bool {

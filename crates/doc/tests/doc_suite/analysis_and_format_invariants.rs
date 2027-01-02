@@ -869,7 +869,7 @@ fn result_sheet_clear_computed_outputs_preserves_annotations() {
     rs.scalars.push(ResultScalarEntry { key: String::from("mean"), data_set_index: None, value: 1.0, units: None });
     rs.checklist.push(ChecklistItem {
         assumption: String::from("a"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: None,
         explanation: String::from("ok"),
         remediation: None,

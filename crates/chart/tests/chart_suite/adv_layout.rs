@@ -716,15 +716,6 @@ fn layout_panel_letters_follow_reading_order_and_respect_subpoint_offsets_and_le
     let ov_page = compile_layout(&ov_layout, &doc)?;
     let ov_badges = bold_badges_with_anchor(&ov_page);
     assert!(ov_badges.iter().any(|(b, x, y)| b == "S1" && *x < 30.0 && *y < 40.0), "ov_badges={ov_badges:?}");
-
-    // Legacy `LegacyV1` layout keeps stored order (`p1-right` gets A, `p3-topleft` gets C) per F2.11.
-    let mut legacy_spec = spec;
-    legacy_spec.style_profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let legacy_layout = LayoutSheet::new(SheetId::new("lay-leg"), "Legacy", legacy_spec)?;
-    let legacy_page = compile_layout(&legacy_layout, &doc)?;
-    let leg_badges = bold_badges_with_anchor(&legacy_page);
-    assert!(leg_badges.iter().any(|(b, x, y)| b == "A" && *x > 200.0 && *y < 40.0), "leg_badges={leg_badges:?}");
-    assert!(leg_badges.iter().any(|(b, x, y)| b == "C" && *x < 30.0 && *y < 40.0), "leg_badges={leg_badges:?}");
     Ok(())
 }
 
@@ -913,14 +904,6 @@ fn layout_linked_grid_drops_inner_labels_preserves_plot_areas_opt_out_and_legacy
     let sc_opt = compile_layout(&lay_opt, &doc)?;
     assert_eq!(count_text(&sc_opt, "Time (min)"), 3);
     assert_eq!(count_text(&sc_opt, "Response (AU)"), 3);
-
-    // Legacy `LegacyV1` layout keeps all 4 X and Y titles unchanged per F2.11.
-    let mut legacy_spec = make_2x2_spec();
-    legacy_spec.style_profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let lay_leg = LayoutSheet::new(SheetId::new("lay-leg-grid"), "LegacyGrid", legacy_spec)?;
-    let sc_leg = compile_layout(&lay_leg, &doc)?;
-    assert_eq!(count_text(&sc_leg, "Time (min)"), 4);
-    assert_eq!(count_text(&sc_leg, "Response (AU)"), 4);
     Ok(())
 }
 

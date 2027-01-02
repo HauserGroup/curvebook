@@ -198,7 +198,7 @@ fn result_sheet_tidy_csv_and_structured_json_export() {
     });
     res.checklist.push(ChecklistItem {
         assumption: String::from("Normality of residuals"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.98")),
         explanation: String::from("Residuals consistent with Gaussian distribution"),
         remediation: None,
@@ -217,7 +217,7 @@ fn result_sheet_tidy_csv_and_structured_json_export() {
     assert!(tidy_rows.iter().any(|r| r[2] == "scalar" && r[6] == "R2" && r[9] == "0.942"));
     assert!(tidy_rows.iter().any(|r| r[2] == "pairwise_comparison" && r[16] == "true"));
     assert!(tidy_rows.iter().any(|r| r[2] == "curve_point" && r[14] == "45"));
-    assert!(tidy_rows.iter().any(|r| r[2] == "checklist" && r[17] == "Pass"));
+    assert!(tidy_rows.iter().any(|r| r[2] == "checklist" && r[17] == "Info"));
 
     let parsed: serde_json::Value = serde_json::from_str(&export_result_sheet_json(&res, true).unwrap()).unwrap();
     assert_eq!((&parsed["id"], &parsed["scalars"][0]["key"]), (&json!("anova-1"), &json!("R2")));

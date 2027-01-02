@@ -165,7 +165,7 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
     });
     res.checklist.push(ChecklistItem {
         assumption: String::from("Normality"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.99")),
         explanation: String::from("Residuals consistent with Gaussian model"),
         remediation: None,

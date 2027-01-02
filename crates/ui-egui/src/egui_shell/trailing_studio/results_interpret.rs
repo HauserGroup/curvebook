@@ -37,8 +37,7 @@ fn checklist_badge(status: ChecklistStatus, tokens: &Tokens) -> ChecklistIconSpe
         ChecklistStatus::Violated => {
             ChecklistIconSpec { icon: IconId::XCircle, name: "Violated", tooltip: "Assumption check violated", color: tokens.error }
         }
-        // Reopened legacy `Pass` items render cleanly as informational (`SP7.3`, decision 17).
-        ChecklistStatus::Pass | ChecklistStatus::Info => {
+        ChecklistStatus::Info => {
             ChecklistIconSpec { icon: IconId::InfoCircle, name: "Info", tooltip: "Informational diagnostic note", color: tokens.text_muted }
         }
     }
@@ -362,7 +361,7 @@ pub(super) fn render_results_interpret_studio(
     };
     let violated_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Violated).count();
     let warn_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Warn).count();
-    let info_n = rs.checklist.iter().filter(|c| matches!(c.status, ChecklistStatus::Info | ChecklistStatus::Pass)).count();
+    let info_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Info).count();
     let panel_w = ui.available_width().max(120.0);
 
     let cur_tab_idx = match state.results_tab {

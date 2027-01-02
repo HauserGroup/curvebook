@@ -58,12 +58,11 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     let hidden = curve.iter().filter(|&&(x, y)| x_axis.map_value(x).is_none() || y_axis.map_value(y).is_none()).count();
     warn_hidden_marks(scene, hidden, "ROC curve point");
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     crate::xy::emit_area_under_line(scene, &curve, (&x_axis, &y_axis), 0.0, color.with_alpha(34));
     let curve_stroke = solid_stroke(color, 2.0, LineDashStyle::Solid);
     let mut diag = crate::scales::ScaleDiagnostics::default();
     for part in crate::scales::split_polyline_across_segments(&curve, &x_axis.resolved, &y_axis.resolved, &mut diag) {
-        let clip = if legacy_v1 { part.clip_rect } else { part.clip_rect.expand(1.5) };
+        let clip = part.clip_rect.expand(1.5);
         scene.primitives.push(ScenePrimitive::Path { path: part.path, fill: None, stroke: Some(curve_stroke), clip: Some(clip) });
     }
 
@@ -71,7 +70,7 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
         rich: parse_markup(&format!("<b>AUC = {auc:.3}</b>")),
         anchor_pt: PointPt::new(r.right() - 8.0, r.bottom() - 12.0),
         anchor: TextAnchor::End,
-        font_size_pt: style.roc_auc_pt,
+        font_size_pt: style.annotation_pt,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
@@ -442,7 +441,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                     sp.weight = curvebook_text::SpanWeight::Bold;
                 }
             }
-            curvebook_text::measure_text_pt_with_typography(&rich, style.forest_label_pt, typography, None).width_pt
+            curvebook_text::measure_text_pt_with_typography(&rich, style.tick_pt, typography, None).width_pt
         })
         .fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
@@ -493,11 +492,11 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                 sp.weight = curvebook_text::SpanWeight::Bold;
             }
         }
-        let raw_lbl_w = curvebook_text::measure_text_pt_with_typography(&raw_rich, style.forest_label_pt, typography, None).width_pt;
+        let raw_lbl_w = curvebook_text::measure_text_pt_with_typography(&raw_rich, style.tick_pt, typography, None).width_pt;
         let lbl_font_pt = if raw_lbl_w > avail_left_w && raw_lbl_w > 0.0 {
-            crate::clamp_f64_safe(style.forest_label_pt * (avail_left_w / raw_lbl_w), 5.0, style.forest_label_pt)
+            crate::clamp_f64_safe(style.tick_pt * (avail_left_w / raw_lbl_w), 5.0, style.tick_pt)
         } else {
-            style.forest_label_pt
+            style.tick_pt
         };
         let fitted_label = super::contrast_forest::fit_forest_text(&entry.label, entry.is_pooled, avail_left_w, lbl_font_pt, typography);
         let mut label_rich = RichText::plain(&fitted_label);

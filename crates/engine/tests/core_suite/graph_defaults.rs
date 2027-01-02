@@ -512,7 +512,6 @@ fn accessible_style_cascade_copy_groups_subset_edit_and_override_reset_preserve_
     use curvebook_palette::{CanvasPreviewFilter, PaletteId, Rgba8, simulate_preview_filter};
 
     let unified_default = FigureStyle::unified_v1();
-    let legacy_default = FigureStyle::legacy_v1();
 
     let mut xy = XyTable::new(SubcolumnMode::Single, 3, 4).expect("xy");
     xy.data_sets[0].title = String::from("Ctrl");
@@ -530,36 +529,32 @@ fn accessible_style_cascade_copy_groups_subset_edit_and_override_reset_preserve_
     doc.add_data_sheet(ds).expect("add ds");
     let mut session = Session::from_document(doc);
 
-    // Donor graph (UnifiedV1, PaulTolMuted) and two target graphs (UnifiedV1 + LegacyV1).
+    // Donor graph (UnifiedV1, PaulTolMuted) and target graph (UnifiedV1).
     session.execute("graph.create", json!({ "sheet_id": "g-donor", "data_sheet_id": "d-sty", "title": "Donor" })).expect("donor");
     session.execute("graph.setSpec", json!({ "sheet_id": "g-donor", "palette": "PaulTolMuted" })).expect("donor palette");
     session.execute("graph.setSpec", json!({ "sheet_id": "g-donor", "spec": { "frame_preset": "PlainBoxed" } })).expect("donor frame");
 
     session.execute("graph.create", json!({ "sheet_id": "g-uni", "data_sheet_id": "d-sty", "title": "Unified" })).expect("uni");
-    session.execute("graph.create", json!({ "sheet_id": "g-leg", "data_sheet_id": "d-sty", "title": "Legacy" })).expect("leg");
-    session.execute("graph.setSpec", json!({ "sheet_id": "g-leg", "spec": { "figure_style": legacy_default } })).expect("set legacy");
 
-    // Verify all 4 independent copy groups on UnifiedV1 & LegacyV1 targets.
-    for (gid, expected_profile) in [("g-uni", FigureStyleProfile::UnifiedV1), ("g-leg", FigureStyleProfile::LegacyV1)] {
-        let out_pal = session
-            .execute(
-                "graph.applyStyleFrom",
-                json!({
-                    "sheet_id": gid,
-                    "donor_sheet_id": "g-donor",
-                    "clone_palette": true,
-                    "clone_frame_and_axes": false,
-                    "clone_error_bars_and_legend": false,
-                    "clone_marks_and_annotations": false,
-                }),
-            )
-            .expect("copy palette");
-        assert_eq!(out_pal.payload["clone_palette"], json!(true));
-        let target = session.document().graph_sheet(&SheetId::new(gid)).expect("target");
-        assert_eq!(target.spec.palette, PaletteId::PaulTolMuted);
-        assert_eq!(target.spec.figure_style.profile, expected_profile);
-        assert_ne!(target.spec.frame_preset, curvebook_doc::FramePreset::PlainBoxed, "frame group must not change");
-    }
+    // Verify independent copy groups on UnifiedV1 target.
+    let out_pal = session
+        .execute(
+            "graph.applyStyleFrom",
+            json!({
+                "sheet_id": "g-uni",
+                "donor_sheet_id": "g-donor",
+                "clone_palette": true,
+                "clone_frame_and_axes": false,
+                "clone_error_bars_and_legend": false,
+                "clone_marks_and_annotations": false,
+            }),
+        )
+        .expect("copy palette");
+    assert_eq!(out_pal.payload["clone_palette"], json!(true));
+    let target = session.document().graph_sheet(&SheetId::new("g-uni")).expect("target");
+    assert_eq!(target.spec.palette, PaletteId::PaulTolMuted);
+    assert_eq!(target.spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
+    assert_ne!(target.spec.frame_preset, curvebook_doc::FramePreset::PlainBoxed, "frame group must not change");
 
     // Preserved vs reset target overrides reported accurately.
     session
@@ -661,7 +656,6 @@ fn accessible_style_cascade_copy_groups_subset_edit_and_override_reset_preserve_
     assert_eq!(simulate_preview_filter(gray, CanvasPreviewFilter::Deuteranopia), gray);
     assert_eq!(session.document().data_sheet(&SheetId::new("d-sty")).expect("data"), &orig_data);
     assert_eq!(FigureStyle::unified_v1(), unified_default);
-    assert_eq!(FigureStyle::legacy_v1(), legacy_default);
 }
 
 #[test]

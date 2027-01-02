@@ -338,7 +338,7 @@ pub struct LegendSpec {
     pub position_pt: Option<(f64, f64)>,
     /// When `true`, encloses the legend inside a bordered box.
     pub bordered: bool,
-    /// Direct-labelling mode (`DirectIfFits` default on `UnifiedV1`; `LegacyV1` always uses legend-only per `F2.11`).
+    /// Direct-labelling mode (`DirectIfFits` default on `UnifiedV1`).
     #[serde(default, skip_serializing_if = "LegendMode::is_default")]
     pub mode: LegendMode,
     /// When `true`, renders legend items in reverse order (bottom-to-top / last-to-first).

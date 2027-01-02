@@ -536,7 +536,7 @@ fn build_large_inspect_doc() -> ProjectDocument {
     for c in 0..150 {
         result.checklist.push(ChecklistItem {
             assumption: format!("Check #{c}"),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: None,
             explanation: String::from("ok"),
             remediation: None,

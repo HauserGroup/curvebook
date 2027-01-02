@@ -767,7 +767,7 @@ fn fa_sec21_03_headless_doc_inspect_and_resource_bounding() {
     for c in 0..150 {
         result.checklist.push(ChecklistItem {
             assumption: format!("Check #{c}"),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: None,
             explanation: String::from("ok"),
             remediation: None,

@@ -48,7 +48,7 @@ use nested::{
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
     ChromeAxes, SegmentedAxis, YTickMarginLayout, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
-    estimate_categorical_x_margins_pt, estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
+    estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
     render_legend_and_annotations_with_offset, resolve_data_sheet, summarize_subcells,
 };
 
@@ -133,11 +133,9 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
-fn bracket_top_margin_pt(active_bracket_est: usize, legacy_v1: bool, scene_height_pt: f64) -> f64 {
+fn bracket_top_margin_pt(active_bracket_est: usize, scene_height_pt: f64) -> f64 {
     if active_bracket_est == 0 {
         0.0
-    } else if legacy_v1 {
-        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
     } else {
         let (raw, height_frac): (f64, f64) = match active_bracket_est {
             1 => (14.0, 0.22),
@@ -151,12 +149,8 @@ fn bracket_top_margin_pt(active_bracket_est: usize, legacy_v1: bool, scene_heigh
     }
 }
 
-fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool, legacy_v1: bool) -> f64 {
-    let bracket_headroom = if active_bracket_est > 0 {
-        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
-    } else {
-        0.05
-    };
+fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool) -> f64 {
+    let bracket_headroom: f64 = if active_bracket_est > 0 { 0.06 } else { 0.05 };
     if has_cld { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom }
 }
 
@@ -180,7 +174,6 @@ fn configure_horizontal_plot_rect(
     typography: &curvebook_text::ExportTypography,
 ) -> (f64, bool) {
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut margins = YTickMarginLayout {
         has_y2: layout.has_y2,
         extra_bottom_pt: cld_reserved_bottom_margin_pt(layout.has_cld) + layout.bottom_caption_extra_pt,
@@ -190,7 +183,7 @@ fn configure_horizontal_plot_rect(
     };
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &margins, typography);
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
-    let name_pt = if legacy_v1 { 8.0 } else { style.tick_pt };
+    let name_pt = style.tick_pt;
     let max_cat_w_pt = layout
         .tick_positions
         .iter()
@@ -199,10 +192,8 @@ fn configure_horizontal_plot_rect(
     let mut legend_fits = true;
     if max_cat_w_pt > 0.0 {
         let min_left = if has_y_title { 28.0 + max_cat_w_pt + 10.0 } else { 14.0 + max_cat_w_pt + 8.0 };
-        let max_left_frac = if legacy_v1 { 0.42 } else { 0.65 };
-        let max_left = |r: crate::scene::RectPt, canvas_w: f64| (canvas_w * max_left_frac).min((r.right() - 40.0).max(r.x));
-        if !legacy_v1
-            && layout.legend_repeats_axis
+        let max_left = |r: crate::scene::RectPt, canvas_w: f64| (canvas_w * 0.65).min((r.right() - 40.0).max(r.x));
+        if layout.legend_repeats_axis
             && matches!(layout.legend_reserve, Some(crate::scales::AutoLegendReserve::RightGutter(_)))
             && min_left > max_left(scene.plot_rect_pt, scene.width_pt)
         {
@@ -212,8 +203,7 @@ fn configure_horizontal_plot_rect(
         }
         // A legend below takes height, which the names need to stand one above the other.
         let row_h = scene.plot_rect_pt.height / (layout.tick_positions.len().max(1) as f64);
-        if !legacy_v1
-            && layout.legend_repeats_axis
+        if layout.legend_repeats_axis
             && matches!(layout.legend_reserve, Some(crate::scales::AutoLegendReserve::BottomBand(_)))
             && row_h < name_pt * 1.15
         {
@@ -259,16 +249,14 @@ fn configure_vertical_plot_rect(
     layout: VerticalPlotLayout<'_>,
     typography: &curvebook_text::ExportTypography,
 ) -> bool {
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, layout.top_extra_pt);
-    let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
+    let y_preview_axis = SegmentedAxis::build(
         &graph.spec.y_axis,
         crate::scales::AxisOrientation::Vertical,
         (y_prev_bot, y_prev_top),
         layout.val_vals,
         layout.include_zero,
         layout.headroom,
-        legacy_v1,
     );
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     let mut y_margin_layout = YTickMarginLayout {
@@ -281,9 +269,6 @@ fn configure_vertical_plot_rect(
     };
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     let names_need = |plot_w: f64| {
-        if legacy_v1 {
-            return estimate_categorical_x_margins_pt(graph, doc, plot_w, layout.tick_positions, typography);
-        }
         let axis = build_category_axis(
             &graph.spec.x_axis,
             crate::scales::AxisOrientation::Horizontal,
@@ -291,7 +276,6 @@ fn configure_vertical_plot_rect(
             plot_w,
             layout.cat_vals,
             !layout.tick_positions.is_empty(),
-            legacy_v1,
         );
         let mapped: Vec<(f64, &str)> =
             layout.tick_positions.iter().filter_map(|(x, name)| axis.map_value(*x).map(|(_, x_pt)| (x_pt, name.as_str()))).collect();
@@ -299,21 +283,20 @@ fn configure_vertical_plot_rect(
     };
     let mut cat_x = names_need(scene.plot_rect_pt.width);
     // Slanted names narrow the plot, and a narrower plot may turn them further.
-    for _ in 0..if legacy_v1 { 1 } else { 5 } {
+    for _ in 0..5 {
         if cat_x.extra_bottom_pt > 0.0 || cat_x.min_left_pt > 0.0 {
             (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt + layout.bottom_extra_pt, cat_x.min_left_pt);
             configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
         }
         let again = names_need(scene.plot_rect_pt.width);
-        if legacy_v1 || (again.extra_bottom_pt <= cat_x.extra_bottom_pt + 0.1 && again.min_left_pt <= scene.plot_rect_pt.x + 0.1) {
+        if again.extra_bottom_pt <= cat_x.extra_bottom_pt + 0.1 && again.min_left_pt <= scene.plot_rect_pt.x + 0.1 {
             break;
         }
         // Only grow: a wider plot would turn the names back and ask for the other margin again.
         cat_x.extra_bottom_pt = cat_x.extra_bottom_pt.max(again.extra_bottom_pt);
         cat_x.min_left_pt = cat_x.min_left_pt.max(again.min_left_pt);
     }
-    if !legacy_v1
-        && layout.legend_repeats_axis
+    if layout.legend_repeats_axis
         && cat_x.extra_bottom_pt > 0.0
         && let Some(crate::scales::AutoLegendReserve::BottomBand(band_pt)) = layout.legend_reserve
     {
@@ -347,12 +330,15 @@ fn build_category_axis(
     px_end: f64,
     cat_vals: &[f64],
     has_categorical_ticks: bool,
-    legacy_v1: bool,
 ) -> SegmentedAxis {
     // Categorical axes use synthetic `[0.0, N]` slot bounds padded symmetrically on both sides;
     // do not let numeric-data `clamp_positive_min_at_zero` clip the left pad to `0.0` while
     // padding the right side (which shifts clusters asymmetrically left).
-    SegmentedAxis::build_with_legacy_v1_mode(spec, orientation, (px_start, px_end), cat_vals, false, 0.0, has_categorical_ticks || legacy_v1)
+    if has_categorical_ticks {
+        SegmentedAxis::build_categorical(spec, orientation, (px_start, px_end), cat_vals)
+    } else {
+        SegmentedAxis::build(spec, orientation, (px_start, px_end), cat_vals, false, 0.0)
+    }
 }
 
 fn build_oriented_axes(
@@ -360,16 +346,14 @@ fn build_oriented_axes(
     r: crate::scene::RectPt,
     domains: &OrientedAxisDomains<'_>,
 ) -> (SegmentedAxis, SegmentedAxis, Option<SegmentedAxis>) {
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     if domains.is_horizontal {
-        let x_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        let x_axis = SegmentedAxis::build(
             &graph.spec.x_axis,
             crate::scales::AxisOrientation::Horizontal,
             (r.x, r.right()),
             domains.val_vals,
             domains.include_zero,
             domains.headroom,
-            legacy_v1,
         );
         let y_axis = build_category_axis(
             &graph.spec.y_axis,
@@ -378,19 +362,10 @@ fn build_oriented_axes(
             r.y,
             domains.cat_vals,
             domains.has_categorical_ticks,
-            legacy_v1,
         );
         let y2_axis = domains.has_y2.then(|| {
             let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
-            build_category_axis(
-                &y2_spec,
-                crate::scales::AxisOrientation::Vertical,
-                r.bottom(),
-                r.y,
-                domains.cat_vals,
-                domains.has_categorical_ticks,
-                legacy_v1,
-            )
+            build_category_axis(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, domains.has_categorical_ticks)
         });
         (x_axis, y_axis, y2_axis)
     } else {
@@ -401,28 +376,25 @@ fn build_oriented_axes(
             r.right(),
             domains.cat_vals,
             domains.has_categorical_ticks,
-            legacy_v1,
         );
-        let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        let y_axis = SegmentedAxis::build(
             &graph.spec.y_axis,
             crate::scales::AxisOrientation::Vertical,
             (r.bottom(), r.y),
             domains.val_vals,
             domains.include_zero,
             domains.headroom,
-            legacy_v1,
         );
         let y2_axis = domains.has_y2.then(|| {
             let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
             let source = if domains.y2_vals.is_empty() { domains.val_vals } else { domains.y2_vals };
-            SegmentedAxis::build_with_legacy_v1_mode(
+            SegmentedAxis::build(
                 &y2_spec,
                 crate::scales::AxisOrientation::Vertical,
                 (r.bottom(), r.y),
                 source,
                 domains.include_zero,
                 domains.headroom,
-                legacy_v1,
             )
         });
         (x_axis, y_axis, y2_axis)
@@ -476,7 +448,7 @@ fn render_non_connector_items(
     let r = scene.plot_rect_pt;
     let mut stacks = StackAccum::default();
     let default_val_ext = if flags.is_horizontal { r.x } else { r.bottom() };
-    let order = series_draw_order(items, flags.legacy_v1);
+    let order = series_draw_order(items);
     let mut slot_bounds: Vec<(usize, RenderedSlotBound)> = Vec::with_capacity(order.len());
     for run in order.chunk_by(|a, b| a.0 == b.0) {
         let Some(group_id) = run.first().and_then(|&(series, idx)| Some((series, items.get(idx)?))).map(|(series, item)| {
@@ -523,9 +495,8 @@ fn series_group_index(item: &CategorySlotItem) -> usize {
 /// (`CB-2023`).
 ///
 /// Superimposed slots share an X position and are already sorted back to front; when that order
-/// differs from series order it wins, and a series may then span several groups. `LegacyV1` figures
-/// keep their original drawing order for the same reason.
-fn series_draw_order(items: &[CategorySlotItem], legacy_v1: bool) -> Vec<(usize, usize)> {
+/// differs from series order it wins, and a series may then span several groups.
+fn series_draw_order(items: &[CategorySlotItem]) -> Vec<(usize, usize)> {
     let mut draw_order: Vec<(usize, usize)> = items
         .iter()
         .enumerate()
@@ -535,7 +506,7 @@ fn series_draw_order(items: &[CategorySlotItem], legacy_v1: bool) -> Vec<(usize,
     let mut by_slot: Vec<(f64, usize)> = draw_order.iter().filter_map(|&(series, idx)| Some((items.get(idx)?.x_pos, series))).collect();
     by_slot.sort_by(|a, b| a.0.total_cmp(&b.0));
     let overlaps_out_of_order = by_slot.windows(2).any(|w| matches!(w, [a, b] if (a.0 - b.0).abs() < 1e-6 && a.1 > b.1));
-    if !legacy_v1 && !overlaps_out_of_order {
+    if !overlaps_out_of_order {
         draw_order.sort_by_key(|&(series, _)| series);
     }
     draw_order
@@ -597,11 +568,10 @@ pub fn compile_column_or_grouped_graph_with_typography(
         .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let top_extra_pt = if is_horizontal {
         0.0
     } else {
-        bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt)
+        bracket_top_margin_pt(active_bracket_est, scene.height_pt)
             + if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 }
     };
     let mut legend_items = primary_opt.map(|primary| build_legend_items(graph, primary, Some(doc))).unwrap_or_default();
@@ -660,7 +630,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
     }
 
     let (cat_vals, mut val_vals, mut y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
-    extend_domain_with_nested_subordinates(graph, &primary.archetype, legacy_v1, &items, &mut val_vals, &mut y2_vals);
+    extend_domain_with_nested_subordinates(graph, &primary.archetype, &items, &mut val_vals, &mut y2_vals);
     if is_horizontal {
         val_vals.extend(y2_vals.iter().copied());
     }
@@ -677,7 +647,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
     let headroom = if is_horizontal {
         if active_bracket_est > 0 || resolved_cld.is_some() { 0.14 } else { 0.05 }
     } else {
-        bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1)
+        bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some())
     };
     if !is_horizontal {
         legend_fits = configure_vertical_plot_rect(
@@ -740,8 +710,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
     let connector_axes = ConnectorAxes { x: cat_axis, y: val_axis, y2: if is_horizontal { None } else { y2_axis.as_ref() } };
     render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, &mut bounds, is_horizontal);
 
-    let item_legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    if !item_legacy_v1 && let TableArchetype::Nested(nested) = &primary.archetype {
+    if let TableArchetype::Nested(nested) = &primary.archetype {
         render_nested_subordinate_observations(
             scene,
             nested,
@@ -755,7 +724,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         &override_idx,
         &mut items,
         ConnectorAxes { x: cat_axis, y: val_axis, y2: y2_axis.as_ref() },
-        ItemRenderFlags { is_horizontal, legacy_v1: item_legacy_v1, declared_ratio, style },
+        ItemRenderFlags { is_horizontal, declared_ratio, style },
         &mut bounds,
     );
 
@@ -785,36 +754,11 @@ pub fn compile_column_or_grouped_graph_with_typography(
 
 fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene, has_y2: bool, typography: &curvebook_text::ExportTypography) {
     let r = scene.plot_rect_pt;
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let x_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        (r.x, r.right()),
-        &[0.0, 1.0],
-        false,
-        0.0,
-        legacy_v1,
-    );
-    let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        (r.bottom(), r.y),
-        &[0.0, 1.0],
-        false,
-        0.0,
-        legacy_v1,
-    );
+    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, (r.x, r.right()), &[0.0, 1.0], false, 0.0);
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, (r.bottom(), r.y), &[0.0, 1.0], false, 0.0);
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| curvebook_doc::AxisSpec::linear("Y2"));
-        Some(SegmentedAxis::build_with_legacy_v1_mode(
-            &y2_spec,
-            crate::scales::AxisOrientation::Vertical,
-            (r.bottom(), r.y),
-            &[0.0, 1.0],
-            false,
-            0.0,
-            legacy_v1,
-        ))
+        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, (r.bottom(), r.y), &[0.0, 1.0], false, 0.0))
     } else {
         None
     };
@@ -919,12 +863,11 @@ fn sanitize_bar_width_override(width_pt: Option<f64>) -> Option<f64> {
 
 fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) -> ResolvedSeriesStyle {
     let palette_color = graph.spec.palette.color_at(col_idx);
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     if let Some(s) = graph.spec.series.iter().find(|s| s.data_set_index == col_idx) {
         let slot_idx = s.palette_slot.unwrap_or(col_idx);
         return ResolvedSeriesStyle {
             gdo: s.gdo.clone(),
-            fill_pattern: crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, group_count, legacy_v1),
+            fill_pattern: crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, group_count),
             style_overrides: s.style_overrides,
             violin_show_all_points: s.violin_show_all_points,
             y_error_bars: s.y_error_bars,
@@ -940,7 +883,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
         }
         return ResolvedSeriesStyle {
             gdo,
-            fill_pattern: crate::hatching::resolve_fill_pattern(first.fill_pattern, graph.spec.palette, col_idx, group_count, legacy_v1),
+            fill_pattern: crate::hatching::resolve_fill_pattern(first.fill_pattern, graph.spec.palette, col_idx, group_count),
             style_overrides: first.style_overrides,
             violin_show_all_points: first.violin_show_all_points,
             y_error_bars: first.y_error_bars,
@@ -958,7 +901,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
     };
     ResolvedSeriesStyle {
         gdo,
-        fill_pattern: crate::hatching::resolve_fill_pattern(FillPattern::Solid, graph.spec.palette, col_idx, group_count, legacy_v1),
+        fill_pattern: crate::hatching::resolve_fill_pattern(FillPattern::Solid, graph.spec.palette, col_idx, group_count),
         style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
         violin_show_all_points: false,
         // Only files whose graph lists no series get here, so they keep the look they were saved with.
@@ -1509,7 +1452,6 @@ fn resolve_nested_caption_lines(
 fn extend_domain_with_nested_subordinates(
     graph: &GraphSheet,
     archetype: &TableArchetype,
-    legacy_v1: bool,
     items: &[CategorySlotItem],
     val_vals: &mut Vec<f64>,
     y2_vals: &mut Vec<f64>,
@@ -1517,9 +1459,6 @@ fn extend_domain_with_nested_subordinates(
     let TableArchetype::Nested(nested) = archetype else {
         return;
     };
-    if legacy_v1 {
-        return;
-    }
     for item in items {
         let Some(group) = nested.groups.get(item.col_index) else {
             continue;
@@ -1683,7 +1622,6 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, doc:
     if !matches!(sheet.archetype, TableArchetype::Grouped(_)) && graph.spec.series.len() <= 1 {
         return Vec::new();
     }
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     if let TableArchetype::Grouped(g) = &sheet.archetype {
         let group_count = g.data_sets.len();
         return g
@@ -1734,7 +1672,7 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, doc:
             }
             let slot_idx = s.palette_slot.unwrap_or(idx);
             let mut entry = categorical_legend_entry(label, &s.gdo, graph.spec.palette.color_at(slot_idx));
-            entry.fill_pattern = crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, series_count, legacy_v1);
+            entry.fill_pattern = crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, series_count);
             Some(entry)
         })
         .collect()

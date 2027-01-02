@@ -947,7 +947,6 @@ pub fn default_rationales_for_graph(spec: &crate::GraphSpec, source: Option<&cra
     if !matches!(spec.kind, crate::GraphKind::Column | crate::GraphKind::Grouped) {
         return Vec::new();
     }
-    let keeps_small_n = spec.figure_style.profile == crate::FigureStyleProfile::LegacyV1;
     let mut intervals = 0_usize;
     for series in &spec.series {
         let shows_mean_and_points =
@@ -956,7 +955,7 @@ pub fn default_rationales_for_graph(spec: &crate::GraphSpec, source: Option<&cra
             return Vec::new();
         };
         for n in sizes.into_iter().filter(|n| *n > 0) {
-            if n < 2 || eb.metric != crate::ErrorBarMetric::ConfidenceInterval95 || (!keeps_small_n && eb.is_omitted_at(n)) {
+            if n < 2 || eb.metric != crate::ErrorBarMetric::ConfidenceInterval95 || eb.is_omitted_at(n) {
                 return Vec::new();
             }
             intervals += 1;

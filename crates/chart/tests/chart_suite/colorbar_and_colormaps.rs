@@ -578,7 +578,6 @@ fn continuous_colorbar_gradient_rects_stay_within_grad_rect_bottom() -> TestResu
 fn diverging_color_map_centring_fd19_symmetric_colorbar_zero_width_advisory_and_legacy() -> TestResult {
     use curvebook_chart::ChartWarningSeverity;
     use curvebook_chart::advisory::ADVISORY_ONE_SIDED_DIVERGING;
-    use curvebook_doc::FigureStyleProfile;
 
     let div = ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false };
 
@@ -658,24 +657,6 @@ fn diverging_color_map_centring_fd19_symmetric_colorbar_zero_width_advisory_and_
         texts_z.iter().any(|t| t == "4") && texts_z.iter().any(|t| t == "5") && texts_z.iter().any(|t| t == "6"),
         "expected 4, 5, 6 fallback ticks: {texts_z:?}"
     );
-
-    // 5. Legacy F2.11: center = None preserves [min, max] mapping ([-2, 10] maps +4 -> 0.5).
-    let color_legacy = ColorChannelMapping::Continuous {
-        column: 0,
-        ramp: div.clone(),
-        domain_clamp: None,
-        scale: ColorScale::Linear,
-        color_bins: None,
-        lowclip: None,
-        highclip: None,
-        nan_color: None,
-        center: None,
-    };
-    let (doc_leg, mut gs_leg) = build_heatmap_doc(&[Some(-2.0), Some(4.0), Some(10.0)], color_legacy)?;
-    gs_leg.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let sc_leg = compile_graph(&gs_leg, &doc_leg)?;
-    let tiles_leg = heatmap_tile_fills(&sc_leg);
-    assert_eq!(tiles_leg, vec![div.sample(0.0), div.sample(0.5), div.sample(1.0)]);
     Ok(())
 }
 

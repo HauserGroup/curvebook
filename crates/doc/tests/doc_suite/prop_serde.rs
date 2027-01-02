@@ -317,7 +317,7 @@ fn fixture_result_sheet() -> ResultSheet {
     });
     res_sheet.checklist.push(ChecklistItem {
         assumption: String::from("Normality of residuals"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.98")),
         explanation: String::from("No evidence of non-normality."),
         remediation: None,

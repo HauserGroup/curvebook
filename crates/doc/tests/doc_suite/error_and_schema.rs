@@ -569,7 +569,21 @@ fn pre10_storage_contract_sort_copy_and_memory_footprint() {
     full_doc.result_sheets.push(ResultSheet::new(sim_spec).unwrap());
 
     let mut graph_spec = GraphSpec::default_for_data_sheet(&full_doc.data_sheets[0]);
-    graph_spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    graph_spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
+    // Retired `"LegacyV1"` payloads from 0.x archives deserialize cleanly as `UnifiedV1` and re-serialize as `"UnifiedV1"`.
+    let legacy_profile: FigureStyleProfile = serde_json::from_str("\"LegacyV1\"").unwrap();
+    assert_eq!(legacy_profile, FigureStyleProfile::UnifiedV1);
+    assert_eq!(serde_json::to_string(&legacy_profile).unwrap(), "\"UnifiedV1\"");
+    let legacy_style: curvebook_doc::FigureStyle = serde_json::from_str(r#"{"profile":"LegacyV1"}"#).unwrap();
+    assert_eq!(legacy_style.profile, FigureStyleProfile::UnifiedV1);
+    // Retired `"Pass"` checklist statuses from pre-1.0 archives deserialize cleanly as `ChecklistStatus::Info`.
+    let legacy_status: ChecklistStatus = serde_json::from_str("\"Pass\"").unwrap();
+    assert_eq!(legacy_status, ChecklistStatus::Info);
+    assert_eq!(serde_json::to_string(&legacy_status).unwrap(), "\"Info\"");
+    let legacy_item: ChecklistItem =
+        serde_json::from_str(r#"{"assumption":"Normality","status":"Pass","diagnostic_metric":null,"explanation":"No departure detected."}"#)
+            .unwrap();
+    assert_eq!(legacy_item.status, ChecklistStatus::Info);
     graph_spec.series[0].style_overrides = SeriesStyleOverrideFlags { marker_shape: true, ..SeriesStyleOverrideFlags::default() };
     graph_spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, small_n: SmallNErrorBars::Show, ..ErrorBarSpec::default() });
     full_doc.graph_sheets.push(GraphSheet {

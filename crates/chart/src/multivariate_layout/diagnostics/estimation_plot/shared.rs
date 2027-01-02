@@ -429,7 +429,6 @@ pub(super) struct EstimationObsStrip<'a> {
     pub color: Rgba8,
     pub dot_r: f64,
     pub stroke_width_pt: f64,
-    pub legacy_spacing_mult: f64,
     pub paired: bool,
     pub is_horizontal: bool,
 }
@@ -446,11 +445,7 @@ pub(super) fn emit_estimation_obs_strip(scene: &mut ChartScene, strip: &Estimati
         vec![0.0_f64; mapped.len()]
     } else {
         let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
-        if strip.graph.spec.figure_style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
-            crate::scales::position::legacy_estimation_beeswarm_offsets(&ys, strip.dot_r * strip.legacy_spacing_mult, strip.max_half_span)
-        } else {
-            crate::scales::position::deterministic_beeswarm_offsets(&ys, strip.max_half_span, strip.dot_r)
-        }
+        crate::scales::position::deterministic_beeswarm_offsets(&ys, strip.max_half_span, strip.dot_r)
     };
     let base_marker = diag_circle_marker(&strip.graph.spec, strip.color.with_alpha(205), strip.dot_r * 2.0, strip.stroke_width_pt);
     for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {

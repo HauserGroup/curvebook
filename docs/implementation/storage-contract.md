@@ -72,7 +72,7 @@ Reopening older files MUST preserve every historical default recorded in `MIGRAT
 |---|---|---|
 | `AnalysisSpec::show_significance_stars` | `true` (`v10 -> v11`) | `false` |
 | `PairwiseBracketSpec::label_mode` | `SummaryStars` (`v10 -> v11`) | `NumericPOrQ` |
-| `GraphSpec::figure_style.profile` & `LayoutSpec::style_profile` | `LegacyV1` (`v11 -> v12`) | `UnifiedV1` |
+| `GraphSpec::figure_style.profile` & `LayoutSpec::style_profile` | `UnifiedV1` (pre-1.0 `LegacyV1` retired; `"LegacyV1"` read alias maps to `UnifiedV1`; `v11 -> v12` materializes `360 × 260 pt` canvas if unset, explicit title visibility, and `small_n = Show` on existing error bars) | `UnifiedV1` |
 | `TwoGroupSpec::method` / `OneWayAnovaSpec::method` | `UnpairedT` / `OrdinaryAnova` (`v12 -> v13`) | `WelchT` / `WelchAnova` |
 | `MultipleRowTestsSpec::assume_equal_sd` | `true` (`serde default_true`) | `false` |
 | `GraphSpec::rasterize_dense_scatter_threshold` | `Some(0)` disabled (`v13 -> v14`) | `None` (auto under `UnifiedV1`) |
@@ -122,7 +122,7 @@ Raw source rows are **never** copied per plotted mark, bracket, or caption span.
 ### 3.4 Saved Appearance (`R38.41`)
 
 - **Canonical cascade (already shipped in `crates/doc/src/figure_style.rs` & `crates/doc/src/graph/series.rs`):**
-  `FigureStyleProfile (UnifiedV1 | LegacyV1) -> Named/Project style -> GraphSpec::figure_style -> SeriesSpec (with SeriesStyleOverrideFlags) -> Element Option<T> overrides`.
+  `FigureStyleProfile (UnifiedV1; "LegacyV1" read alias) -> Named/Project style -> GraphSpec::figure_style -> SeriesSpec (with SeriesStyleOverrideFlags) -> Element Option<T> overrides`.
 - **Invariants:**
   - Zero default-value sentinels: `None` means "inherit role", explicit `Some(v)` or flag `true` means "explicit override even when `v` equals a built-in default".
   - Style copies, subset edits, and resets apply atomically as one undoable engine transaction and never modify `DataSheet` cells, `ResultSheet` outputs, or `SeriesSpec::source_sheet_id`.
@@ -179,7 +179,7 @@ Focused automated coverage lives inside the owning crates' canonical integration
   - `pre10_storage_contract_sort_copy_and_memory_footprint` — exercises `LevelNumbering` rename and sorted/reordered reference tracking via `settle_spec_level_references`, sheet cloning + `remap_document_sheet_ids`, `ConfidenceLevel` boundary refusals (`0`, `100`, `< 0.01`, `> 99.99`, `NaN`, `Inf`) and exact `90.0`/`99.9` round-trip, and verifies graph/result link metadata does not multiply serialized size by row count.
 - `crates/format/tests/format_suite/release_compat.rs`:
   - `release_compat_fixtures_open_save_and_reopen_identically` & `v030_archive_folder_and_template_keep_every_stored_value` — real historical archive migration (`alpha.1`–`alpha.4`, `v0.3.0`).
-  - `storage_contract_migration_future_refusal_and_reopen_preserves_legacy_defaults` — tests representative `v17` direction, model inputs, seeds, provenance, frozen status, and `LegacyV1` appearance across `v16 -> v17` migration, copy + reopen idempotency, and future-schema (`CURRENT_SCHEMA_VERSION + 1`) refusal on open **and** overwrite preflight (`ensure_existing_archive_not_newer_bytes`) when carrying hypothetical additive `1.x` fields.
+  - `storage_contract_migration_future_refusal_and_reopen_preserves_legacy_defaults` — tests representative `v17` direction, model inputs, seeds, provenance, frozen status, and `UnifiedV1` figure-style preservation (including `"LegacyV1"` serde alias compatibility) across `v16 -> v17` migration, copy + reopen idempotency, and future-schema (`CURRENT_SCHEMA_VERSION + 1`) refusal on open **and** overwrite preflight (`ensure_existing_archive_not_newer_bytes`) when carrying hypothetical additive `1.x` fields.
 - Schema snapshot parity: `crates/format/tests/format_suite/schemas_doc_parity.rs` and `cargo xtask schemas --check`.
 
 *Note:* Future adopting items implementing `v18+` must add minimal golden fixtures for their own shipped version tag following `docs/file-formats.md` §3.

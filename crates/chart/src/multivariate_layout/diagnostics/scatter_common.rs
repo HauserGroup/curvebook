@@ -11,12 +11,8 @@ use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, Positi
 use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome};
 use crate::xy::SegmentedAxis;
 
-/// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges on
-/// `UnifiedV1` while keeping saved `LegacyV1` figures bit-identical (`F2.11`).
-pub(in crate::multivariate_layout) fn proportional_axis_pad(spec: &GraphSpec, min_v: f64, max_v: f64, frac: f64) -> f64 {
-    if matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-        return (max_v - min_v).max(1.0) * frac;
-    }
+/// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges.
+pub(in crate::multivariate_layout) fn proportional_axis_pad(_spec: &GraphSpec, min_v: f64, max_v: f64, frac: f64) -> f64 {
     let span = (max_v - min_v).abs();
     if span.is_finite() && span > 0.0 {
         span * frac
@@ -96,10 +92,15 @@ pub(super) fn diag_points_xy_extents(pts: &[DiagPoint]) -> ((f64, f64), (f64, f6
     ((x_min, x_max), (y_min, y_max))
 }
 
-pub(super) fn diag_circle_marker(spec: &GraphSpec, fill_color: Rgba8, size_pt: f64, legacy_stroke_width_pt: f64) -> MarkerStyle {
-    let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let (stroke_color, stroke_width_pt) = if legacy_v1 { (Rgba8::WHITE, legacy_stroke_width_pt) } else { (fill_color, 0.0) };
-    MarkerStyle { shape: MarkerShape::Circle, fill_mode: MarkerFillMode::Filled, size_pt, fill_color, stroke_color, stroke_width_pt }
+pub(super) fn diag_circle_marker(_spec: &GraphSpec, fill_color: Rgba8, size_pt: f64, _legacy_stroke_width_pt: f64) -> MarkerStyle {
+    MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Filled,
+        size_pt,
+        fill_color,
+        stroke_color: fill_color,
+        stroke_width_pt: 0.0, // design-token-exempt: unstroked filled diagnostic circle marker
+    }
 }
 
 pub(super) struct DiagScatterStyle<'a> {

@@ -139,7 +139,7 @@ pub(super) fn sample_auto_domain_min(
     scale: AxisScale,
     include_zero_if_linear: bool,
     autolimit_margin: Option<(f64, f64)>,
-    legacy_v1_axis_mode: bool,
+    clamp_positive_min_at_zero: bool,
 ) -> f64 {
     let raw_min = valid.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -156,7 +156,7 @@ pub(super) fn sample_auto_domain_min(
             let raw_span = raw_max - base;
             let eff_margin = lo_margin.unwrap_or(if !include_zero_if_linear || base < 0.0 { 0.06 } else { 0.0 });
             let clamp_pos_to_zero = DEFAULT_AUTORANGE_HEADROOM.clamp_positive_min_at_zero
-                && !legacy_v1_axis_mode
+                && clamp_positive_min_at_zero
                 && raw_min >= 0.0
                 && raw_min < raw_max
                 && lo_margin.is_none();
@@ -491,13 +491,13 @@ mod tests {
     fn offset_linear_data_does_not_inflate_span_by_ten_percent_of_offset() {
         // F49: 1e12 + {0, 1, 2} has genuine span 2.0 and must not be inflated to ~1e11.
         let vals = [1e12, 1e12 + 1.0, 1e12 + 2.0];
-        let dmin = sample_auto_domain_min(&vals, AxisScale::Linear, false, None, false);
+        let dmin = sample_auto_domain_min(&vals, AxisScale::Linear, false, None, true);
         let dmax = super::sample_auto_domain_max(&vals, AxisScale::Linear, 0.0, None);
         assert!(dmin <= 1e12 && dmax >= 1e12 + 2.0, "got [{dmin}, {dmax}]");
         assert!(dmax - dmin <= 10.0, "offset span over-inflated: [{dmin}, {dmax}] (span={})", dmax - dmin);
 
         // Truly constant and 1-ULP-constant data still expand to a non-degenerate span.
-        let cmin = sample_auto_domain_min(&[0.3, 0.1 + 0.2], AxisScale::Linear, false, None, false);
+        let cmin = sample_auto_domain_min(&[0.3, 0.1 + 0.2], AxisScale::Linear, false, None, true);
         let cmax = super::sample_auto_domain_max(&[0.3, 0.1 + 0.2], AxisScale::Linear, 0.0, None);
         assert!(cmax > cmin && cmin < 0.3 && cmax > 0.3, "constant expansion failed: [{cmin}, {cmax}]");
     }
@@ -509,7 +509,7 @@ mod tests {
             delta in 1e-4_f64..1e6,
         ) {
             let hi = lo + delta;
-            let dmin = sample_auto_domain_min(&[lo, hi], AxisScale::Linear, false, None, false);
+            let dmin = sample_auto_domain_min(&[lo, hi], AxisScale::Linear, false, None, true);
             prop_assert!(dmin.is_finite() && dmin >= 0.0 && dmin <= lo, "lo={lo}, hi={hi}, dmin={dmin}");
         }
 

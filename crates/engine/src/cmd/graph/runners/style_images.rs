@@ -8,12 +8,11 @@ use super::super::helpers::{
     mutate_graph_sheet, parse_canvas_resize_mode, parse_figure_canvas_preset, resize_graph_spec, validate_graph_spec_in_doc,
 };
 use super::super::params::{
-    ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphApplyStyleParams, GraphInsertImageParams, GraphUpdateFigureStyleParams,
-    GraphUpdateImageParams, PreflightCheckParams,
+    ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphApplyStyleParams, GraphInsertImageParams, GraphUpdateImageParams, PreflightCheckParams,
 };
 use crate::cmd::Ctx;
 use crate::cmd::export::compile_scene_for_sheet;
-use crate::cmd::helpers::{bad_input_ptr, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut, require_layout_sheet_mut};
+use crate::cmd::helpers::{bad_input_ptr, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut};
 use crate::{CommandOutcome, EngineError};
 
 pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyStyleFromParams) -> Result<CommandOutcome, EngineError> {
@@ -147,198 +146,6 @@ pub(crate) fn exec_graph_apply_style(ctx: &mut Ctx<'_>, params: GraphApplyStyleP
     ))
 }
 
-fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {
-    const EPS: f64 = 1e-6;
-    const LEGACY_CLD_FONT_PT: f64 = 9.5;
-    const LEGACY_EQUATION_FONT_PT: f64 = 10.0;
-    const LEGACY_EMBEDDED_TABLE_FONT_PT: f64 = 7.5;
-
-    let legacy = curvebook_chart::legacy_figure_style_for_family(spec.kind);
-    let unified = curvebook_chart::UNIFIED_V1_STYLE;
-    let mut preserved_overrides: usize = 0;
-
-    spec.figure_style.profile = curvebook_doc::FigureStyleProfile::UnifiedV1;
-
-    for cmp in &mut spec.comparisons {
-        if (cmp.font_size_pt - legacy.annotation_pt).abs() <= EPS {
-            cmp.font_size_pt = unified.annotation_pt;
-        } else {
-            preserved_overrides = preserved_overrides.saturating_add(1);
-        }
-        if (cmp.stroke_width_pt - legacy.axis_pt).abs() <= EPS {
-            cmp.stroke_width_pt = unified.axis_pt;
-        } else {
-            preserved_overrides = preserved_overrides.saturating_add(1);
-        }
-    }
-
-    if let Some(cld) = spec.compact_letter_display.as_mut() {
-        if (cld.font_size_pt - LEGACY_CLD_FONT_PT).abs() <= EPS {
-            cld.font_size_pt = unified.annotation_pt;
-        } else {
-            preserved_overrides = preserved_overrides.saturating_add(1);
-        }
-    }
-
-    for ann in &mut spec.annotations {
-        match ann {
-            GraphAnnotation::ModelEquation { font_size_pt, .. } => {
-                if (*font_size_pt - LEGACY_EQUATION_FONT_PT).abs() <= EPS {
-                    *font_size_pt = unified.annotation_pt;
-                } else {
-                    preserved_overrides = preserved_overrides.saturating_add(1);
-                }
-            }
-            GraphAnnotation::EmbeddedResultTable { style, .. } => {
-                if (style.font_size_pt - LEGACY_EMBEDDED_TABLE_FONT_PT).abs() <= EPS {
-                    style.font_size_pt = unified.dense_pt;
-                } else {
-                    preserved_overrides = preserved_overrides.saturating_add(1);
-                }
-            }
-            GraphAnnotation::Shape { stroke_width_pt, .. } => {
-                if (*stroke_width_pt - legacy.axis_pt).abs() <= EPS {
-                    *stroke_width_pt = unified.axis_pt;
-                } else {
-                    preserved_overrides = preserved_overrides.saturating_add(1);
-                }
-            }
-            GraphAnnotation::LineOrArrow { width_pt, .. } => {
-                if let Some(w) = *width_pt {
-                    if (w - legacy.arrow_pt).abs() <= EPS {
-                        *width_pt = None;
-                    } else {
-                        preserved_overrides = preserved_overrides.saturating_add(1);
-                    }
-                }
-            }
-            GraphAnnotation::TextBox { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
-        }
-    }
-
-    let mut upgrade_error_bar = |eb: &mut curvebook_doc::ErrorBarSpec| {
-        if let Some(w) = eb.stroke_width_pt {
-            if (w - legacy.error_bar_pt).abs() <= EPS {
-                eb.stroke_width_pt = None;
-            } else {
-                preserved_overrides = preserved_overrides.saturating_add(1);
-            }
-        }
-        if let Some(c) = eb.cap_width_pt {
-            if (c - legacy.error_cap_width_pt).abs() <= EPS {
-                eb.cap_width_pt = None;
-            } else {
-                preserved_overrides = preserved_overrides.saturating_add(1);
-            }
-        }
-    };
-
-    for series in &mut spec.series {
-        for eb in [series.y_error_bars.as_mut(), series.x_error_bars.as_mut()].into_iter().flatten() {
-            upgrade_error_bar(eb);
-        }
-    }
-
-    if let Some(mv) = spec.multivariate.as_mut()
-        && let curvebook_doc::MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mut mv.plot_mode
-    {
-        upgrade_error_bar(eb);
-    }
-
-    preserved_overrides
-}
-
-pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpdateFigureStyleParams) -> Result<CommandOutcome, EngineError> {
-    let all_graphs = params.all_graphs.unwrap_or(false);
-    if all_graphs && params.sheet_id.is_some() {
-        return Err(bad_input_ptr("/sheet_id", "graph.updateFigureStyle cannot combine `all_graphs: true` with `sheet_id`")
-            .with_remediation("Omit `sheet_id` when updating all graphs, or set `all_graphs: false`."));
-    }
-    let mut target_graph_ids: Vec<curvebook_doc::SheetId> = Vec::new();
-    let mut target_layout_ids: Vec<curvebook_doc::SheetId> = Vec::new();
-    if all_graphs {
-        target_graph_ids = ctx.session.document().graph_sheets.iter().map(|g| g.id.clone()).collect();
-        target_layout_ids = ctx.session.document().layout_sheets.iter().map(|l| l.id.clone()).collect();
-    } else if let Some(sid) = params.sheet_id.as_deref() {
-        let id = parse_sheet_id(sid)?;
-        if ctx.session.document().graph_sheet(&id).is_some() {
-            target_graph_ids.push(id);
-        } else if ctx.session.document().layout_sheet(&id).is_some() {
-            target_layout_ids.push(id);
-        } else {
-            let _ = require_graph_sheet(ctx.session.document(), &id)?;
-        }
-    } else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "graph.updateFigureStyle requires `sheet_id` or `all_graphs: true`"));
-    }
-
-    let mut validated_updates: Vec<(curvebook_doc::SheetId, GraphSpec, usize)> = Vec::new();
-    let mut skipped_ids: Vec<String> = Vec::new();
-    for tid in target_graph_ids {
-        let current = &require_graph_sheet(ctx.session.document(), &tid)?.spec;
-        if current.figure_style.profile == curvebook_doc::FigureStyleProfile::UnifiedV1 {
-            skipped_ids.push(tid.as_str().to_owned());
-            continue;
-        }
-        let mut updated = current.clone();
-        let preserved = upgrade_legacy_graph_spec_to_unified(&mut updated);
-        validate_graph_spec_in_doc(ctx.session.document(), &tid, &updated)?;
-        validated_updates.push((tid, updated, preserved));
-    }
-
-    let mut layout_ids_to_upgrade: Vec<curvebook_doc::SheetId> = Vec::new();
-    let mut skipped_layout_ids: Vec<String> = Vec::new();
-    for lid in target_layout_ids {
-        if let Some(layout) = ctx.session.document().layout_sheet(&lid) {
-            if layout.spec.style_profile == curvebook_doc::FigureStyleProfile::UnifiedV1 {
-                skipped_layout_ids.push(lid.as_str().to_owned());
-                skipped_ids.push(lid.as_str().to_owned());
-            } else {
-                layout_ids_to_upgrade.push(lid);
-            }
-        }
-    }
-
-    let mut updated_ids: Vec<String> = Vec::with_capacity(validated_updates.len() + layout_ids_to_upgrade.len());
-    let mut updated_layout_ids: Vec<String> = Vec::with_capacity(layout_ids_to_upgrade.len());
-    let mut total_preserved: usize = 0;
-    for (tid, updated, preserved) in validated_updates {
-        let target = require_graph_sheet_mut(&mut ctx.session.doc, &tid)?;
-        target.spec = updated;
-        updated_ids.push(tid.as_str().to_owned());
-        total_preserved = total_preserved.saturating_add(preserved);
-    }
-    for lid in layout_ids_to_upgrade {
-        let target = require_layout_sheet_mut(&mut ctx.session.doc, &lid)?;
-        target.spec.style_profile = curvebook_doc::FigureStyleProfile::UnifiedV1;
-        updated_layout_ids.push(lid.as_str().to_owned());
-        updated_ids.push(lid.as_str().to_owned());
-    }
-
-    let mutated = !updated_ids.is_empty();
-    let msg = if updated_ids.is_empty() {
-        String::from("all targeted graph(s) and layout(s) already use the current UnifiedV1 figure style")
-    } else if let [only_id] = updated_ids.as_slice() {
-        format!("updated `{only_id}` to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))")
-    } else {
-        format!("updated {} sheet(s) to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))", updated_ids.len())
-    };
-    Ok(CommandOutcome {
-        command_id: String::from("graph.updateFigureStyle"),
-        mutated,
-        message: msg,
-        payload: json!({
-            "updated_sheet_ids": updated_ids,
-            "skipped_sheet_ids": skipped_ids,
-            "updated_layout_ids": updated_layout_ids,
-            "skipped_layout_ids": skipped_layout_ids,
-            "preserved_override_count": total_preserved,
-            "all_graphs": all_graphs,
-        }),
-        warnings: Vec::new(),
-    })
-}
-
 pub(crate) fn exec_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, params: ApplyCanvasPresetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let preset = parse_figure_canvas_preset(&params.preset)?;
@@ -368,9 +175,6 @@ pub(crate) fn exec_graph_preflight_check(ctx: &mut Ctx<'_>, params: PreflightChe
     let scene = compile_scene_for_sheet(doc, &id)?;
     let mut issues = preflight_check_scene(&scene);
     let caption_review = if let Some(gs) = doc.graph_sheet(&id) {
-        if let Some(legacy_issue) = curvebook_chart::scales::legacy_unlabelled_dispersion_preflight_issue(&gs.spec, doc) {
-            issues.push(legacy_issue);
-        }
         let (cap_issues, cap_summary) = crate::cmd::graph::caption_preflight_issues(doc, gs);
         issues.extend(cap_issues);
         cap_summary

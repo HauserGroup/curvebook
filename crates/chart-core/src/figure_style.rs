@@ -1,11 +1,11 @@
-//! Resolved figure style tokens and frozen legacy per-family style table (`R24.4a`, `F2.1`–`F2.11`).
+//! Resolved figure style tokens (`R24.4a`, `F2.1`–`F2.11`).
 //!
 //! Every graph-family compiler in `curvebook-chart` reads font sizes, stroke widths, marker
 //! geometry, and spacing values from [`ResolvedFigureStyle`], resolved via the `F2.7` cascade:
-//! built-in profile ([`UNIFIED_V1_STYLE`] or [`legacy_figure_style_for_family`]) ->
-//! `ProjectDocument::figure_style` -> `GraphSpec::figure_style`.
+//! built-in profile ([`UNIFIED_V1_STYLE`]) -> `ProjectDocument::figure_style` ->
+//! `GraphSpec::figure_style`.
 
-use curvebook_doc::{DiagnosticPlotKind, FigureStyle, FigureStyleProfile, GraphKind, GraphSpec, ProjectDocument};
+use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphSpec, ProjectDocument};
 use curvebook_palette::{MarkerShape, MarkerStyle};
 
 use crate::fit_summary::FigureTypography;
@@ -55,7 +55,7 @@ impl ResolvedMarkerShapeCycle {
 /// compilers (`F2.1`, `F2.7`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedFigureStyle {
-    /// Active style profile (`UnifiedV1` or `LegacyV1`).
+    /// Active style profile (`UnifiedV1`).
     pub profile: FigureStyleProfile,
 
     // --- §2.1 Type roles ---
@@ -71,38 +71,16 @@ pub struct ResolvedFigureStyle {
     pub annotation_pt: f64,
     /// Dense text: heatmap cells, number-at-risk, point labels, embedded tables (`7.5 pt` in `UnifiedV1`).
     pub dense_pt: f64,
-    /// Layout panel badge letter font size (`12.0 pt` in `UnifiedV1`; `11.5 pt` in `LegacyV1`).
+    /// Layout panel badge letter font size (`12.0 pt` in `UnifiedV1`).
     pub badge_pt: f64,
 
     // --- Folded FigureTypography roles ---
-    /// Fit-summary card body font size (`8.5 pt` in `UnifiedV1`; `8.0 pt` in `LegacyV1`).
+    /// Fit-summary card body font size (`8.5 pt` in `UnifiedV1`).
     pub fit_summary_pt: f64,
     /// Minimum readable font size when gently scaling a fit-summary card (`7.0 pt`).
     pub fit_summary_min_pt: f64,
     /// Publication preflight floor checked by [`crate::preflight_check_scene`] (`5.0 pt`).
     pub preflight_floor_pt: f64,
-
-    // --- Legacy per-family typography sub-roles (collapsed into canonical roles in UnifiedV1) ---
-    /// Axis threshold label font size (`8.0 pt` in `LegacyV1`; `annotation_pt` in `UnifiedV1`).
-    pub threshold_label_pt: f64,
-    /// Colour-bar title font size (`8.0 pt` in `LegacyV1`; `axis_title_pt` in `UnifiedV1`).
-    pub colorbar_title_pt: f64,
-    /// Colour-bar tick label font size (`7.5 pt` in `LegacyV1`; `dense_pt` in `UnifiedV1`).
-    pub colorbar_tick_pt: f64,
-    /// Parts-of-whole donut center total font size (`9.5 pt` in `LegacyV1`; `annotation_pt` in `UnifiedV1`).
-    pub donut_center_pt: f64,
-    /// ROC AUC badge font size (`9.0 pt` in `LegacyV1`; `annotation_pt` in `UnifiedV1`).
-    pub roc_auc_pt: f64,
-    /// Forest plot study label font size (`8.0 pt` in `LegacyV1`; `tick_pt` in `UnifiedV1`).
-    pub forest_label_pt: f64,
-    /// PCA biplot loading vector label font size (`8.2 pt` in `LegacyV1`; `annotation_pt` in `UnifiedV1`).
-    pub pca_loading_label_pt: f64,
-    /// PCA biplot observation label font size (`7.0 pt` in `LegacyV1`; `dense_pt` in `UnifiedV1`).
-    pub pca_obs_label_pt: f64,
-    /// Heatmap row/column header font size (`7.0 pt` in `LegacyV1`; `dense_pt` in `UnifiedV1`).
-    pub heatmap_header_pt: f64,
-    /// Survival number-at-risk table font size (`8.0 pt` in `LegacyV1`; `dense_pt` in `UnifiedV1`).
-    pub survival_nar_pt: f64,
 
     // --- §2.2 Stroke roles ---
     /// Axis spines and tick marks stroke width (`1.0 pt`).
@@ -126,13 +104,13 @@ pub struct ResolvedFigureStyle {
     pub reference_pt: f64,
     /// Gridlines when enabled (`0.5 pt`).
     pub grid_pt: f64,
-    /// Arrow annotations and PCA loading vectors (`1.0 pt` in `UnifiedV1`; `1.25`/`1.35 pt` in `LegacyV1`).
+    /// Arrow annotations and PCA loading vectors (`1.0 pt` in `UnifiedV1`).
     pub arrow_pt: f64,
-    /// Plain leader lines tying displaced labels to points (`0.5 pt` in `UnifiedV1`; `0.65 pt` in `LegacyV1`).
+    /// Plain leader lines tying displaced labels to points (`0.5 pt` in `UnifiedV1`).
     pub leader_pt: f64,
-    /// Annotation/legend/box border stroke (`0.8 pt` in `LegacyV1`; `0.75 pt` in `UnifiedV1`).
+    /// Annotation/legend/box border stroke (`0.75 pt` in `UnifiedV1`).
     pub border_pt: f64,
-    /// Secondary histogram/step outline stroke (`1.6 pt` in `LegacyV1`; `data_line_pt` in `UnifiedV1`).
+    /// Secondary histogram/step outline stroke (`data_line_pt` in `UnifiedV1`).
     pub step_outline_pt: f64,
 
     // --- §2.3 Markers and spacing ---
@@ -167,16 +145,6 @@ pub const UNIFIED_V1_STYLE: ResolvedFigureStyle = ResolvedFigureStyle {
     fit_summary_pt: 8.5,
     fit_summary_min_pt: 7.0,
     preflight_floor_pt: 5.0,
-    threshold_label_pt: 8.5,
-    colorbar_title_pt: 10.0,
-    colorbar_tick_pt: 7.5,
-    donut_center_pt: 8.5,
-    roc_auc_pt: 8.5,
-    forest_label_pt: 8.5,
-    pca_loading_label_pt: 8.5,
-    pca_obs_label_pt: 7.5,
-    heatmap_header_pt: 7.5,
-    survival_nar_pt: 7.5,
     axis_pt: 1.0,
     tick_length_pt: 4.0,
     error_bar_pt: 1.0,
@@ -201,89 +169,10 @@ pub const UNIFIED_V1_STYLE: ResolvedFigureStyle = ResolvedFigureStyle {
     spacing_xl_pt: 12.0,
 };
 
-/// Base `LegacyV1` style shared across pre-refactor schema-v11 graph families (`F2.11`).
-const LEGACY_V1_BASE: ResolvedFigureStyle = ResolvedFigureStyle {
-    profile: FigureStyleProfile::LegacyV1,
-    title_pt: 12.0,
-    axis_title_pt: 10.0,
-    tick_pt: 8.5,
-    legend_pt: 8.5,
-    annotation_pt: 8.5,
-    dense_pt: 7.5,
-    badge_pt: 11.5,
-    fit_summary_pt: 8.0,
-    fit_summary_min_pt: 7.0,
-    preflight_floor_pt: 5.0,
-    threshold_label_pt: 8.0,
-    colorbar_title_pt: 8.0,
-    colorbar_tick_pt: 7.5,
-    donut_center_pt: 9.5,
-    roc_auc_pt: 9.0,
-    forest_label_pt: 8.0,
-    pca_loading_label_pt: 8.2,
-    pca_obs_label_pt: 7.0,
-    heatmap_header_pt: 7.0,
-    survival_nar_pt: 8.0,
-    axis_pt: 1.0,
-    tick_length_pt: 4.0,
-    error_bar_pt: 1.0,
-    error_cap_width_pt: 4.0,
-    error_bar_dash: curvebook_palette::LineDashStyle::Solid,
-    data_line_pt: 1.0,
-    fit_curve_pt: 1.5,
-    fit_curve_pt_explicit: false,
-    reference_pt: 0.75,
-    grid_pt: 0.5,
-    arrow_pt: 1.25,
-    leader_pt: 0.65,
-    border_pt: 0.8,
-    step_outline_pt: 1.6,
-    marker_diameter_pt: 5.0,
-    marker_outline_pt: 1.0,
-    marker_shape_cycle: ResolvedMarkerShapeCycle::DEFAULT,
-    spacing_xs_pt: 2.0,
-    spacing_sm_pt: 4.0,
-    spacing_md_pt: 6.0,
-    spacing_lg_pt: 8.0,
-    spacing_xl_pt: 12.0,
-};
-
-/// Frozen pre-refactor `LegacyV1` style values captured family by family before literal removal (`F2.11`).
-#[must_use]
-pub const fn legacy_figure_style_for_family(kind: GraphKind) -> ResolvedFigureStyle {
-    match kind {
-        GraphKind::Xy => ResolvedFigureStyle { data_line_pt: 1.5, ..LEGACY_V1_BASE },
-        GraphKind::Column | GraphKind::Grouped => LEGACY_V1_BASE,
-        GraphKind::Contingency => LEGACY_V1_BASE,
-        GraphKind::PartsOfWhole => ResolvedFigureStyle { tick_pt: 8.0, axis_pt: 0.9, data_line_pt: 0.9, ..LEGACY_V1_BASE },
-        GraphKind::Survival => ResolvedFigureStyle { data_line_pt: 1.8, ..LEGACY_V1_BASE },
-        GraphKind::Histogram => ResolvedFigureStyle { data_line_pt: 0.9, fit_curve_pt: 1.8, step_outline_pt: 1.6, ..LEGACY_V1_BASE },
-        GraphKind::MultipleVariables => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => ResolvedFigureStyle { arrow_pt: 1.35, legend_pt: 7.5, ..LEGACY_V1_BASE },
-        GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram | DiagnosticPlotKind::GapStatisticPlot) => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve) => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot) => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap) => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(DiagnosticPlotKind::Volcano | DiagnosticPlotKind::BlandAltman) => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(
-            DiagnosticPlotKind::ResidualPlot
-            | DiagnosticPlotKind::NormalQqPlot
-            | DiagnosticPlotKind::HomoscedasticityPlot
-            | DiagnosticPlotKind::ActualVsPredictedPlot
-            | DiagnosticPlotKind::ResidualVsRowPlot
-            | DiagnosticPlotKind::LognormalQqPlot
-            | DiagnosticPlotKind::EstimationPlot,
-        ) => LEGACY_V1_BASE,
-    }
-}
-
 /// Resolve the layout-level figure style for a [`ProjectDocument`].
 #[must_use]
 pub fn resolve_layout_figure_style(doc: &ProjectDocument) -> ResolvedFigureStyle {
-    let mut resolved = match doc.figure_style.as_ref().map(|s| s.profile) {
-        Some(FigureStyleProfile::UnifiedV1) => UNIFIED_V1_STYLE,
-        Some(FigureStyleProfile::LegacyV1) | None => LEGACY_V1_BASE,
-    };
+    let mut resolved = UNIFIED_V1_STYLE;
     if let Some(proj) = &doc.figure_style {
         resolved.apply_overrides(proj);
     }
@@ -294,10 +183,7 @@ pub fn resolve_layout_figure_style(doc: &ProjectDocument) -> ResolvedFigureStyle
 /// cascade: built-in profile -> `doc.figure_style` -> `graph.figure_style`.
 #[must_use]
 pub fn resolve_figure_style(doc: &ProjectDocument, graph: &GraphSpec) -> ResolvedFigureStyle {
-    let mut resolved = match graph.figure_style.profile {
-        FigureStyleProfile::UnifiedV1 => UNIFIED_V1_STYLE,
-        FigureStyleProfile::LegacyV1 => legacy_figure_style_for_family(graph.kind),
-    };
+    let mut resolved = UNIFIED_V1_STYLE;
     if let Some(proj) = &doc.figure_style {
         resolved.apply_overrides(proj);
     }
@@ -314,11 +200,9 @@ impl ResolvedFigureStyle {
         }
         if let Some(v) = tr.axis_title_pt {
             self.axis_title_pt = v;
-            self.colorbar_title_pt = v;
         }
         if let Some(v) = tr.tick_pt {
             self.tick_pt = v;
-            self.forest_label_pt = v;
         }
         if let Some(v) = tr.legend_pt {
             self.legend_pt = v;
@@ -326,17 +210,9 @@ impl ResolvedFigureStyle {
         if let Some(v) = tr.annotation_pt {
             self.annotation_pt = v;
             self.fit_summary_pt = v;
-            self.threshold_label_pt = v;
-            self.donut_center_pt = v;
-            self.roc_auc_pt = v;
-            self.pca_loading_label_pt = v;
         }
         if let Some(v) = tr.dense_pt {
             self.dense_pt = v;
-            self.colorbar_tick_pt = v;
-            self.pca_obs_label_pt = v;
-            self.heatmap_header_pt = v;
-            self.survival_nar_pt = v;
         }
         if let Some(v) = tr.badge_pt {
             self.badge_pt = v;
@@ -507,7 +383,7 @@ impl From<ResolvedFigureStyle> for FigureTypography {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use curvebook_doc::figure_style_defaults;
+    use curvebook_doc::{DiagnosticPlotKind, GraphKind, figure_style_defaults};
 
     #[test]
     fn doc_defaults_match_chart_resolved_style_for_all_families() {
@@ -538,36 +414,33 @@ mod tests {
             GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot),
         ];
 
+        let chart = UNIFIED_V1_STYLE;
         for kind in all_kinds {
-            for (profile, chart) in
-                [(FigureStyleProfile::UnifiedV1, UNIFIED_V1_STYLE), (FigureStyleProfile::LegacyV1, legacy_figure_style_for_family(kind))]
-            {
-                let doc = figure_style_defaults(profile, kind);
-                assert_eq!(doc.title_pt, chart.title_pt);
-                assert_eq!(doc.axis_title_pt, chart.axis_title_pt);
-                assert_eq!(doc.tick_pt, chart.tick_pt);
-                assert_eq!(doc.legend_pt, chart.legend_pt);
-                assert_eq!(doc.annotation_pt, chart.annotation_pt);
-                assert_eq!(doc.dense_pt, chart.dense_pt);
-                assert_eq!(doc.badge_pt, chart.badge_pt);
-                assert_eq!(doc.axis_pt, chart.axis_pt);
-                assert_eq!(doc.tick_length_pt, chart.tick_length_pt);
-                assert_eq!(doc.error_bar_pt, chart.error_bar_pt);
-                assert_eq!(doc.error_cap_width_pt, chart.error_cap_width_pt);
-                assert_eq!(doc.data_line_pt, chart.data_line_pt);
-                assert_eq!(doc.fit_curve_pt, chart.fit_curve_pt);
-                assert_eq!(doc.reference_pt, chart.reference_pt);
-                assert_eq!(doc.grid_pt, chart.grid_pt);
-                assert_eq!(doc.arrow_pt, chart.arrow_pt);
-                assert_eq!(doc.leader_pt, chart.leader_pt);
-                assert_eq!(doc.marker_diameter_pt, chart.marker_diameter_pt);
-                assert_eq!(doc.marker_outline_pt, chart.marker_outline_pt);
-                assert_eq!(doc.spacing_xs_pt, chart.spacing_xs_pt);
-                assert_eq!(doc.spacing_sm_pt, chart.spacing_sm_pt);
-                assert_eq!(doc.spacing_md_pt, chart.spacing_md_pt);
-                assert_eq!(doc.spacing_lg_pt, chart.spacing_lg_pt);
-                assert_eq!(doc.spacing_xl_pt, chart.spacing_xl_pt);
-            }
+            let doc = figure_style_defaults(FigureStyleProfile::UnifiedV1, kind);
+            assert_eq!(doc.title_pt, chart.title_pt);
+            assert_eq!(doc.axis_title_pt, chart.axis_title_pt);
+            assert_eq!(doc.tick_pt, chart.tick_pt);
+            assert_eq!(doc.legend_pt, chart.legend_pt);
+            assert_eq!(doc.annotation_pt, chart.annotation_pt);
+            assert_eq!(doc.dense_pt, chart.dense_pt);
+            assert_eq!(doc.badge_pt, chart.badge_pt);
+            assert_eq!(doc.axis_pt, chart.axis_pt);
+            assert_eq!(doc.tick_length_pt, chart.tick_length_pt);
+            assert_eq!(doc.error_bar_pt, chart.error_bar_pt);
+            assert_eq!(doc.error_cap_width_pt, chart.error_cap_width_pt);
+            assert_eq!(doc.data_line_pt, chart.data_line_pt);
+            assert_eq!(doc.fit_curve_pt, chart.fit_curve_pt);
+            assert_eq!(doc.reference_pt, chart.reference_pt);
+            assert_eq!(doc.grid_pt, chart.grid_pt);
+            assert_eq!(doc.arrow_pt, chart.arrow_pt);
+            assert_eq!(doc.leader_pt, chart.leader_pt);
+            assert_eq!(doc.marker_diameter_pt, chart.marker_diameter_pt);
+            assert_eq!(doc.marker_outline_pt, chart.marker_outline_pt);
+            assert_eq!(doc.spacing_xs_pt, chart.spacing_xs_pt);
+            assert_eq!(doc.spacing_sm_pt, chart.spacing_sm_pt);
+            assert_eq!(doc.spacing_md_pt, chart.spacing_md_pt);
+            assert_eq!(doc.spacing_lg_pt, chart.spacing_lg_pt);
+            assert_eq!(doc.spacing_xl_pt, chart.spacing_xl_pt);
         }
     }
 

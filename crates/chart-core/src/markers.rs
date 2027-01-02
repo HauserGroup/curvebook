@@ -1,6 +1,5 @@
 //! Canonical scientific marker shapes, fill modes, and shared ellipse/polygon geometry.
 
-use curvebook_doc::FigureStyleProfile;
 use curvebook_math::SafeClamp;
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle};
 
@@ -9,8 +8,6 @@ use crate::scene::{FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, 
 const ELLIPSE_KAPPA: f64 = 0.552_284_749_830_793_6;
 /// Exact `sqrt(3) / 2` for equal-area equilateral triangle and hexagon geometry (`F2.5`).
 const SQRT_3_OVER_2: f64 = 0.866_025_403_784_438_6;
-/// Legacy `sqrt(3) / 2` literal preserved for `F2.11` scene equivalence.
-const LEGACY_TRIANGLE_HALF_BASE: f64 = 0.866_025;
 /// `sqrt(pi / 4)` so a square of half-side `r * SCALE` has area `pi * r^2`.
 const EQUAL_AREA_SQUARE_SCALE: f64 = 0.886_226_925_452_757_9;
 /// `sqrt(4 * pi / (3 * sqrt(3)))` so an equilateral triangle of circumradius `r * SCALE` has area `pi * r^2`.
@@ -37,40 +34,16 @@ const OPEN_MIN_CENTERLINE_RATIO: f64 = 0.35;
 /// Absolute floor on the inset centerline radius in points (`R41.3`).
 const OPEN_MIN_CENTERLINE_PT: f64 = 0.25;
 
-/// Marker polygon sizing mode (`F2.5`, `F2.11`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MarkerSizingMode {
-    /// Scale filled polygon markers so their visual area equals the circle's `π r²` (`UnifiedV1`).
-    #[default]
-    EqualArea,
-    /// Inscribe every shape in `±r` to preserve pre-`R24.5` saved figure geometry (`LegacyV1`).
-    LegacyInscribed,
-}
-
-impl MarkerSizingMode {
-    /// Select the canonical marker sizing mode for a resolved [`FigureStyleProfile`].
-    #[must_use]
-    pub const fn from_profile(profile: FigureStyleProfile) -> Self {
-        match profile {
-            FigureStyleProfile::UnifiedV1 => Self::EqualArea,
-            FigureStyleProfile::LegacyV1 => Self::LegacyInscribed,
-        }
-    }
-}
-
-/// Effective outer radius of `shape` for nominal circle radius `r` under `mode`.
+/// Effective equal-area outer radius of `shape` for nominal circle radius `r` (`F2.5`).
 #[must_use]
-pub fn marker_effective_radius(r: f64, shape: MarkerShape, mode: MarkerSizingMode) -> f64 {
-    match mode {
-        MarkerSizingMode::LegacyInscribed => r,
-        MarkerSizingMode::EqualArea => match shape {
-            MarkerShape::Square => r * EQUAL_AREA_SQUARE_SCALE,
-            MarkerShape::TriangleUp | MarkerShape::TriangleDown => r * EQUAL_AREA_TRIANGLE_SCALE,
-            MarkerShape::Diamond => r * EQUAL_AREA_DIAMOND_SCALE,
-            MarkerShape::Hexagon => r * EQUAL_AREA_HEXAGON_SCALE,
-            MarkerShape::Star => r * EQUAL_AREA_STAR_SCALE,
-            MarkerShape::Circle | MarkerShape::Cross | MarkerShape::Plus | MarkerShape::HorizontalBar | MarkerShape::VerticalBar => r,
-        },
+pub fn marker_effective_radius(r: f64, shape: MarkerShape) -> f64 {
+    match shape {
+        MarkerShape::Square => r * EQUAL_AREA_SQUARE_SCALE,
+        MarkerShape::TriangleUp | MarkerShape::TriangleDown => r * EQUAL_AREA_TRIANGLE_SCALE,
+        MarkerShape::Diamond => r * EQUAL_AREA_DIAMOND_SCALE,
+        MarkerShape::Hexagon => r * EQUAL_AREA_HEXAGON_SCALE,
+        MarkerShape::Star => r * EQUAL_AREA_STAR_SCALE,
+        MarkerShape::Circle | MarkerShape::Cross | MarkerShape::Plus | MarkerShape::HorizontalBar | MarkerShape::VerticalBar => r,
     }
 }
 
@@ -119,32 +92,17 @@ pub fn intersect_rects(a: RectPt, b: RectPt) -> RectPt {
 /// `center` with nominal circle radius `radius`, using equal-area filled polygon scaling (`F2.5`).
 #[must_use]
 pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Path2D {
-    build_marker_path_with_mode(center, radius, shape, MarkerSizingMode::EqualArea)
-}
-
-/// Build the canonical [`Path2D`] geometry for any of the 11 [`MarkerShape`] variants centered at
-/// `center` with nominal circle radius `radius` under an explicit [`MarkerSizingMode`] (`F2.5`, `F2.11`).
-#[must_use]
-pub fn build_marker_path_with_mode(center: PointPt, radius: f64, shape: MarkerShape, mode: MarkerSizingMode) -> Path2D {
     if !center.x.is_finite() || !center.y.is_finite() {
         return Path2D::new();
     }
     let base_r = if radius.is_finite() { radius.max(0.5) } else { 0.5 };
-    let r = marker_effective_radius(base_r, shape, mode);
-    let tri_hb = match mode {
-        MarkerSizingMode::EqualArea => SQRT_3_OVER_2,
-        MarkerSizingMode::LegacyInscribed => LEGACY_TRIANGLE_HALF_BASE,
-    };
-    build_marker_path_at_radius_with_tri_hb(center, r, shape, tri_hb)
+    let r = marker_effective_radius(base_r, shape);
+    build_marker_path_at_radius(center, r, shape)
 }
 
 /// Build marker [`Path2D`] geometry directly at an already-computed effective radius `eff_r`
 /// without re-clamping to the public `0.5 pt` nominal floor (`R41.3`).
 fn build_marker_path_at_radius(center: PointPt, eff_r: f64, shape: MarkerShape) -> Path2D {
-    build_marker_path_at_radius_with_tri_hb(center, eff_r, shape, SQRT_3_OVER_2)
-}
-
-fn build_marker_path_at_radius_with_tri_hb(center: PointPt, eff_r: f64, shape: MarkerShape, tri_hb: f64) -> Path2D {
     if !center.x.is_finite() || !center.y.is_finite() || !eff_r.is_finite() {
         return Path2D::new();
     }
@@ -155,13 +113,13 @@ fn build_marker_path_at_radius_with_tri_hb(center: PointPt, eff_r: f64, shape: M
         MarkerShape::Square => Path2D::rect(RectPt::new(c.x - r, c.y - r, 2.0 * r, 2.0 * r)),
         MarkerShape::TriangleUp => Path2D::polygon(&[
             PointPt::new(c.x, c.y - r),
-            PointPt::new(c.x + tri_hb * r, c.y + 0.5 * r),
-            PointPt::new(c.x - tri_hb * r, c.y + 0.5 * r),
+            PointPt::new(c.x + SQRT_3_OVER_2 * r, c.y + 0.5 * r),
+            PointPt::new(c.x - SQRT_3_OVER_2 * r, c.y + 0.5 * r),
         ]),
         MarkerShape::TriangleDown => Path2D::polygon(&[
             PointPt::new(c.x, c.y + r),
-            PointPt::new(c.x + tri_hb * r, c.y - 0.5 * r),
-            PointPt::new(c.x - tri_hb * r, c.y - 0.5 * r),
+            PointPt::new(c.x + SQRT_3_OVER_2 * r, c.y - 0.5 * r),
+            PointPt::new(c.x - SQRT_3_OVER_2 * r, c.y - 0.5 * r),
         ]),
         MarkerShape::Diamond => {
             Path2D::polygon(&[PointPt::new(c.x, c.y - r), PointPt::new(c.x + r, c.y), PointPt::new(c.x, c.y + r), PointPt::new(c.x - r, c.y)])
@@ -208,7 +166,7 @@ fn build_marker_path_at_radius_with_tri_hb(center: PointPt, eff_r: f64, shape: M
 }
 
 /// Compute optically compensated `(open_eff_r, adj_sw)` for a closed [`MarkerFillMode::Open`]
-/// marker under [`MarkerSizingMode::EqualArea`] (`R41.3`).
+/// equal-area marker (`R41.3`).
 ///
 /// A hollow marker stroked along the equal-area centerline blooms outward by `+0.5 * stroke_w`
 /// while looking visually lighter at small diameters (`3–5 pt`). Applying a smooth, bounded small-size
@@ -228,31 +186,19 @@ fn open_marker_compensation(size_pt: f64, eff_r: f64, raw_sw: f64) -> (f64, f64)
     (open_eff_r, adj_sw)
 }
 
-/// Emit any of the 11 [`MarkerShape`]s and 6 [`MarkerFillMode`]s at `center`, preserving and
-/// intersecting any incoming `clip` rectangle for semi-filled markers.
+/// Emit any of the 11 [`MarkerShape`]s and 6 [`MarkerFillMode`]s at `center` using equal-area
+/// scaling (`F2.5`), preserving and intersecting any incoming `clip` rectangle for semi-filled markers.
 pub fn emit_marker(primitives: &mut Vec<ScenePrimitive>, center: PointPt, style: &MarkerStyle, clip: Option<RectPt>) {
-    emit_marker_with_mode(primitives, center, style, clip, MarkerSizingMode::EqualArea);
-}
-
-/// Emit any of the 11 [`MarkerShape`]s and 6 [`MarkerFillMode`]s at `center` using an explicit
-/// [`MarkerSizingMode`], preserving and intersecting any incoming `clip` rectangle.
-pub fn emit_marker_with_mode(
-    primitives: &mut Vec<ScenePrimitive>,
-    center: PointPt,
-    style: &MarkerStyle,
-    clip: Option<RectPt>,
-    mode: MarkerSizingMode,
-) {
     if !center.x.is_finite() || !center.y.is_finite() {
         return;
     }
     let base_r = if style.size_pt.is_finite() { (style.size_pt * 0.5).max(0.5) } else { 0.5 };
-    let eff_r = marker_effective_radius(base_r, style.shape, mode);
+    let eff_r = marker_effective_radius(base_r, style.shape);
     let safe_stroke_w = if style.stroke_width_pt.is_finite() { style.stroke_width_pt } else { 0.0 };
     let stroke = (safe_stroke_w > 0.0).then(|| StrokePaint::solid(style.stroke_color, safe_stroke_w));
 
     if is_open_stroke_shape(style.shape) {
-        let path = build_marker_path_with_mode(center, base_r, style.shape, mode);
+        let path = build_marker_path(center, base_r, style.shape);
         let line_stroke = Some(StrokePaint::solid(style.stroke_color, safe_stroke_w.max(1.0)));
         primitives.push(ScenePrimitive::Path { path, fill: None, stroke: line_stroke, clip });
         return;
@@ -260,27 +206,17 @@ pub fn emit_marker_with_mode(
 
     match style.fill_mode {
         MarkerFillMode::Filled => {
-            let path = build_marker_path_with_mode(center, base_r, style.shape, mode);
+            let path = build_marker_path(center, base_r, style.shape);
             primitives.push(ScenePrimitive::Path { path, fill: Some(FillPaint::solid(style.fill_color)), stroke, clip });
         }
         MarkerFillMode::Open => {
-            if mode == MarkerSizingMode::EqualArea {
-                let raw_sw = if safe_stroke_w > 0.0 { safe_stroke_w } else { 1.0 };
-                let (open_eff_r, adj_sw) = open_marker_compensation(style.size_pt, eff_r, raw_sw);
-                let path = build_marker_path_at_radius(center, open_eff_r, style.shape);
-                primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(StrokePaint::solid(style.stroke_color, adj_sw)), clip });
-            } else {
-                let path = build_marker_path_with_mode(center, base_r, style.shape, mode);
-                primitives.push(ScenePrimitive::Path {
-                    path,
-                    fill: None,
-                    stroke: stroke.or_else(|| Some(StrokePaint::solid(style.stroke_color, 1.0))),
-                    clip,
-                });
-            }
+            let raw_sw = if safe_stroke_w > 0.0 { safe_stroke_w } else { 1.0 };
+            let (open_eff_r, adj_sw) = open_marker_compensation(style.size_pt, eff_r, raw_sw);
+            let path = build_marker_path_at_radius(center, open_eff_r, style.shape);
+            primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(StrokePaint::solid(style.stroke_color, adj_sw)), clip });
         }
         MarkerFillMode::SemiFilledTop | MarkerFillMode::SemiFilledBottom | MarkerFillMode::SemiFilledLeft | MarkerFillMode::SemiFilledRight => {
-            let path = build_marker_path_with_mode(center, base_r, style.shape, mode);
+            let path = build_marker_path(center, base_r, style.shape);
             let half_rect = semi_fill_rect(center, eff_r, style.fill_mode);
             let combined_clip = clip.map_or(half_rect, |c| intersect_rects(c, half_rect));
             primitives.push(ScenePrimitive::Path {
@@ -318,7 +254,7 @@ fn semi_fill_rect(center: PointPt, r: f64, mode: MarkerFillMode) -> RectPt {
 mod tests {
     use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 
-    use super::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
+    use super::{build_marker_path, emit_marker, marker_effective_radius};
     use crate::scene::{Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 
     const CLOSED_SHAPES: [MarkerShape; 7] = [
@@ -477,7 +413,7 @@ mod tests {
 
         for shape in CLOSED_SHAPES {
             for &size_pt in &sizes {
-                let eff_r = marker_effective_radius((size_pt * 0.5).max(0.5), shape, MarkerSizingMode::EqualArea);
+                let eff_r = marker_effective_radius((size_pt * 0.5).max(0.5), shape);
                 let filled_style = MarkerStyle {
                     shape,
                     size_pt,
@@ -487,7 +423,7 @@ mod tests {
                     stroke_width_pt: 0.0,
                 };
                 let mut filled_prims = Vec::new();
-                emit_marker_with_mode(&mut filled_prims, center, &filled_style, None, MarkerSizingMode::EqualArea);
+                emit_marker(&mut filled_prims, center, &filled_style, None);
                 assert_eq!(filled_prims.len(), 1);
                 let filled_r = match &filled_prims[0] {
                     ScenePrimitive::Path { path, .. } => measured_centerline_radius(path, center, shape),
@@ -506,7 +442,7 @@ mod tests {
                         stroke_width_pt: sw,
                     };
                     let mut open_prims = Vec::new();
-                    emit_marker_with_mode(&mut open_prims, center, &open_style, None, MarkerSizingMode::EqualArea);
+                    emit_marker(&mut open_prims, center, &open_style, None);
                     assert_eq!(open_prims.len(), 1);
                     let (open_path, open_stroke) = match &open_prims[0] {
                         ScenePrimitive::Path { path, fill: None, stroke: Some(s), .. } => (path, *s),
@@ -556,9 +492,9 @@ mod tests {
                         stroke_width_pt: sw,
                     };
                     let mut prims = Vec::new();
-                    emit_marker_with_mode(&mut prims, center, &style, None, MarkerSizingMode::EqualArea);
+                    emit_marker(&mut prims, center, &style, None);
                     assert_eq!(prims.len(), 1);
-                    let expected_path = build_marker_path_with_mode(center, (size_pt * 0.5).max(0.5), shape, MarkerSizingMode::EqualArea);
+                    let expected_path = build_marker_path(center, (size_pt * 0.5).max(0.5), shape);
                     let expected_stroke = StrokePaint::solid(style.stroke_color, sw.max(1.0));
                     assert_eq!(
                         prims[0],
@@ -584,7 +520,7 @@ mod tests {
                 stroke_width_pt: sw,
             };
             let mut prims = Vec::new();
-            emit_marker_with_mode(&mut prims, center, &style, None, MarkerSizingMode::EqualArea);
+            emit_marker(&mut prims, center, &style, None);
             match &prims[0] {
                 ScenePrimitive::Path { path, stroke: Some(s), .. } => (measured_centerline_radius(path, center, shape), s.width_pt),
                 other => panic!("expected stroked Path, got {other:?}"),
@@ -618,70 +554,6 @@ mod tests {
         let (tiny_r, tiny_sw) = stroke_at(MarkerShape::Square, 1.0, 1.0);
         assert!((tiny_sw - 1.0).abs() < 1e-12);
         assert!((tiny_r - 0.25).abs() < 1e-12, "expected 0.25 pt centerline floor, got {tiny_r}");
-    }
-
-    #[test]
-    fn legacy_inscribed_filled_and_semi_filled_markers_are_unchanged() {
-        let center = PointPt::new(30.0, 50.0);
-        let sizes: [f64; 6] = [2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
-        let semi_modes =
-            [MarkerFillMode::SemiFilledTop, MarkerFillMode::SemiFilledBottom, MarkerFillMode::SemiFilledLeft, MarkerFillMode::SemiFilledRight];
-
-        for shape in CLOSED_SHAPES {
-            for &size_pt in &sizes {
-                let base_r = (size_pt * 0.5).max(0.5);
-
-                // LegacyInscribed + Open must stay bit-for-bit identical to uncompensated geometry.
-                let legacy_style = MarkerStyle {
-                    shape,
-                    size_pt,
-                    fill_mode: MarkerFillMode::Open,
-                    fill_color: Rgba8::rgb(0, 114, 178),
-                    stroke_color: Rgba8::BLACK,
-                    stroke_width_pt: 0.8,
-                };
-                let mut legacy_prims = Vec::new();
-                emit_marker_with_mode(&mut legacy_prims, center, &legacy_style, None, MarkerSizingMode::LegacyInscribed);
-                assert_eq!(legacy_prims.len(), 1);
-                let expected_legacy_path = build_marker_path_with_mode(center, base_r, shape, MarkerSizingMode::LegacyInscribed);
-                assert_eq!(
-                    legacy_prims[0],
-                    ScenePrimitive::Path { path: expected_legacy_path, fill: None, stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.8)), clip: None }
-                );
-
-                // EqualArea + Filled must keep un-inset equal-area path and raw stroke.
-                let filled_style = MarkerStyle { fill_mode: MarkerFillMode::Filled, ..legacy_style };
-                let mut filled_prims = Vec::new();
-                emit_marker_with_mode(&mut filled_prims, center, &filled_style, None, MarkerSizingMode::EqualArea);
-                assert_eq!(filled_prims.len(), 1);
-                let expected_ea_path = build_marker_path_with_mode(center, base_r, shape, MarkerSizingMode::EqualArea);
-                if let ScenePrimitive::Path { path, fill: Some(_), stroke: Some(s), clip: None } = &filled_prims[0] {
-                    assert_eq!(*path, expected_ea_path);
-                    assert!((s.width_pt - 0.8).abs() < 1e-12);
-                } else {
-                    panic!("expected filled+stroked equal-area Path");
-                }
-
-                // EqualArea + SemiFilled* must keep un-inset equal-area paths and raw outline stroke.
-                for semi_mode in semi_modes {
-                    let semi_style = MarkerStyle { fill_mode: semi_mode, ..legacy_style };
-                    let mut semi_prims = Vec::new();
-                    emit_marker_with_mode(&mut semi_prims, center, &semi_style, None, MarkerSizingMode::EqualArea);
-                    assert_eq!(semi_prims.len(), 2);
-                    if let ScenePrimitive::Path { path: fill_path, fill: Some(_), stroke: None, clip: Some(_) } = &semi_prims[0] {
-                        assert_eq!(*fill_path, expected_ea_path);
-                    } else {
-                        panic!("expected clipped fill primitive for {semi_mode:?}");
-                    }
-                    if let ScenePrimitive::Path { path: stroke_path, fill: None, stroke: Some(s), clip: None } = &semi_prims[1] {
-                        assert_eq!(*stroke_path, expected_ea_path);
-                        assert!((s.width_pt - 0.8).abs() < 1e-12);
-                    } else {
-                        panic!("expected outline stroke primitive for {semi_mode:?}");
-                    }
-                }
-            }
-        }
     }
 
     #[test]

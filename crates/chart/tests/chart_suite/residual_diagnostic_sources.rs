@@ -196,7 +196,7 @@ fn linked_diagnostic_coordinates_drive_all_four_residual_plots_and_qq_identity_l
 }
 
 #[test]
-fn weighted_residuals_and_omitted_rows_respect_legacy_v1_and_rerank_qq_subsets() -> TestResult {
+fn weighted_residuals_and_omitted_rows_rerank_qq_subsets() -> TestResult {
     use curvebook_doc::{FigureStyleProfile, ResultCell, ResultTabKind};
 
     let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
@@ -252,19 +252,6 @@ fn weighted_residuals_and_omitted_rows_respect_legacy_v1_and_rerank_qq_subsets()
     assert_eq!(sc_qq_u.plotted_points.len(), 6);
     assert!(sc_qq_u.warnings.iter().any(|w| w.code == "diagnostic_rows_omitted"), "warnings: {:?}", sc_qq_u.warnings);
     assert!(plain_texts(&sc_qq_u).iter().any(|t| t == "Weighted Residual Quantiles"), "texts: {:?}", plain_texts(&sc_qq_u));
-
-    // LegacyV1 keeps raw Residual scale and raw "Residual" / "Residual Quantiles" titles (F2.11).
-    let mut g_legacy = linked_diag_graph("g-w-legacy", &ds, &fit_w.id, DiagnosticPlotKind::ResidualPlot);
-    g_legacy.spec.y_axis.title = String::from("Y");
-    g_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let sc_l = compile_graph(&g_legacy, &doc)?;
-    assert_eq!(sc_l.plotted_points.len(), 6);
-    assert!(plain_texts(&sc_l).iter().any(|t| t == "Residual"), "LegacyV1 must stay on raw Residual: {:?}", plain_texts(&sc_l));
-    assert!(
-        sc_l.plotted_points.iter().any(|p| p.value_summary.contains("-2")),
-        "LegacyV1 must plot raw residual -2: {:?}",
-        sc_l.plotted_points.iter().map(|p| &p.value_summary).collect::<Vec<_>>()
-    );
     Ok(())
 }
 

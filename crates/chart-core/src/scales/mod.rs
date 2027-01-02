@@ -36,12 +36,11 @@ pub use colorbar::{
 };
 pub use dispersion::{
     SeriesDispersionEntry, collect_graph_dispersion_labels, collect_series_dispersion_entries, dispersion_caption_for_graph, error_bar_metric_label,
-    format_per_series_dispersion_detail, legacy_unlabelled_dispersion_preflight_issue, small_n_omission_note, whisker_method_label,
+    format_per_series_dispersion_detail, small_n_omission_note, whisker_method_label,
 };
 pub use legend_merge::merge_and_dedupe_legend_entries;
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
 pub use position::{DodgedSlot, deterministic_beeswarm_offsets, dodge_cluster_slots, dodge_contingency_bars, dodge_span_interval, stack_intervals};
-pub(crate) use segments::SampleAxisPolicy;
 #[doc(hidden)]
 pub use segments::sanitize_linear_range;
 pub use segments::{
@@ -427,7 +426,6 @@ mod tests {
             minor_ticks_per_interval: 0,
             auto_log_minor_ticks: true,
             zero_dose_anchor: false,
-            legacy_v1_axis_mode: false,
         };
         let policy = LocaleNumberPolicy::publication();
         let tick_cfg =
@@ -486,7 +484,7 @@ mod tests {
         let un_q1 = ex_map.unmap_coord(50.0, 0.0, 200.0).expect("unmap quarter coord");
         assert!((un_q1 - (-5e307)).abs() / 5e307 < 1e-9, "un_q1={un_q1:e}");
 
-        let (ext_ticks, ext_step, _) = compute_safe_linear_ticks(-1e308, 1e308, None, 6, false, &mut w_ext);
+        let (ext_ticks, ext_step, _) = compute_safe_linear_ticks(-1e308, 1e308, None, 6, &mut w_ext);
         assert!(ext_step.is_finite() && ext_step > 0.0 && ext_ticks.len() >= 2);
         assert!(ext_ticks.iter().all(|v| v.is_finite()));
         assert!(ext_ticks.iter().any(|&v| v < 0.0) && ext_ticks.iter().any(|&v| v > 0.0));
@@ -506,7 +504,6 @@ mod tests {
             minor_ticks_per_interval: 0,
             auto_log_minor_ticks: false,
             zero_dose_anchor: false,
-            legacy_v1_axis_mode: false,
         };
 
         // Ascending Linear, Log10, and Reciprocal: +inf -> span_end_pt, -inf/NaN -> span_start_pt.

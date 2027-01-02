@@ -4,8 +4,8 @@
 //! margin/grid foundation without circular module imports.
 
 use curvebook_doc::{
-    AspectMode, DataSheet, DiagnosticPlotKind, FigureStyleProfile, FramePreset, GraphKind, GraphSheet, GraphSpec, ProjectDocument, ResultCell,
-    ResultTab, SheetId, TableArchetype,
+    AspectMode, DataSheet, DiagnosticPlotKind, FramePreset, GraphKind, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultTab, SheetId,
+    TableArchetype,
 };
 use curvebook_math::AxisScale;
 use curvebook_text::{
@@ -83,10 +83,7 @@ pub(crate) fn resolve_style_for_spec(spec: &GraphSpec, doc: Option<&ProjectDocum
     if let Some(d) = doc {
         return crate::resolve_figure_style(d, spec);
     }
-    let mut style = match spec.figure_style.profile {
-        curvebook_doc::FigureStyleProfile::UnifiedV1 => crate::figure_style::UNIFIED_V1_STYLE,
-        curvebook_doc::FigureStyleProfile::LegacyV1 => crate::figure_style::legacy_figure_style_for_family(spec.kind),
-    };
+    let mut style = crate::figure_style::UNIFIED_V1_STYLE;
     style.apply_overrides(&spec.figure_style);
     style
 }
@@ -367,7 +364,6 @@ pub(crate) fn resolve_categorical_x_tick_layout(
     show_tick_labels: bool,
     mapped_ticks: &[(f64, &str)],
     tick_font_pt: f64,
-    legacy_v1: bool,
     typography: &ExportTypography,
 ) -> (f64, f64, f64) {
     if !show_tick_labels || mapped_ticks.is_empty() {
@@ -387,7 +383,7 @@ pub(crate) fn resolve_categorical_x_tick_layout(
     let max_desc = items.iter().map(|&(_, _, d)| d).fold(0.35 * tick_font_pt, f64::max);
     let mut eff_angle = if axis_angle_deg.is_finite() { axis_angle_deg } else { 0.0 };
 
-    if !legacy_v1 && eff_angle.abs() <= 1.0 && items.len() >= 2 {
+    if eff_angle.abs() <= 1.0 && items.len() >= 2 {
         let mut collides = false;
         let mut min_dx = f64::INFINITY;
         for win in items.windows(2) {
@@ -450,9 +446,7 @@ pub(crate) fn mapped_categorical_x_margins_pt(
         return CategoricalXMarginNeeds::default();
     }
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let (eff_angle, drop_pt, name_pt) =
-        resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, mapped, style.tick_pt, legacy_v1, typography);
+    let (eff_angle, drop_pt, name_pt) = resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, mapped, style.tick_pt, typography);
     let (over_l, extra_right_pt, _) = measure_mapped_x_tick_margins_pt(mapped, plot_w, eff_angle, name_pt, typography);
     if eff_angle.abs() <= ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
         return CategoricalXMarginNeeds { extra_bottom_pt: 0.0, min_left_pt: if over_l > 0.0 { over_l + 2.0 } else { 0.0 }, extra_right_pt };
@@ -564,14 +558,11 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     max_y_w
 }
 
-/// Resolve the effective [`AspectMode`] for `spec`, honoring `LegacyV1` (`F2.11`) and defaulting
-/// `AspectMode::Auto` to 1:1 scaling on `PcaBiplot`, `RocCurve`, and `ActualVsPredictedPlot` under `UnifiedV1`.
-pub(crate) fn effective_aspect_mode(spec: &GraphSpec, profile: FigureStyleProfile, x_span_hint: Option<f64>, y_span_hint: Option<f64>) -> AspectMode {
+/// Resolve the effective [`AspectMode`] for `spec`, defaulting `AspectMode::Auto` to 1:1 scaling
+/// on `PcaBiplot`, `RocCurve`, and `ActualVsPredictedPlot`.
+pub(crate) fn effective_aspect_mode(spec: &GraphSpec, x_span_hint: Option<f64>, y_span_hint: Option<f64>) -> AspectMode {
     if spec.aspect_mode != AspectMode::Auto {
         return spec.aspect_mode;
-    }
-    if matches!(profile, FigureStyleProfile::LegacyV1) {
-        return AspectMode::Auto;
     }
     match spec.kind {
         GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot | DiagnosticPlotKind::ActualVsPredictedPlot) => {

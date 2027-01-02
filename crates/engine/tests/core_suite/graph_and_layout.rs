@@ -8,9 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph, compile_layout};
-use curvebook_doc::{
-    AxisScale, AxisSegment, AxisSlot, FigureStyle, FigureStyleProfile, GraphAxisScale, PartsOfWholeTable, PointStyleOverride, SizePt,
-};
+use curvebook_doc::{AxisScale, AxisSegment, AxisSlot, FigureStyleProfile, GraphAxisScale, PointStyleOverride, SizePt};
 use curvebook_engine::dag::{self, recalculate_project};
 use curvebook_format::{FormatError, detect_dependency_cycles};
 use curvebook_palette::{LineDashStyle, PaletteId, Rgba8};
@@ -2386,85 +2384,6 @@ fn comparison_brackets_dedup_two_way_simple_effects_and_retarget_warnings() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn graph_update_figure_style_single_batch_and_undo() {
-    let ds = xy_sheet("xy-fs", "Dose Response", "Dose", &[1.0, 2.0, 3.0], &[("Resp", &[2.0, 4.0, 6.0])]);
-    let mut doc = ProjectDocument::new("FigureStyle Upgrade").unwrap();
-    doc.add_data_sheet(ds.clone()).unwrap();
-    add_result(&mut doc, "res-fit", "xy-fs", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()));
-
-    let g_unified = GraphSheet::new_uninitialized_for_data("g-new", &ds).unwrap();
-    let mut leg1 = GraphSheet::new_uninitialized_for_data("g-leg-1", &ds).unwrap();
-    leg1.spec.figure_style = FigureStyle::legacy_v1();
-    leg1.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
-    let mut cld1 = CompactLetterDisplaySpec::new(SheetId::new("res-fit"));
-    cld1.font_size_pt = 9.5;
-    leg1.spec.compact_letter_display = Some(cld1);
-    leg1.spec.annotations.push(GraphAnnotation::ModelEquation {
-        result_sheet_id: SheetId::new("res-fit"),
-        data_set_index: 0,
-        mode: EquationDisplayMode::Substituted,
-        bounds_pt: RectPt::new(40.0, 40.0, 120.0, 30.0),
-        font_size_pt: 10.0,
-        bordered: false,
-    });
-    if let Some(eb) = leg1.spec.series[0].y_error_bars.as_mut() {
-        eb.stroke_width_pt = Some(1.75);
-        eb.cap_width_pt = Some(4.0);
-    }
-    let mut leg2 = GraphSheet::new_uninitialized_for_data("g-leg-2", &ds).unwrap();
-    leg2.spec.figure_style = FigureStyle::legacy_v1();
-    leg2.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
-    let mut cld2 = CompactLetterDisplaySpec::new(SheetId::new("res-fit"));
-    cld2.font_size_pt = 11.0;
-    leg2.spec.compact_letter_display = Some(cld2);
-    for g in [g_unified, leg1, leg2] {
-        doc.add_graph_sheet(g).unwrap();
-    }
-
-    let mut s = Session::from_document(doc);
-    let out1 = ok_cmd(&mut s, "graph.updateFigureStyle", json!({ "sheet_id": "g-leg-1" }));
-    assert!(out1.mutated && out1.payload["updated_sheet_ids"] == json!(["g-leg-1"]) && out1.payload["preserved_override_count"] == json!(1));
-    let g1 = gs(&s, "g-leg-1");
-    assert_eq!(
-        (
-            g1.spec.figure_style.profile,
-            g1.spec.compact_letter_display.as_ref().unwrap().font_size_pt,
-            g1.spec.series[0].y_error_bars.as_ref().unwrap().stroke_width_pt,
-            gs(&s, "g-leg-2").spec.figure_style.profile
-        ),
-        (FigureStyleProfile::UnifiedV1, 8.5, Some(1.75), FigureStyleProfile::LegacyV1)
-    );
-    assert!(matches!(g1.spec.annotations[0], GraphAnnotation::ModelEquation { font_size_pt, .. } if (font_size_pt - 8.5).abs() < 1e-9));
-
-    undo(&mut s);
-    assert_eq!(
-        (gs(&s, "g-leg-1").spec.figure_style.profile, gs(&s, "g-leg-1").spec.compact_letter_display.as_ref().unwrap().font_size_pt),
-        (FigureStyleProfile::LegacyV1, 9.5)
-    );
-
-    let out_all = ok_cmd(&mut s, "graph.updateFigureStyle", json!({ "all_graphs": true }));
-    assert!(
-        out_all.mutated
-            && out_all.payload["updated_sheet_ids"] == json!(["g-leg-1", "g-leg-2"])
-            && out_all.payload["skipped_sheet_ids"] == json!(["g-new"])
-            && out_all.payload["preserved_override_count"] == json!(2)
-    );
-    assert_eq!(gs(&s, "g-leg-2").spec.compact_letter_display.as_ref().unwrap().font_size_pt, 11.0);
-
-    undo(&mut s);
-    assert_eq!(
-        (gs(&s, "g-leg-1").spec.figure_style.profile, gs(&s, "g-leg-2").spec.figure_style.profile),
-        (FigureStyleProfile::LegacyV1, FigureStyleProfile::LegacyV1)
-    );
-    redo(&mut s);
-    assert_eq!(
-        (gs(&s, "g-leg-1").spec.figure_style.profile, gs(&s, "g-leg-2").spec.figure_style.profile),
-        (FigureStyleProfile::UnifiedV1, FigureStyleProfile::UnifiedV1)
-    );
-    assert!(!ok_cmd(&mut s, "graph.updateFigureStyle", json!({ "all_graphs": true })).mutated);
-}
-
-#[test]
 fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() {
     // 1. Batch skips donor, atomic NotFound, & single undo.
     let mut sb = Session::from_document(seed_column_doc());
@@ -2616,40 +2535,19 @@ fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() 
         matches!(ov_spec.series[0].gdo, GraphicalDataObject::AlignedDotPlot { marker, .. } if marker.fill_color == Rgba8::rgba(255, 0, 128, 255))
     );
 
-    // 3. Inheritance carry-over & cross-family / mixed-profile materialisation.
+    // 3. Inheritance carry-over on UnifiedV1 graphs.
     let ds_col = seed_two_group_col("d-col");
-    let ds_xy = xy_sheet("d-xy", "XY", "X", &[1.0, 2.0, 3.0], &[("Y", &[2.0, 4.0, 6.0])]);
-    let ds_pow = DataSheet::new("d-pow", "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 3).unwrap())).unwrap();
     let mut doc2 = ProjectDocument::new("Inherit").unwrap();
-    for d in [&ds_col, &ds_xy, &ds_pow] {
-        doc2.add_data_sheet(d.clone()).unwrap();
-    }
+    doc2.add_data_sheet(ds_col.clone()).unwrap();
     let donor_u = GraphSheet::new_uninitialized_for_data("g-u-donor", &ds_col).unwrap();
     let mut target_u = GraphSheet::new_uninitialized_for_data("g-u-target", &ds_col).unwrap();
     target_u.spec.figure_style.type_roles.title_pt = Some(14.0);
-    let make_leg = |id: &str, d: &DataSheet| {
-        let mut g = GraphSheet::new_uninitialized_for_data(id, d).unwrap();
-        g.spec.figure_style = FigureStyle::legacy_v1();
-        g
-    };
-    for g in [donor_u, target_u, make_leg("g-leg-xy", &ds_xy), make_leg("g-leg-pow", &ds_pow), make_leg("g-leg-xy-2", &ds_xy)] {
+    for g in [donor_u, target_u] {
         doc2.add_graph_sheet(g).unwrap();
     }
     let mut s2 = Session::from_document(doc2);
     ok_cmd(&mut s2, "graph.applyStyleFrom", json!({ "sheet_id": "g-u-target", "donor_sheet_id": "g-u-donor" }));
     assert_eq!(gs(&s2, "g-u-target").spec.figure_style.type_roles.title_pt, None);
-    ok_cmd(&mut s2, "graph.applyStyleFrom", json!({ "sheet_id": "g-leg-xy", "donor_sheet_id": "g-u-donor" }));
-    let leg1 = &gs(&s2, "g-leg-xy").spec.figure_style;
-    assert_eq!(
-        (leg1.profile, leg1.stroke_roles.arrow_pt, leg1.stroke_roles.leader_pt, leg1.stroke_roles.data_line_pt, leg1.type_roles.tick_pt),
-        (FigureStyleProfile::LegacyV1, Some(1.0), Some(0.5), Some(1.0), None)
-    );
-    ok_cmd(&mut s2, "graph.applyStyleFrom", json!({ "sheet_id": "g-leg-xy-2", "donor_sheet_id": "g-leg-pow" }));
-    let leg2 = &gs(&s2, "g-leg-xy-2").spec.figure_style;
-    assert_eq!(
-        (leg2.profile, leg2.type_roles.tick_pt, leg2.stroke_roles.axis_pt, leg2.stroke_roles.data_line_pt, leg2.type_roles.title_pt),
-        (FigureStyleProfile::LegacyV1, Some(8.0), Some(0.9), Some(0.9), None)
-    );
 }
 
 #[test]

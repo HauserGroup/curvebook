@@ -3079,7 +3079,6 @@ fn fa_sec15_import_paste_tidy_pivot_graph_type_palette_unlink_and_result_copy() 
 fn fa_sec15_i18n_localization_quality_and_dead_scaffolding_removed() {
     for &loc in &LOCALES[1..] {
         assert!(!tr(loc, "menu.file.import_reshape").contains("Tidy Long"), "{loc} retained Tidy Long");
-        assert!(!tr(loc, "cmd.ui.result.applyRemediation").contains("QOL-7"), "{loc} leaked QOL-7");
     }
     for &loc in &["de", "es", "fr", "pt-BR", "it", "nl", "pl", "tr", "da"] {
         assert!(!tr(loc, "pw.section.sensitivity").contains("Alpha x Power"), "{loc} sensitivity");

@@ -728,7 +728,7 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
         lin.pairwise_comparisons.push(PairwiseComparisonRecord::unestimated((0, 1), ("A".into(), "B".into()), Some(1.0), 0.01, false, true));
         lin.checklist.push(ChecklistItem {
             assumption: "Stale item".into(),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: None,
             explanation: "Stale detail".into(),
             remediation: None,

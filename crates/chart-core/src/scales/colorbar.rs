@@ -300,12 +300,11 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
             });
         }
         _ => {
-            let clamp_last_slice = !matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
             let step_h = grad_rect.height / (COLORBAR_STEPS as f64);
             for i in 0..COLORBAR_STEPS {
                 let color = spec.ramp.sample(1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64));
                 let y = grad_rect.y + (i as f64) * step_h;
-                let h = if clamp_last_slice && i + 1 == COLORBAR_STEPS { (grad_rect.bottom() - y).max(0.5) } else { step_h + 0.5 };
+                let h = if i + 1 == COLORBAR_STEPS { (grad_rect.bottom() - y).max(0.5) } else { step_h + 0.5 };
                 scene.primitives.push(ScenePrimitive::Path {
                     path: Path2D::rect(RectPt::new(grad_rect.x, y, grad_rect.width, h)),
                     fill: Some(FillPaint::solid(color)),
@@ -350,16 +349,16 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
 
     if !title.trim().is_empty() {
         let title_rich = parse_markup(title);
-        let tm = measure_text_pt_with_typography(&title_rich, style.colorbar_title_pt, typography, None);
+        let tm = measure_text_pt_with_typography(&title_rich, style.axis_title_pt, typography, None);
         let half_w = tm.width_pt * 0.5;
         let tx = (bar_rect.x + bar_rect.width * 0.5).clamp_or_lo(half_w + 2.0, (scene.width_pt - half_w - 2.0).max(half_w + 2.0));
-        let min_ty = tm.ascent_pt.max(style.colorbar_title_pt * 0.85) + 1.0;
+        let min_ty = tm.ascent_pt.max(style.axis_title_pt * 0.85) + 1.0;
         let ty = (bar_rect.y - 5.0).max(min_ty).min((scene.height_pt - 2.0).max(min_ty));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: title_rich,
             anchor_pt: PointPt::new(tx, ty),
             anchor: TextAnchor::Middle,
-            font_size_pt: style.colorbar_title_pt,
+            font_size_pt: style.axis_title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -378,12 +377,12 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
     let candidates = colorbar_tick_candidates(scale, lo, hi, diverging_center);
     let max_tick_w = candidates
         .iter()
-        .map(|(v, _)| measure_text_pt_with_typography(&parse_markup(&fmt(*v)), style.colorbar_tick_pt, typography, None).width_pt)
+        .map(|(v, _)| measure_text_pt_with_typography(&parse_markup(&fmt(*v)), style.dense_pt, typography, None).width_pt)
         .fold(0.0_f64, f64::max);
     let tick_fs = if max_tick_w > avail_tick_w && max_tick_w > 0.0 {
-        (style.colorbar_tick_pt * (avail_tick_w / max_tick_w)).clamp_or_lo(5.5, style.colorbar_tick_pt)
+        (style.dense_pt * (avail_tick_w / max_tick_w)).clamp_or_lo(5.5, style.dense_pt)
     } else {
-        style.colorbar_tick_pt
+        style.dense_pt
     };
 
     let y_for_t = |t: f64| -> f64 {

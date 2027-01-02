@@ -124,7 +124,6 @@ fn log_tick_generator_handles_invalid_and_extreme_bounds() {
         minor_ticks_per_interval: 0,
         auto_log_minor_ticks: true,
         zero_dose_anchor: false,
-        legacy_v1_axis_mode: false,
     };
 
     for (min, max) in [(0.0, 100.0), (-5.0, 100.0), (1.0, f64::INFINITY), (f64::NAN, 100.0)] {
@@ -330,8 +329,8 @@ fn make_xy_replicates_graph(replicates: &[f64]) -> (ProjectDocument, GraphSheet)
 }
 
 #[test]
-fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_black() {
-    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyle};
+fn xy_error_bars_default_to_series_color_and_honor_override() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
 
     let (doc, mut gs) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
     let series_color = Rgba8::rgb(0, 114, 178);
@@ -350,7 +349,7 @@ fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_blac
     };
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
 
-    // 1. Unified profile (`!LegacyV1`) with `color: None` uses resolved series colour and draws before markers.
+    // 1. Default `color: None` uses resolved series colour and draws before markers.
     let unified = compile_graph(&gs, &doc).expect("compile unified");
     let eb_colors = collect_error_bar_stroke_colors(&unified);
     assert!(!eb_colors.is_empty(), "n=4 default 95% CI should emit error bars");
@@ -373,47 +372,31 @@ fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_blac
 
     // 2. Explicit `color: Some(...)` overrides the series colour.
     let custom = Rgba8::rgb(204, 121, 167);
-    let mut gs_override = gs.clone();
+    let mut gs_override = gs;
     gs_override.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, color: Some(custom), ..ErrorBarSpec::default() });
     let sc_override = compile_graph(&gs_override, &doc).expect("compile override");
     let ov_colors = collect_error_bar_stroke_colors(&sc_override);
     assert!(!ov_colors.is_empty());
     assert!(ov_colors.iter().all(|&c| c == custom), "explicit override must win: {ov_colors:?}");
-
-    // 3. `LegacyV1` preserves `Rgba8::BLACK` when `color: None`.
-    let mut gs_legacy = gs;
-    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
-    let sc_legacy = compile_graph(&gs_legacy, &doc).expect("compile legacy");
-    let leg_colors = collect_error_bar_stroke_colors(&sc_legacy);
-    assert!(!leg_colors.is_empty());
-    assert!(leg_colors.iter().all(|&c| c == Rgba8::BLACK), "LegacyV1 must preserve black error bars: {leg_colors:?}");
 }
 
 #[test]
-fn xy_small_n_default_ci_policy_mirrors_f41_without_overriding_explicit_or_legacy() {
-    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyle};
+fn xy_small_n_default_ci_policy_mirrors_f41_without_overriding_explicit() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
 
-    // n = 3 with default ErrorBarSpec (95% CI) omits error bars on unified profile.
+    // n = 3 with default ErrorBarSpec (95% CI) omits error bars.
     let (doc_n3, mut gs_n3) = make_xy_replicates_graph(&[10.0, 12.0, 14.0]);
     gs_n3.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
     let sc_n3_default = compile_graph(&gs_n3, &doc_n3).expect("compile n=3 default");
-    assert!(collect_error_bar_stroke_colors(&sc_n3_default).is_empty(), "n <= 3 default 95% CI should be omitted under unified profile (F4.1)");
+    assert!(collect_error_bar_stroke_colors(&sc_n3_default).is_empty(), "n <= 3 default 95% CI should be omitted (F4.1)");
 
     // n = 3 with explicit user-chosen SD error bar is NEVER overridden.
-    let mut gs_n3_sd = gs_n3.clone();
+    let mut gs_n3_sd = gs_n3;
     gs_n3_sd.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
     let sc_n3_sd = compile_graph(&gs_n3_sd, &doc_n3).expect("compile n=3 SD");
     assert!(!collect_error_bar_stroke_colors(&sc_n3_sd).is_empty(), "explicit SD at n=3 must still draw error bars");
 
-    // n = 3 on saved LegacyV1 figure keeps its legacy 95% CI error bars in black (F2.11).
-    let mut gs_n3_legacy = gs_n3;
-    gs_n3_legacy.spec.figure_style = FigureStyle::legacy_v1();
-    let sc_n3_legacy = compile_graph(&gs_n3_legacy, &doc_n3).expect("compile n=3 legacy");
-    let leg_colors = collect_error_bar_stroke_colors(&sc_n3_legacy);
-    assert!(!leg_colors.is_empty(), "LegacyV1 at n=3 must preserve legacy 95% CI error bars");
-    assert!(leg_colors.iter().all(|&c| c == Rgba8::BLACK));
-
-    // n = 4 with default ErrorBarSpec draws 95% CI error bars under unified profile.
+    // n = 4 with default ErrorBarSpec draws 95% CI error bars.
     let (doc_n4, mut gs_n4) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
     gs_n4.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
     let sc_n4_default = compile_graph(&gs_n4, &doc_n4).expect("compile n=4 default");
@@ -470,7 +453,6 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
             dx_data: 0.0,
             dx_pt: 0.0,
             dy_pt: 0.0,
-            legacy_v1: false,
             fit_curve_pt: 1.5,
             slot_idx: 0,
             series_count: 1,

@@ -24,7 +24,7 @@ use super::{
     has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num, result_cell_p_or_num,
 };
 use crate::PointOverrideIndex;
-use crate::markers::{MarkerSizingMode, emit_marker};
+use crate::markers::emit_marker;
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
@@ -215,12 +215,7 @@ fn emit_volcano_legend_or_counts(
             &entries,
             doc,
             info_id,
-            LegendPlacement {
-                outside_right: true,
-                marker_sizing: MarkerSizingMode::from_profile(style.profile),
-                style: Some(style),
-                ..Default::default()
-            },
+            LegendPlacement { outside_right: true, style: Some(style), ..Default::default() },
             scene,
             typography,
         );
@@ -615,7 +610,7 @@ fn emit_volcano_labels(
         }
     }
 
-    let font_size_pt = style.pca_obs_label_pt;
+    let font_size_pt = style.dense_pt;
     let mut repel_inputs: Vec<RepelLabelInput> = Vec::with_capacity(chosen_indices.len());
     let mut labels: Vec<String> = Vec::with_capacity(chosen_indices.len());
     for &(idx, prio) in &chosen_indices {

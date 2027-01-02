@@ -192,9 +192,8 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         let slot_idx = series_spec.and_then(|sp| sp.palette_slot).unwrap_or(palette_idx);
         let fallback = graph.spec.palette.color_at(slot_idx);
         let (color, border_color) = series_spec.map_or((fallback, Rgba8::BLACK), |sp| gdo_colors(&sp.gdo, fallback));
-        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let explicit_pat = series_spec.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
-        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count, legacy_v1);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count);
 
         let gaussian = if show_gauss {
             let cached = if effective_mode == fd.output_mode {
@@ -249,7 +248,6 @@ fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: 
         }
     };
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_count = dist.series.len();
     let mut out_series = Vec::with_capacity(series_count);
     for (s_pos, s) in dist.series.into_iter().enumerate() {
@@ -259,7 +257,7 @@ fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: 
         let fallback = graph.spec.palette.color_at(slot_idx);
         let (color, border_color) = series_colors_for_dataset(graph, dsi, fallback);
         let explicit_pat = sp_opt.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
-        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count, legacy_v1);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count);
         let label = sp_opt.and_then(|sp| sp.legend_label.clone()).unwrap_or(s.label);
         let bins = s
             .bins
@@ -445,26 +443,11 @@ pub fn compile_histogram_graph_with_typography(
         None
     };
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let Some(data) = hist_opt else {
         configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &YTickMarginLayout { legend_reserve, ..Default::default() }, typography);
         let r = scene.plot_rect_pt;
-        let x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-            &graph.spec.x_axis,
-            crate::scales::AxisOrientation::Horizontal,
-            r.x,
-            r.right(),
-            (0.0, 1.0),
-            legacy_v1,
-        );
-        let y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-            &graph.spec.y_axis,
-            crate::scales::AxisOrientation::Vertical,
-            r.bottom(),
-            r.y,
-            (0.0, 1.0),
-            legacy_v1,
-        );
+        let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (0.0, 1.0));
+        let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, (0.0, 1.0));
         render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: None, cat_y: None }, typography);
         render_legend_and_annotations(scene, graph, doc, &[], typography)?;
         return Ok(());
@@ -486,15 +469,8 @@ pub fn compile_histogram_graph_with_typography(
         }
     }
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        (y_prev_bot, y_prev_top),
-        &y_samples,
-        true,
-        0.08,
-        legacy_v1,
-    );
+    let y_preview_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, (y_prev_bot, y_prev_top), &y_samples, true, 0.08);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     configure_plot_rect_for_y_ticks(
         graph,
@@ -512,36 +488,21 @@ pub fn compile_histogram_graph_with_typography(
     let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
     if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
         let r0 = scene.plot_rect_pt;
-        let x_pre = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        let x_pre = SegmentedAxis::build_exact(
             &graph.spec.x_axis,
             crate::scales::AxisOrientation::Horizontal,
             r0.x,
             r0.right(),
             (e_first - x_pad, e_last + x_pad),
-            legacy_v1,
         );
         let x_span = crate::cartesian::axis_aspect_span(&x_pre);
         let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
         scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
     }
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &graph.spec.x_axis,
-        crate::scales::AxisOrientation::Horizontal,
-        r.x,
-        r.right(),
-        (e_first - x_pad, e_last + x_pad),
-        legacy_v1,
-    );
-    let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
-        &graph.spec.y_axis,
-        crate::scales::AxisOrientation::Vertical,
-        (r.bottom(), r.y),
-        &y_samples,
-        true,
-        0.08,
-        legacy_v1,
-    );
+    let x_axis =
+        SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, (r.bottom(), r.y), &y_samples, true, 0.08);
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 
     let effective_graph = if is_auto_frequency_y_title(&graph.spec.y_axis.title) && graph.spec.y_axis.title.trim() != data.effective_mode.label() {

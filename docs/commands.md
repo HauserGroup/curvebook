@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 155
+Registered commands: 154
 
 ## Project & Files (`project`)
 
@@ -1061,14 +1061,6 @@ Registered commands: 155
 - **Summary:** Remove a graph from its axis link group(s) or dissolve an axis link group (`F5.3`).
 - **Beginner note:** Unlinks a graph's axis from its shared range group so it scales independently again.
 - **Parameters:** `axis` (string|null), `group_id` (string|null), `sheet_id` (string|null)
-
-### `graph.updateFigureStyle` — Update to Current Figure Style
-
-- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Update to Current Figure Style`
-- **Summary:** Upgrade one or all LegacyV1 graph and layout sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
-- **Beginner note:** Updates legacy figures and layouts to the current unified publication style without discarding your custom overrides.
-- **Parameters:** `all_graphs` (boolean|null), `sheet_id` (string|null)
 
 ### `graph.updateImage` — Format Embedded Graph Image
 
