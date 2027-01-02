@@ -518,7 +518,14 @@ pub fn render_egui_shell_frame_with_host(
                 intents,
             ));
         }
-        HybridModalSurface::EguiProgressModal | HybridModalSurface::None => {}
+        HybridModalSurface::EguiProgressModal => {}
+        HybridModalSurface::None => {
+            crate::egui_shell::ui_kit::render_active_term_definition_popover(&ctx, &tokens, meta);
+        }
+    }
+
+    if let Some(url) = crate::egui_shell::ui_kit::take_term_manual_link_request(&ctx) {
+        intents.push(UiIntent::OpenAllowlistedUrl { url });
     }
 
     // Catch-all boundary flush (`R17.10`, `#125`): if any intent was queued this frame while a

@@ -297,7 +297,12 @@ impl UiApp {
         self.open_allowlisted_url(crate::os_integration::GITHUB_ISSUES_URL)
     }
 
-    fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, UiError> {
+    /// Open any exact-match allowlisted CurveBook external URL (including [`ManualTopic`](crate::ManualTopic)
+    /// deep-links) via the configured [`PlatformUrlOpener`], respecting `human_path_only` and test stubs.
+    ///
+    /// # Errors
+    /// Returns [`UiError`] if `url` fails allowlist validation or the configured opener returns an error.
+    pub fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, UiError> {
         let status = if !self.url_opener.is_custom && self.is_human_path_only() {
             validate_external_url(url).map_err(UiError::InvalidParam)?;
             OsAdapterStatus::unavailable("os-browser", "browser launch disabled under human_path_only without custom URL opener")

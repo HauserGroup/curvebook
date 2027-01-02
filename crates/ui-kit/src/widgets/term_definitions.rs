@@ -17,6 +17,7 @@ use curvebook_i18n::tr;
 
 const ACTIVE_POPOVER_ID: &str = "cb_active_term_def_popover_v1";
 const PENDING_DRILL_UP_ID: &str = "cb_pending_term_def_drill_up_v1";
+const PENDING_MANUAL_LINK_ID: &str = "cb_pending_term_def_manual_link_v1";
 const POPOVER_AREA_ID: &str = "cb_term_def_popover_area_v1";
 const SUPPRESSED_HOVER_TRIGGER_ID: &str = "cb_suppressed_term_def_hover_v1";
 const MODAL_OPTION_HINTS_ID: &str = "cb_modal_option_placement_hints_v1";
@@ -70,6 +71,8 @@ pub const TERM_DEF_TITLE_WIDGET_ID: &str = "dialog.term_def.title";
 pub const TERM_DEF_BODY_WIDGET_ID: &str = "dialog.term_def.body";
 /// Widget ID for the keyboard-reachable **Method Reference** drill-up link inside the popover.
 pub const TERM_DEF_METHOD_REF_WIDGET_ID: &str = "dialog.term_def.method_ref";
+/// Widget ID for the keyboard-reachable **Read full guide ↗** manual deep-link inside the popover.
+pub const TERM_DEF_MANUAL_LINK_WIDGET_ID: &str = "dialog.term_def.manual_link";
 
 /// Concise in-situ statistical term definition and optional deeper reference context (`DP5`, `I5.10`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,19 +83,28 @@ pub struct TermDefinitionSpec<'a> {
     pub definition: &'a str,
     /// Optional deeper citation or formula detail surfaced when drilling up to Method Reference.
     pub reference_detail: Option<&'a str>,
+    /// Optional allowlisted CurveBook online manual deep-link URL (`ManualTopic::url()`).
+    pub manual_url: Option<&'a str>,
 }
 
 impl<'a> TermDefinitionSpec<'a> {
     /// Construct an in-situ term definition spec with `term` and plain-language `definition`.
     #[must_use]
     pub const fn new(term: &'a str, definition: &'a str) -> Self {
-        Self { term, definition, reference_detail: None }
+        Self { term, definition, reference_detail: None, manual_url: None }
     }
 
     /// Attach deeper citation or equation context displayed when the user drills up to Method Reference.
     #[must_use]
     pub const fn with_reference_detail(mut self, reference_detail: &'a str) -> Self {
         self.reference_detail = Some(reference_detail);
+        self
+    }
+
+    /// Attach an allowlisted online manual deep-link URL surfaced as a "Read full guide ↗" link.
+    #[must_use]
+    pub const fn with_manual_url(mut self, manual_url: &'a str) -> Self {
+        self.manual_url = Some(manual_url);
         self
     }
 }
@@ -103,6 +115,7 @@ impl<'a> TermDefinitionSpec<'a> {
 pub struct MethodReferenceDrillUp {
     pub term: String,
     pub detail: String,
+    pub manual_url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,10 +127,13 @@ struct ActiveTermPopover {
     term: String,
     definition: String,
     reference_detail: Option<String>,
+    manual_url: Option<String>,
     pinned: bool,
     was_trigger_focused: bool,
     was_link_focused: bool,
+    was_manual_link_focused: bool,
     link_egui_id: Option<Id>,
+    manual_link_egui_id: Option<Id>,
     last_popover_rect: Option<Rect>,
     last_seen_pass: u64,
     opened_pass: u64,
@@ -152,9 +168,31 @@ pub fn take_method_reference_drill_up(ctx: &Context) -> Option<MethodReferenceDr
     })
 }
 
-fn request_method_reference_drill_up(ctx: &Context, term: String, detail: String) {
+fn request_method_reference_drill_up(ctx: &Context, term: String, detail: String, manual_url: Option<String>) {
     ctx.data_mut(|d| {
-        d.insert_temp(Id::unique(PENDING_DRILL_UP_ID), MethodReferenceDrillUp { term, detail });
+        d.insert_temp(Id::unique(PENDING_DRILL_UP_ID), MethodReferenceDrillUp { term, detail, manual_url });
+    });
+    ctx.request_repaint();
+}
+
+/// Take any pending online manual deep-link request emitted by an open definition popover
+/// or in-app Method Reference card.
+#[must_use]
+pub fn take_term_manual_link_request(ctx: &Context) -> Option<String> {
+    ctx.data_mut(|d| {
+        let key = Id::unique(PENDING_MANUAL_LINK_ID);
+        let item = d.get_temp::<String>(key);
+        if item.is_some() {
+            d.remove::<String>(key);
+        }
+        item
+    })
+}
+
+/// Queue an allowlisted online manual deep-link URL to be opened by the shell frame loop.
+pub fn request_term_manual_link(ctx: &Context, url: String) {
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::unique(PENDING_MANUAL_LINK_ID), url);
     });
     ctx.request_repaint();
 }
@@ -252,10 +290,13 @@ pub fn term_definition_trigger(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
                 term: def.term.to_owned(),
                 definition: def.definition.to_owned(),
                 reference_detail: def.reference_detail.map(str::to_owned),
+                manual_url: def.manual_url.map(str::to_owned),
                 pinned: true,
                 was_trigger_focused: resp.has_focus(),
                 was_link_focused: false,
+                was_manual_link_focused: false,
                 link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.link_egui_id),
+                manual_link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.manual_link_egui_id),
                 last_popover_rect: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.last_popover_rect),
                 last_seen_pass: pass_nr,
                 opened_pass: pass_nr,
@@ -280,10 +321,13 @@ pub fn term_definition_trigger(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
                 term: def.term.to_owned(),
                 definition: def.definition.to_owned(),
                 reference_detail: def.reference_detail.map(str::to_owned),
+                manual_url: def.manual_url.map(str::to_owned),
                 pinned: preserve_pinned,
                 was_trigger_focused: resp.has_focus(),
                 was_link_focused: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).is_some_and(|p| p.was_link_focused),
+                was_manual_link_focused: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).is_some_and(|p| p.was_manual_link_focused),
                 link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.link_egui_id),
+                manual_link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.manual_link_egui_id),
                 last_popover_rect: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.last_popover_rect),
                 last_seen_pass: pass_nr,
                 opened_pass: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).map_or(pass_nr, |p| p.opened_pass),
@@ -514,11 +558,19 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
     }
 
     // WAI-ARIA APG keyboard flow: pressing plain Tab once from the focused trigger while its
-    // popover is open jumps directly to the drill-up Method Reference link; Shift+Tab from the
-    // link returns to the trigger. Use exact modifier matching via `consume_key_if_ctx` so modal
-    // shortcuts like `Ctrl+Tab` / `Ctrl+Shift+Tab` are never matched or consumed.
+    // popover is open jumps directly to the drill-up Method Reference link (and from there to the
+    // optional Read full guide link); Shift+Tab steps cleanly back. Use exact modifier matching via
+    // `consume_key_if_ctx` so modal shortcuts like `Ctrl+Tab` / `Ctrl+Shift+Tab` are never consumed.
     if let Some(link_id) = active.link_egui_id
         && consume_key_if_ctx(ctx, active.pinned && active.was_trigger_focused, Modifiers::NONE, Key::Tab)
+    {
+        ctx.memory_mut(|mem| mem.request_focus(link_id));
+    } else if let Some(manual_id) = active.manual_link_egui_id
+        && consume_key_if_ctx(ctx, active.pinned && active.was_link_focused, Modifiers::NONE, Key::Tab)
+    {
+        ctx.memory_mut(|mem| mem.request_focus(manual_id));
+    } else if let Some(link_id) = active.link_egui_id
+        && consume_key_if_ctx(ctx, active.pinned && active.was_manual_link_focused, Modifiers::SHIFT, Key::Tab)
     {
         ctx.memory_mut(|mem| mem.request_focus(link_id));
     } else if consume_key_if_ctx(ctx, active.pinned && active.was_link_focused, Modifiers::SHIFT, Key::Tab) {
@@ -571,7 +623,9 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
 
     let drill_up_label = tr(active.locale, "term_def.drill_up");
     let mut drill_up_activated = false;
+    let mut manual_link_activated = false;
     let mut link_egui_id: Option<Id> = None;
+    let mut manual_link_egui_id: Option<Id> = None;
 
     let area =
         egui::Area::new(area_id).order(Order::Foreground).interactable(true).fixed_pos(pos).constrain_to(safe).fade_in(false).show(ctx, |area_ui| {
@@ -630,25 +684,52 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
                         },
                     );
 
-                    let link_resp = link_button(
-                        ui,
-                        tokens,
-                        meta,
-                        LinkButtonSpec {
-                            font_size: m.font_ui_small_pt,
-                            min_height: m.min_hit_target_pt,
-                            pad_x: m.space_xxs,
-                            max_width: Some(inner_w),
-                            tooltip_mode: TooltipMode::ModalAlwaysOpen,
-                            ..LinkButtonSpec::new(TERM_DEF_METHOD_REF_WIDGET_ID, drill_up_label, ZLayer::ModalDropdown)
-                        },
-                    );
-                    link_egui_id = Some(link_resp.id);
-                    let link_kb = link_resp.has_focus()
-                        && (consume_key_if(ui, true, Modifiers::NONE, Key::Enter) || consume_key_if(ui, true, Modifiers::NONE, Key::Space));
-                    if link_resp.clicked() || link_kb {
-                        drill_up_activated = true;
-                    }
+                    ui.horizontal_wrapped(|row_ui| {
+                        row_ui.spacing_mut().item_spacing.x = m.space_sm;
+                        let link_resp = link_button(
+                            row_ui,
+                            tokens,
+                            meta,
+                            LinkButtonSpec {
+                                font_size: m.font_ui_small_pt,
+                                min_height: m.min_hit_target_pt,
+                                pad_x: m.space_xxs,
+                                max_width: Some(inner_w),
+                                tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                                ..LinkButtonSpec::new(TERM_DEF_METHOD_REF_WIDGET_ID, drill_up_label, ZLayer::ModalDropdown)
+                            },
+                        );
+                        link_egui_id = Some(link_resp.id);
+                        let link_kb = link_resp.has_focus()
+                            && (consume_key_if(row_ui, true, Modifiers::NONE, Key::Enter)
+                                || consume_key_if(row_ui, true, Modifiers::NONE, Key::Space));
+                        if link_resp.clicked() || link_kb {
+                            drill_up_activated = true;
+                        }
+
+                        if active.manual_url.is_some() {
+                            let manual_resp = link_button(
+                                row_ui,
+                                tokens,
+                                meta,
+                                LinkButtonSpec {
+                                    font_size: m.font_ui_small_pt,
+                                    min_height: m.min_hit_target_pt,
+                                    pad_x: m.space_xxs,
+                                    max_width: Some(inner_w),
+                                    tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                                    ..LinkButtonSpec::new(TERM_DEF_MANUAL_LINK_WIDGET_ID, "Read full guide \u{2197}", ZLayer::ModalDropdown)
+                                },
+                            );
+                            manual_link_egui_id = Some(manual_resp.id);
+                            let manual_kb = manual_resp.has_focus()
+                                && (consume_key_if(row_ui, true, Modifiers::NONE, Key::Enter)
+                                    || consume_key_if(row_ui, true, Modifiers::NONE, Key::Space));
+                            if manual_resp.clicked() || manual_kb {
+                                manual_link_activated = true;
+                            }
+                        }
+                    });
                 });
             });
         });
@@ -686,18 +767,26 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
         });
     }
 
+    if manual_link_activated && let Some(url) = active.manual_url.clone() {
+        request_term_manual_link(ctx, url);
+        ctx.data_mut(|d| d.remove::<ActiveTermPopover>(state_key));
+        return;
+    }
+
     if drill_up_activated {
         let detail = active.reference_detail.clone().unwrap_or_else(|| active.definition.clone());
-        request_method_reference_drill_up(ctx, active.term, detail);
+        request_method_reference_drill_up(ctx, active.term, detail, active.manual_url);
         ctx.data_mut(|d| d.remove::<ActiveTermPopover>(state_key));
         return;
     }
 
     let focused_id = ctx.memory(|mem| mem.focused());
-    let focused_inside = focused_id.is_some_and(|fid| Some(fid) == link_egui_id);
+    let focused_inside = focused_id.is_some_and(|fid| Some(fid) == link_egui_id || Some(fid) == manual_link_egui_id);
     active.link_egui_id = link_egui_id;
+    active.manual_link_egui_id = manual_link_egui_id;
     active.was_trigger_focused = focused_id == Some(active.trigger_egui_id);
-    active.was_link_focused = focused_inside;
+    active.was_link_focused = focused_id.is_some() && focused_id == link_egui_id;
+    active.was_manual_link_focused = focused_id.is_some() && focused_id == manual_link_egui_id;
     let (primary_pressed, pointer_pos) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.hover_pos().or(i.pointer.interact_pos())));
 
     let clicked_outside =
@@ -801,9 +890,11 @@ mod tests {
             trigger_widget_id: String::from("term.trigger"),
             trigger_egui_id: trigger_id,
             link_egui_id: Some(link_id),
+            manual_link_egui_id: None,
             term: String::from("Holm-Sidak"),
             definition: String::from("Step-down multiple-comparisons correction."),
             reference_detail: None,
+            manual_url: None,
             locale: "en",
             anchor_rect: Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(20.0, 20.0)),
             control_rect: Rect::from_min_size(Pos2::new(120.0, 200.0), Vec2::new(176.0, 20.0)),
@@ -813,6 +904,7 @@ mod tests {
             last_popover_rect: None,
             was_trigger_focused,
             was_link_focused,
+            was_manual_link_focused: false,
         };
 
         // Ctrl+Tab with trigger focused must NOT move focus to the popover link.
@@ -847,5 +939,62 @@ mod tests {
         });
         out2.textures_delta.clear();
         assert_eq!(ctx.memory(|m| m.focused()), Some(link_id), "plain Tab must jump focus to popover link");
+    }
+
+    #[test]
+    fn with_manual_url_renders_guide_link_and_dispatches_request() {
+        let url = "https://curvebook.org/manual/latest/analyses/column.html#analysis-one-way-anova";
+        let spec = TermDefinitionSpec::new("Welch's ANOVA", "Variance-weighted ANOVA.").with_reference_detail("Welch (1951).").with_manual_url(url);
+        assert_eq!(spec.manual_url, Some(url));
+        assert_eq!(TermDefinitionSpec::new("Plain", "No manual URL.").manual_url, None);
+
+        let ctx = Context::default();
+        let tokens = Tokens::for_mode(UiThemeMode::Light);
+        let state_key = Id::unique(ACTIVE_POPOVER_ID);
+        let trigger_id = Id::unique("manual_link_trigger");
+
+        let mut meta_with_url = FrameInspectMeta::new();
+        meta_with_url.viewport_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw.take(), |ui| {
+            let ctx = ui.ctx();
+            let pass_nr = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    state_key,
+                    ActiveTermPopover {
+                        trigger_widget_id: String::from("term.welch"),
+                        trigger_egui_id: trigger_id,
+                        link_egui_id: None,
+                        manual_link_egui_id: None,
+                        term: String::from(spec.term),
+                        definition: String::from(spec.definition),
+                        reference_detail: spec.reference_detail.map(str::to_owned),
+                        manual_url: spec.manual_url.map(str::to_owned),
+                        locale: "en",
+                        anchor_rect: Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(24.0, 24.0)),
+                        control_rect: Rect::from_min_size(Pos2::new(120.0, 200.0), Vec2::new(176.0, 24.0)),
+                        pinned: true,
+                        opened_pass: 0,
+                        last_seen_pass: pass_nr,
+                        last_popover_rect: None,
+                        was_trigger_focused: false,
+                        was_link_focused: false,
+                        was_manual_link_focused: false,
+                    },
+                );
+            });
+            render_active_term_definition_popover(ctx, &tokens, &mut meta_with_url);
+        });
+        out.textures_delta.clear();
+        let manual_entry = meta_with_url.find_by_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID);
+        assert!(manual_entry.is_some(), "popover with manual_url must render {TERM_DEF_MANUAL_LINK_WIDGET_ID}");
+        assert!(manual_entry.is_some_and(|e| e.label.contains("Read full guide")), "manual link label must show Read full guide");
+
+        // Request and take once; subsequent take returns None.
+        assert_eq!(take_term_manual_link_request(&ctx), None);
+        request_term_manual_link(&ctx, String::from(url));
+        assert_eq!(take_term_manual_link_request(&ctx).as_deref(), Some(url));
+        assert_eq!(take_term_manual_link_request(&ctx), None);
     }
 }

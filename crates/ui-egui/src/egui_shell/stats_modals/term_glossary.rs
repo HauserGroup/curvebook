@@ -6,12 +6,16 @@
 //! `fit_modal/` attach consistent visual scent and drill-up context without duplicating tables.
 
 use curvebook_doc::{FitMethod, ModelComparisonMethod, MultiplicityMethod, TwoGroupMethod, WeightingScheme};
-use egui::{CornerRadius, Stroke, Ui};
+use egui::{CornerRadius, Key, Modifiers, Stroke, Ui};
 
+use crate::ManualTopic;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::icons::IconId;
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, multiplicity_hover_help, render_selectable_status_text};
-use crate::egui_shell::ui_kit::{MethodReferenceDrillUp, TermDefinitionSpec, icon_button, record_visible_viewport};
+use crate::egui_shell::ui_kit::{
+    LinkButtonSpec, MethodReferenceDrillUp, TermDefinitionSpec, TooltipMode, consume_key_if, icon_button, link_button, record_visible_viewport,
+    request_term_manual_link,
+};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
@@ -118,6 +122,7 @@ const fn multiplicity_reference_citation(method: MultiplicityMethod) -> &'static
 pub(in crate::egui_shell) fn multiplicity_term_definition(locale: &str, method: MultiplicityMethod) -> TermDefinitionSpec<'static> {
     TermDefinitionSpec::new(multiplicity_term_title(locale, method), multiplicity_hover_help(locale, method))
         .with_reference_detail(multiplicity_reference_citation(method))
+        .with_manual_url(ManualTopic::MultipleComparisons.url())
 }
 
 /// Localized term definition + citation context for ANOVA, repeated-measures, and variance terms.
@@ -125,32 +130,42 @@ pub(in crate::egui_shell) fn multiplicity_term_definition(locale: &str, method: 
 pub(in crate::egui_shell) fn anova_term_definition(locale: &str, term: AnovaTerm) -> TermDefinitionSpec<'static> {
     match term {
         AnovaTerm::Welch => TermDefinitionSpec::new("Welch's ANOVA", tr(locale, "term_def.anova.welch"))
-            .with_reference_detail("Welch (1951); Delacre et al. (2019): Variance-weighted F-statistic with Satterthwaite denominator df (no equal-SD assumption)."),
+            .with_reference_detail("Welch (1951); Delacre et al. (2019): Variance-weighted F-statistic with Satterthwaite denominator df (no equal-SD assumption).")
+            .with_manual_url(ManualTopic::OneWayAnova.url()),
         AnovaTerm::Ordinary => TermDefinitionSpec::new("Ordinary One-Way ANOVA", tr(locale, "term_def.anova.ordinary"))
-            .with_reference_detail("Fisher (1925): Classical F = MS_between / MS_within partitioning total sum of squares under pooled equal variance."),
+            .with_reference_detail("Fisher (1925): Classical F = MS_between / MS_within partitioning total sum of squares under pooled equal variance.")
+            .with_manual_url(ManualTopic::OneWayAnova.url()),
         AnovaTerm::RepeatedMeasures => TermDefinitionSpec::new("Repeated-Measures ANOVA", tr(locale, "term_def.anova.rm"))
-            .with_reference_detail("Maxwell, Delaney & Kelley (2017): Partitions between-subject variance out of residual error across matched rows."),
+            .with_reference_detail("Maxwell, Delaney & Kelley (2017): Partitions between-subject variance out of residual error across matched rows.")
+            .with_manual_url(ManualTopic::OneWayAnova.url()),
         AnovaTerm::KruskalWallis => TermDefinitionSpec::new("Kruskal\u{2013}Wallis", tr(locale, "term_def.anova.kruskal"))
-            .with_reference_detail("Kruskal & Wallis (1952): Tie-corrected rank-sum H statistic comparing independent groups without assuming normality."),
+            .with_reference_detail("Kruskal & Wallis (1952): Tie-corrected rank-sum H statistic comparing independent groups without assuming normality.")
+            .with_manual_url(ManualTopic::OneWayAnova.url()),
         AnovaTerm::Friedman => TermDefinitionSpec::new("Friedman", tr(locale, "term_def.anova.friedman"))
-            .with_reference_detail("Friedman (1937): Within-block rank-sum test comparing matched conditions across repeated-measures rows."),
+            .with_reference_detail("Friedman (1937): Within-block rank-sum test comparing matched conditions across repeated-measures rows.")
+            .with_manual_url(ManualTopic::OneWayAnova.url()),
         AnovaTerm::BrownForsythe => TermDefinitionSpec::new("Brown\u{2013}Forsythe", tr(locale, "term_def.anova.brown_forsythe"))
-            .with_reference_detail("Brown & Forsythe (1974): Median-centered absolute-deviation ANOVA test for variance homogeneity; robust to skewed distributions."),
+            .with_reference_detail("Brown & Forsythe (1974): Median-centered absolute-deviation ANOVA test for variance homogeneity; robust to skewed distributions.")
+            .with_manual_url(ManualTopic::LeveneTest.url()),
         AnovaTerm::GeisserGreenhouse => TermDefinitionSpec::new("Geisser\u{2013}Greenhouse", tr(locale, "term_def.anova.geisser_greenhouse"))
-            .with_reference_detail("Geisser & Greenhouse (1958): Multiplies numerator and denominator df by estimated epsilon (1/(k−1) ≤ ε ≤ 1) when sphericity fails."),
+            .with_reference_detail("Geisser & Greenhouse (1958): Multiplies numerator and denominator df by estimated epsilon (1/(k−1) ≤ ε ≤ 1) when sphericity fails.")
+            .with_manual_url(ManualTopic::DefaultsGreenhouseGeisser.url()),
         AnovaTerm::HuynhFeldt => TermDefinitionSpec::new("Huynh\u{2013}Feldt", tr(locale, "term_def.anova.huynh_feldt"))
-            .with_reference_detail("Huynh & Feldt (1976): Less conservative sphericity epsilon correction for repeated-measures F-tests when true ε > 0.75."),
+            .with_reference_detail("Huynh & Feldt (1976): Less conservative sphericity epsilon correction for repeated-measures F-tests when true ε > 0.75.")
+            .with_manual_url(ManualTopic::DefaultsGreenhouseGeisser.url()),
         AnovaTerm::MixedEffectsReml => TermDefinitionSpec::new("Mixed-Effects REML", tr(locale, "term_def.anova.reml"))
-            .with_reference_detail("Patterson & Thompson (1971); Kenward & Roger (1997): Restricted maximum likelihood fits repeated measures with missing cells and AR(1)/unstructured covariance."),
+            .with_reference_detail("Patterson & Thompson (1971); Kenward & Roger (1997): Restricted maximum likelihood fits repeated measures with missing cells and AR(1)/unstructured covariance.")
+            .with_manual_url(ManualTopic::DefaultsRemlKenwardRoger.url()),
         AnovaTerm::TrimmedMeans => TermDefinitionSpec::new(tr(locale, "stats.trimmed.anova_segment"), tr(locale, "stats.trimmed.anova_tooltip"))
-            .with_reference_detail("Wilcox (2017, §7.1): Heteroscedastic trimmed-mean F-test using Winsorized variances and Welch-type denominator df."),
+            .with_reference_detail("Wilcox (2017, §7.1): Heteroscedastic trimmed-mean F-test using Winsorized variances and Welch-type denominator df.")
+            .with_manual_url(ManualTopic::OneWayAnova.url()),
     }
 }
 
 /// Localized term definition + citation context for all 14 [`TwoGroupMethod`] variants.
 #[must_use]
 pub(in crate::egui_shell) fn two_group_method_definition(locale: &str, method: TwoGroupMethod) -> TermDefinitionSpec<'static> {
-    match method {
+    let spec = match method {
         TwoGroupMethod::WelchT => TermDefinitionSpec::new("Welch's t", tr(locale, "term_def.two_group.welch_t"))
             .with_reference_detail("Welch (1947); Delacre et al. (2017): Unequal-variance t-statistic with Welch–Satterthwaite effective degrees of freedom."),
         TwoGroupMethod::UnpairedT => TermDefinitionSpec::new(tr(locale, "two_group.method.unpaired_student_equal_var"), tr(locale, "term_def.two_group.unpaired_t"))
@@ -185,39 +200,42 @@ pub(in crate::egui_shell) fn two_group_method_definition(locale: &str, method: T
             .with_reference_detail("Yuen (1974); Wilcox (2017): Trimmed-mean paired comparison using Winsorized covariance for skewed or heavy-tailed matched differences."),
         TwoGroupMethod::ShiftFunction => TermDefinitionSpec::new("Shift function", tr(locale, "term_def.two_group.shift_function"))
             .with_reference_detail("Doksum (1974); Wilcox (2017): Compares Harrell–Davis deciles across two independent distributions with simultaneous confidence bands."),
-    }
+    };
+    spec.with_manual_url(ManualTopic::TwoGroupComparison.url())
 }
 
 /// Localized term definition + citation context for TOST, JZS Bayes Factor, and Bootstrap CI.
 #[must_use]
 pub(in crate::egui_shell) fn two_group_option_definition(locale: &str, opt: TwoGroupOptionTerm) -> TermDefinitionSpec<'static> {
-    match opt {
+    let spec = match opt {
         TwoGroupOptionTerm::Tost => TermDefinitionSpec::new("TOST Equivalence", tr(locale, "term_def.two_group.tost"))
             .with_reference_detail("Schuirmann (1987); Lakens (2017): Two One-Sided Tests establish equivalence when the (1 − 2α) CI lies strictly inside [Δ_L, Δ_U]."),
         TwoGroupOptionTerm::BayesFactor => TermDefinitionSpec::new("JZS Bayes Factor", tr(locale, "term_def.two_group.bayes_factor"))
             .with_reference_detail("Rouder et al. (2009): Jeffreys–Zellner–Siow Cauchy prior on standardized effect size δ (default scale r = √2/2 ≈ 0.7071) yielding BF₁₀."),
         TwoGroupOptionTerm::BootstrapCi => TermDefinitionSpec::new("Bootstrap CI", tr(locale, "term_def.two_group.bootstrap_ci"))
             .with_reference_detail("Efron & Tibshirani (1993): Deterministic BCa (bias-corrected and accelerated) or percentile bootstrap resampling intervals."),
-    }
+    };
+    spec.with_manual_url(ManualTopic::TwoGroupComparison.url())
 }
 
 /// Localized term definition + citation context for nonlinear model comparison methods.
 #[must_use]
 pub(in crate::egui_shell) fn fit_compare_definition(locale: &str, method: ModelComparisonMethod) -> TermDefinitionSpec<'static> {
-    match method {
+    let spec = match method {
         ModelComparisonMethod::ExtraSumOfSquaresF => TermDefinitionSpec::new("Extra sum-of-squares F-test", tr(locale, "term_def.fit.compare.extra_f"))
             .with_reference_detail("Motulsky & Christopoulos (2004): F = [(SS₁ − SS₂)/(DF₁ − DF₂)] / (SS₂/DF₂) for nested Gaussian least-squares models."),
         ModelComparisonMethod::Aicc => TermDefinitionSpec::new("AICc", tr(locale, "term_def.fit.compare.aicc"))
             .with_reference_detail("Hurvich & Tsai (1989); Burnham & Anderson (2002): Small-sample corrected Akaike Information Criterion with Akaike weights and evidence ratio."),
         ModelComparisonMethod::LikelihoodRatioTest => TermDefinitionSpec::new("Likelihood Ratio Test (LRT)", tr(locale, "term_def.fit.compare.lrt"))
             .with_reference_detail("Wilks (1938): Asymptotic chi-square deviance difference G² = 2·(ℓ_full − ℓ_null) ~ χ²(Δk) for nested likelihood or Poisson models."),
-    }
+    };
+    spec.with_manual_url(ManualTopic::FittingModelComparison.url())
 }
 
 /// Localized term definition + citation context for nonlinear regression objectives.
 #[must_use]
 pub(in crate::egui_shell) fn fit_method_definition(locale: &str, method: FitMethod) -> TermDefinitionSpec<'static> {
-    match method {
+    let spec = match method {
         FitMethod::LeastSquares => TermDefinitionSpec::new("Ordinary / Weighted Least Squares", tr(locale, "term_def.fit.method.ls"))
             .with_reference_detail("Levenberg–Marquardt (1963) Gauss–Newton minimization of weighted squared residuals Σ w_i·(y_i − ŷ_i)² under Gaussian error."),
         FitMethod::PoissonDeviance => TermDefinitionSpec::new("Poisson Count Regression (Deviance)", tr(locale, "term_def.fit.method.poisson"))
@@ -226,13 +244,14 @@ pub(in crate::egui_shell) fn fit_method_definition(locale: &str, method: FitMeth
             .with_reference_detail("Motulsky & Brown (2006): Minimizes Lorentzian/Cauchy loss Σ ln(1 + (r_i / s)²) so extreme residuals cannot pull the fitted curve."),
         FitMethod::RoutOutlierElimination { .. } => TermDefinitionSpec::new("ROUT (Q)", tr(locale, "term_def.fit.method.rout"))
             .with_reference_detail("Motulsky & Brown (2006): Fits robust Cauchy model, computes RSDR scale, flags outliers via Benjamini–Hochberg FDR at Q%, and refits cleaned points."),
-    }
+    };
+    spec.with_manual_url(ManualTopic::FittingMethods.url())
 }
 
 /// Localized term definition + citation context for nonlinear residual weighting schemes.
 #[must_use]
 pub(in crate::egui_shell) fn fit_weighting_definition(locale: &str, scheme: WeightingScheme) -> TermDefinitionSpec<'static> {
-    match scheme {
+    let spec = match scheme {
         WeightingScheme::None => TermDefinitionSpec::new("No weighting", tr(locale, "term_def.fit.weight.none"))
             .with_reference_detail("Homoscedastic unweighted least squares (w_i = 1), optimal when residual SD is constant across all Y magnitudes."),
         WeightingScheme::RelativeSquare => TermDefinitionSpec::new("Relative 1/Y\u{00b2}", tr(locale, "term_def.fit.weight.rel_sq"))
@@ -247,19 +266,21 @@ pub(in crate::egui_shell) fn fit_weighting_definition(locale: &str, scheme: Weig
             .with_reference_detail("Inverse-variance weighting w_i = 1 / SD_i² giving higher weight to rows with tighter replicate precision."),
         WeightingScheme::GeneralPowerY(_) => TermDefinitionSpec::new("General power 1/|Y|^k", tr(locale, "term_def.fit.weight.gen_power_y"))
             .with_reference_detail("Power-of-Y variance weighting w_i = 1 / |Y_i|^k accommodating heteroscedastic assay variance."),
-    }
+    };
+    spec.with_manual_url(ManualTopic::FittingWeighting.url())
 }
 
 /// Localized term definition + citation context for standalone Outlier Detection algorithms.
 #[must_use]
 pub(in crate::egui_shell) fn outlier_method_definition(locale: &str, is_rout: bool) -> TermDefinitionSpec<'static> {
-    if is_rout {
+    let spec = if is_rout {
         TermDefinitionSpec::new("ROUT (Q)", tr(locale, "term_def.outlier.rout"))
             .with_reference_detail("Motulsky & Brown (2006): Robust median/RSDR scale estimation with Benjamini–Hochberg FDR at Q%; reliably flags multiple simultaneous outliers without masking.")
     } else {
         TermDefinitionSpec::new("Grubbs' ESD test", tr(locale, "term_def.outlier.grubbs"))
             .with_reference_detail("Grubbs (1969); Rosner (1983): Extreme Studentized Deviate Z = max|x_i − x̄| / s under Gaussianity; designed for a single outlier (or iterative ESD).")
-    }
+    };
+    spec.with_manual_url(ManualTopic::OutlierDetection.url())
 }
 
 /// Render the shared in-app Method Reference card at the top of an analysis parameter modal,
@@ -336,6 +357,25 @@ pub(in crate::egui_shell) fn render_method_reference_panel(
                         record_meta: true,
                     },
                 );
+                if let Some(url) = focused.manual_url.as_deref() {
+                    let link_resp = link_button(
+                        card.ui,
+                        card_tokens,
+                        card.meta,
+                        LinkButtonSpec {
+                            font_size: m.font_ui_small_pt,
+                            min_height: m.min_hit_target_pt,
+                            pad_x: m.space_xxs,
+                            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                            ..LinkButtonSpec::new("edit.method_ref.manual_link", "Read full guide \u{2197}", ZLayer::ModalDialog)
+                        },
+                    );
+                    let link_kb = link_resp.has_focus()
+                        && (consume_key_if(card.ui, true, Modifiers::NONE, Key::Enter) || consume_key_if(card.ui, true, Modifiers::NONE, Key::Space));
+                    if link_resp.clicked() || link_kb {
+                        request_term_manual_link(card.ui.ctx(), url.to_owned());
+                    }
+                }
                 card.ui.add_space(m.space_xs);
             }
             let _ = render_selectable_status_text(
@@ -384,5 +424,39 @@ mod tests {
         assert!(inv_x.definition.contains("1/|X|"));
         assert_ne!(gen_pow.definition, rel_sq.definition);
         assert_eq!(gen_pow.term, "General power 1/|Y|^k");
+    }
+
+    #[test]
+    fn glossary_entries_attach_allowlisted_manual_urls() {
+        let check = |spec: TermDefinitionSpec<'_>| {
+            assert!(spec.manual_url.is_some(), "glossary entry `{}` must carry manual_url", spec.term);
+            if let Some(url) = spec.manual_url {
+                assert!(crate::validate_external_url(url).is_ok(), "glossary manual_url `{url}` must be allowlisted");
+            }
+        };
+        check(multiplicity_term_definition("en", MultiplicityMethod::HolmSidak));
+        for term in [
+            AnovaTerm::Welch,
+            AnovaTerm::Ordinary,
+            AnovaTerm::RepeatedMeasures,
+            AnovaTerm::KruskalWallis,
+            AnovaTerm::Friedman,
+            AnovaTerm::BrownForsythe,
+            AnovaTerm::GeisserGreenhouse,
+            AnovaTerm::HuynhFeldt,
+            AnovaTerm::MixedEffectsReml,
+            AnovaTerm::TrimmedMeans,
+        ] {
+            check(anova_term_definition("en", term));
+        }
+        check(two_group_method_definition("en", TwoGroupMethod::WelchT));
+        for opt in [TwoGroupOptionTerm::Tost, TwoGroupOptionTerm::BayesFactor, TwoGroupOptionTerm::BootstrapCi] {
+            check(two_group_option_definition("en", opt));
+        }
+        check(fit_compare_definition("en", ModelComparisonMethod::Aicc));
+        check(fit_method_definition("en", FitMethod::LeastSquares));
+        check(fit_weighting_definition("en", WeightingScheme::RelativeSquare));
+        check(outlier_method_definition("en", true));
+        check(outlier_method_definition("en", false));
     }
 }

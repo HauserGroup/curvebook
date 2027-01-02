@@ -51,12 +51,12 @@ pub use gallery::{
     render_gallery_well,
 };
 pub use term_definitions::{
-    MethodReferenceDrillUp, TERM_DEF_BODY_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID, TERM_DEF_TITLE_WIDGET_ID,
-    TermDefinitionSpec, active_term_popover_rect,
+    MethodReferenceDrillUp, TERM_DEF_BODY_WIDGET_ID, TERM_DEF_MANUAL_LINK_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID,
+    TERM_DEF_TITLE_WIDGET_ID, TermDefinitionSpec, active_term_popover_rect,
 };
 pub use term_definitions::{
     TermTriggerSpec, dismiss_active_term_definition_popover, record_modal_option_placement_hint, render_active_term_definition_popover,
-    take_method_reference_drill_up, term_definition_trigger,
+    request_term_manual_link, take_method_reference_drill_up, take_term_manual_link_request, term_definition_trigger,
 };
 pub use tooltips::{ControlTooltipSpec, TooltipMode, TooltipSpec};
 #[allow(unused_imports)]

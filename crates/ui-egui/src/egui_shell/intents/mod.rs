@@ -290,6 +290,10 @@ pub enum UiIntent {
     OpenRepositoryUrl,
     OpenHelpEmail,
     OpenManualWebsite,
+    /// Open an exact-match allowlisted CurveBook external URL (e.g. a [`ManualTopic`](crate::ManualTopic) deep-link).
+    OpenAllowlistedUrl {
+        url: String,
+    },
     OpenReleasesWebsite,
     OpenGitHubIssues,
     OpenHelpLinksModal,
@@ -1106,6 +1110,7 @@ impl UiIntent {
             | Self::OpenRepositoryUrl
             | Self::OpenHelpEmail
             | Self::OpenManualWebsite
+            | Self::OpenAllowlistedUrl { .. }
             | Self::OpenReleasesWebsite
             | Self::OpenGitHubIssues
             | Self::OpenHelpLinksModal
