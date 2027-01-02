@@ -6,16 +6,16 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 
 | Class | State | Rule |
 |---|---|---|
-| [table-edits](#table-edits) | `guarded` | Editing a table's layout never changes which groups an analysis or graph compares |
-| [import-fidelity](#import-fidelity) | `guarded` | Every value in a file is imported unchanged, or the user is told |
-| [untouched-dialogs](#untouched-dialogs) | `guarded` | Confirming a dialog without an edit changes nothing |
-| [same-everywhere](#same-everywhere) | `guarded` | The same request gives the same result from every entry point |
-| [honest-methods](#honest-methods) | `guarded` | The methods text describes the calculation that ran |
-| [visible-target](#visible-target) | `guarded` | A command acts only on the table and cells the user can see are selected |
-| [degenerate-data](#degenerate-data) | `guarded` | Data without information never gives a confident answer |
+| [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
+| [import-fidelity](#import-fidelity) | `partial` | Every value in a file is imported unchanged, or the user is told |
+| [untouched-dialogs](#untouched-dialogs) | `partial` | Confirming a dialog without an edit changes nothing |
+| [same-everywhere](#same-everywhere) | `partial` | The same request gives the same result from every entry point |
+| [honest-methods](#honest-methods) | `partial` | The methods text describes the calculation that ran |
+| [visible-target](#visible-target) | `partial` | A command acts only on the table and cells the user can see are selected |
+| [degenerate-data](#degenerate-data) | `partial` | Data without information never gives a confident answer |
 | [fresh-recalc](#fresh-recalc) | `open` | Every live dependent result, graph, hook, and link matches a fresh recalculation from scratch, while frozen results stay untouched and visibly marked stale |
 | [undo-and-rollback](#undo-and-rollback) | `open` | Undoing any edit or rolling back a failed operation restores the exact prior document, formatting, selection, and dirty state, and frozen sheets refuse mutating edits |
-| [honest-figures](#honest-figures) | `open` | Every plotted mark, axis tick, break, legend entry, and omission warning in a figure faithfully reflects the data and axis limits, without overlapping or unreadable labels |
+| [honest-figures](#honest-figures) | `partial` | Every plotted mark, axis tick, break, legend entry, and omission warning in a figure faithfully reflects the data and axis limits, without overlapping or unreadable labels |
 | [export-fidelity](#export-fidelity) | `open` | Every exported file preserves the source's values, styling, text, and physical size — or warns what it dropped — and every interchange export reopens intact |
 | [save-and-reopen](#save-and-reopen) | `partial` | Anything CurveBook saves reopens with the same data, links, and figures, older versions migrate without changing meaning, and saves never misreport disk state or resurrect discarded edits |
 | [locale-fidelity](#locale-fidelity) | `open` | Under every locale and script, entering, pasting, replacing, converting, and reading numbers or Unicode/RTL text preserves exact values and characters without 1,000× corruption or split graphemes |
@@ -34,6 +34,8 @@ After a sort, an inserted or appended row, an inserted column, a level reorder, 
 
 **Intentional allowances (confirmed 2026-12-29):** Partial-row live links on sort stay range-based with an explicit warning (`F32`).
 
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
+
 ## import-fidelity
 
 Write tables with known values to each format, import them, and compare every cell, error value and exclusion. Differences are allowed only with a warning that names them.
@@ -46,6 +48,8 @@ Write tables with known values to each format, import them, and compare every ce
 
 **Extend:** the `proptest!` suites in `crates/format`, `crates/format-pzfx` and `crates/format-xlsx`. Compare with the values that were written, not with a second import: a mistake made the same way twice would not show.
 
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
+
 ## untouched-dialogs
 
 For a saved analysis, transform or layout with settings other than the defaults, open the dialog, visit every tab, and confirm. The saved settings are identical.
@@ -57,6 +61,8 @@ For a saved analysis, transform or layout with settings other than the defaults,
 | `CB-2085` zero-X substitute removed · `CB-2086` small constants lost | `350d33f6c` |
 
 **Guard:** `crates/ui-egui/tests/ui_shell_suite/untouched_dialogs_{stats,fit_transform,layout}/` ([run of 2026-12-29](runs/2026-12-29-untouched-dialogs.md)). Covers all 33 `AnalysisKind` variants (compile-time exhaustive `match`), all 8 `TransformAnalysisSpec` variants, `NonlinearFitSpec`, Power Studio, Page Layout Composer, Graph/App/Workspace modals, and Trailing Studio inspectors across `en`/`de` locales, tab visits, focus/blur, Apply+OK+Cancel, toggle-back retention, and reopen isolation. All 51 verified findings (including `F9` `ChangeDataAnalyzed`) are fixed and guarded.
+
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
 
 ## same-everywhere
 
@@ -72,6 +78,8 @@ The desktop command, CLI, batch file and MCP tool store the same settings and gi
 
 **Intentional allowances (approved 2026-12-29):** Desktop `Analyze...` keeps sheet-adaptive defaults on matched Column / Grouped / 3-way tables while explicit Engine shorthands stay literal (strictly tracked in `PINNED_DIVERGENCES`); Group II legacy/compat tolerances remain intentionally accepted (`project.exportPrism` / MCP `.prism` `experimental`, `thumbnail --size` clamp, `mcp --control-token-file` without port, and pinned graph tolerances `G3c`/`G4c`/`G5b`/`G6b`/`G14`).
 
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
+
 ## honest-methods
 
 For every analysis and option, the method, correction and number of comparisons in the methods text match the result sheet.
@@ -82,6 +90,8 @@ For every analysis and option, the method, correction and number of comparisons 
 | `CB-2030` ignored formula reported as used · `CB-2034` wrong test explained · `CB-2035` effect sizes left out | `bb86c83f5` |
 
 **Guard:** `check_methods_report_honesty` and `check_result_sheet_label_honesty` in `crates/testkit/src/metamorphic/runner.rs` (`methods_honesty/*`), driven by the exhaustive generated suites in `crates/engine/tests/core_suite/methods_report/honest_groups/` and `crates/engine/tests/core_suite/methods_report/honest_models/` ([run of 2026-12-29](runs/2026-12-29-honest-methods.md)). They cover all 33 `AnalysisKind` variants (compile-time exhaustive match), all 5 `ResultStatus` variants, PlainText/Markdown/LaTeX × Methods/FullReport scopes, result-sheet headers/footnotes/checklists/assumptions, and graph/CLD/nested/dispersion/diagnostic captions. Add any new analysis, option, fallback, or figure caption mode there.
+
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
 
 ## visible-target
 
@@ -94,6 +104,8 @@ With split view, a second table or a results sheet open, paste, exclude, clear a
 
 **Guard:** `crates/ui-egui/tests/human_wf_suite/visible_target_grid/`, `crates/ui-egui/tests/human_wf_suite/visible_target_split/`, and `apps/curvebook/tests/desktop_suite/visible_target_host.rs` ([run of 2026-12-29](runs/2026-12-29-visible-target.md)). Uses real human-path pointer/keyboard events (`EguiWfHarness`; see [pitfall 6](../pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)) and desktop-host native-menu/clipboard/modal/overlay/background-worker guards across single-table, multi-table, split-view (sheet-pair combinations and seeded state-machine fuzzing), X-column ranges, discontiguous selections, pending inline edits, MV formula bar, Info sheets, and Layout/Graph canvases. All 36 verified findings (including maintainer decisions F14a, F26b, F33b, and F35b) are fixed and guarded.
 
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
+
 ## degenerate-data
 
 Constant responses, empty groups, one distant X value and extreme scales give a correct answer, a blank or a clear error. They never give a significant result, a perfect fit or a zero error bar.
@@ -104,6 +116,8 @@ Constant responses, empty groups, one distant X value and extreme scales give a 
 | `CB-2031` fit stops early · `CB-2109` impossible error bars · `CB-2112` *R*² of 1 for a constant response | `c77d6cf1f` |
 
 **Guard:** `crates/engine/tests/core_suite/degenerate_data_guard/` (15 tests across 6 submodules, 0 strict expected failures, cross-referenced from `metamorphic_coherence.rs`; [run of 2026-12-29](runs/2026-12-29-degenerate-data.md)). Sweeps constant responses (exact and 1-ULP rounding), empty/singleton/all-excluded/zero-margin/rank-deficient inputs, one distant X value, extreme scales (`5e-324` through `1e308`), huge offsets (`1e12`–`1e17`), transform error propagation (GUM §5.1.2 `FirstOrderDeltaMethod`, `ReplicateEndpoints`, and `#55` partial-OOD `UpperLowerLimits`), chart SVG error bars, and methods reports through public `Session::execute` JSON commands. All 61 verified findings (including separated logistic GLM F15, paired multiple-row t-tests F5b, overdetermined noiseless nonlinear CIs, `SummaryPointError::SpreadOverflow`, and zero-variance Bartlett / Variance F-test sheets) are resolved and guarded.
+
+**Status (2027-01-02):** Downgraded to `partial` — pre-`v0.5.0` guard does not yet cover code added after `v0.5.0`.
 
 ## fresh-recalc
 
@@ -137,7 +151,7 @@ Across all graph families, scales, manual limits, axis breaks, and multi-panel l
 | `CB-1539` layouts drop inlay overlap bounds · `CB-1540` off-axis bars drawn as fake sliver · `CB-1541` lines bridge across off-axis groups · `CB-1710` duplicate rounded axis tick labels · `CB-1711` embedded tables silently drop rows · `CB-1712` histograms clamp overflow values flat at axis top · `CB-1716` cumulative histogram shifted half a bin · `CB-1717` legends merge distinct markers · `CB-1733` survival curves stop early at axis break · `CB-1734` bars start from wrong baseline · `CB-1743` error bars stop at break · `CB-1744` box whiskers drawn inside box · `CB-1746` shaded ranges vanish off-axis · `CB-1851` bubble plots drop log-unplottable points silently | `2b4a344b1` |
 | `CB-2009` tall shared legend drops entries silently · `CB-2019` shared legend merges before expanding `{{info:...}}` · `CB-2020` layout panel letters ignore grid order · `CB-2022` monochrome column legend draws absent dashes | `ce0a6c415` |
 
-**Extend:** `crates/chart/tests/chart_suite/scene_fidelity.rs` and `axes_scales_geometry.rs`. Sweep all 24 graph families (8 `GraphKind` + 16 `DiagnosticPlotKind`) across linear, log, symlog, broken, negative, and custom-background axes; check vector geometry, text-collision, contrast, omission warnings, and shift/shuffle invariances. Keep roadmap feature additions (`VPD1`, `VPD3`, `VPD6`, `VPD8`) out of bug-class runs.
+**Guard:** `crates/engine/tests/core_suite/honest_figures/` (10 files, 42 tests, ~7s, no expected failures; [run of 2027-01-01](runs/2027-01-01-honest-figures.md)). Builds figures through public `Session::execute` commands and reads the finished scene. `axis_window` and `other_families` crop every graph family with narrow, broken and non-linear axes and compare each shape with the uncropped figure. `cut_data` and `incomplete_rows` require a warning whenever the axis or a blank cell hides data. `labels_and_legends`, `layouts` and `shapes_and_tables` check tick values, legends, panel letters, whiskers, violins and tables. `readability` reads all text for overlap, contrast, and running off the page. `estimation_panels` checks both panels of an estimation plot on their own. Known gaps: names of far more groups than a page can hold still overlap (reported by the check before export), and randomly generated combinations of settings.
 
 ## export-fidelity
 

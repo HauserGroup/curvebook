@@ -10,7 +10,7 @@ use curvebook_stats::column::summarize_trimmed_mean;
 use curvebook_stats::two_group::{lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, yuen_unpaired_test};
 use curvebook_text::{LocaleNumberPolicy, RichText};
 
-use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
+use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_interval, emit_mapped_polyline, warn_hidden_marks};
 use super::super::{
     find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
 };
@@ -21,7 +21,7 @@ use super::shared::{
     BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, linked_trimmed_bootstrap,
     resolve_bootstrap_distribution, sanitize_ci_bounds, unpaired_diff_ci,
 };
-use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
+use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon, warn_hidden_summary};
 use crate::markers::emit_marker;
 use crate::scales::{compute_segment_tick_values, format_tick_series_rich};
 use crate::scene::{
@@ -148,20 +148,30 @@ pub(super) fn compile_gardner_altman(
     }
 
     let cat_x = vec![(0.0, data.group_a.label.clone()), (1.0, data.group_b.label.clone())];
-    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
-        scene,
-        &frame_graph,
-        doc,
-        &SegmentedFrameSpec {
-            x_bounds: (-0.55, 1.55),
-            y_bounds,
-            y2_bounds: None,
-            cat_x: Some(&cat_x),
-            cat_y: None,
-            margins: PlotMarginConfig { extra_right_pt: right_budget_pt, ..PlotMarginConfig::default() },
-        },
-        typography,
-    );
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let frame = SegmentedFrameSpec {
+        x_bounds: (-0.55, 1.55),
+        y_bounds,
+        y2_bounds: None,
+        cat_x: Some(&cat_x),
+        cat_y: None,
+        margins: PlotMarginConfig { extra_right_pt: right_budget_pt, ..PlotMarginConfig::default() },
+    };
+    let drawn_before = (scene.primitives.len(), scene.warnings.len());
+    let (mut x_axis, mut y_axis, _) = layout_and_render_segmented_chrome(scene, &frame_graph, doc, &frame, typography);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let mut delta_baseline_pt = None;
+    if !legacy_v1 && delta_line_meets_names(scene, drawn_before.0, &data, &style, typography) {
+        // Give the line with the difference its own place at the foot of the page.
+        scene.primitives.truncate(drawn_before.0);
+        scene.warnings.truncate(drawn_before.1);
+        let page_h = scene.height_pt;
+        let line_h = style.dense_pt + 3.0;
+        scene.height_pt = (page_h - line_h).max(0.5 * page_h);
+        (x_axis, y_axis, _) = layout_and_render_segmented_chrome(scene, &frame_graph, doc, &frame, typography);
+        scene.height_pt = page_h;
+        delta_baseline_pt = Some(page_h - 3.0);
+    }
 
     let left_r = scene.plot_rect_pt;
     let Some((_, xa_pt)) = x_axis.map_value(0.0) else {
@@ -177,14 +187,7 @@ pub(super) fn compile_gardner_altman(
     if data.draw_paired_lines && !data.paired_links.is_empty() {
         let slope_stroke = solid_stroke(Rgba8::rgba(95, 105, 118, 165), 0.9, LineDashStyle::Solid);
         for &(va, vb) in &data.paired_links {
-            if let (Some((_, ya)), Some((_, yb))) = (y_axis.map_value(va), y_axis.map_value(vb)) {
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(xa_pt, ya), PointPt::new(xb_pt, yb)),
-                    fill: None,
-                    stroke: Some(slope_stroke),
-                    clip: Some(left_r),
-                });
-            }
+            emit_mapped_polyline(scene, &x_axis, &y_axis, [(0.0, va), (1.0, vb)].into_iter(), slope_stroke);
         }
     }
 
@@ -240,14 +243,8 @@ pub(super) fn compile_gardner_altman(
     emit_group_mean_ci(scene, &data.group_a, mean_a_x, &y_axis, left_r, col_a, data.draw_paired_lines);
     emit_group_mean_ci(scene, &data.group_b, mean_b_x, &y_axis, left_r, col_b, data.draw_paired_lines);
 
-    let right_avail_x1 = (scene.width_pt - 4.0).max(0.0);
-    let right_avail_x0 = (left_r.right() + 10.0).min((right_avail_x1 - 12.0).max(left_r.right() + 2.0)).min(right_avail_x1);
-    let right_w = (right_avail_x1 - right_avail_x0).max(0.0);
-    let tick_reserve = (right_w * 0.45).clamp_or_lo(26.0, 46.0).min((right_w * 0.65).max(8.0));
-    let effect_x = (right_avail_x0 + (right_w * 0.22).clamp_or_lo(6.0, 26.0)).min((right_avail_x1 - tick_reserve - 6.0).max(right_avail_x0));
-    let right_spine_x = (effect_x + (right_w * 0.28).clamp_or_lo(8.0, 32.0))
-        .min((right_avail_x1 - tick_reserve).max(effect_x + 4.0))
-        .min((right_avail_x1 - 4.0).max(effect_x));
+    let layout = FloatingAxisLayout { delta_baseline_pt, ..FloatingAxisLayout::beside(left_r, scene.width_pt) };
+    let right_spine_x = layout.right_spine_x;
 
     let align_stroke = solid_stroke(Rgba8::rgb(90, 98, 108), 0.9, LineDashStyle::Dashed);
     let full_span_clip = RectPt::new(left_r.x, left_r.y, (right_spine_x - left_r.x).max(1.0) + 2.0, left_r.height);
@@ -268,16 +265,7 @@ pub(super) fn compile_gardner_altman(
         });
     }
 
-    let style = crate::resolve_figure_style(doc, &graph.spec);
-    render_floating_difference_axis(
-        scene,
-        graph,
-        &style,
-        &data,
-        &y_axis,
-        FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 },
-        typography,
-    );
+    render_floating_difference_axis(scene, graph, &style, &data, &y_axis, layout, typography);
 
     Ok(())
 }
@@ -287,17 +275,69 @@ struct FloatingAxisLayout {
     effect_x: f64,
     right_spine_x: f64,
     right_avail_x1: f64,
+    /// Baseline of the line with the difference, when it does not stand beside the group names.
+    delta_baseline_pt: Option<f64>,
+}
+
+impl FloatingAxisLayout {
+    fn beside(left_r: RectPt, page_w: f64) -> Self {
+        let right_avail_x1 = (page_w - 4.0).max(0.0);
+        let right_avail_x0 = (left_r.right() + 10.0).min((right_avail_x1 - 12.0).max(left_r.right() + 2.0)).min(right_avail_x1);
+        let right_w = (right_avail_x1 - right_avail_x0).max(0.0);
+        let tick_reserve = (right_w * 0.45).clamp_or_lo(26.0, 46.0).min((right_w * 0.65).max(8.0));
+        let effect_x = (right_avail_x0 + (right_w * 0.22).clamp_or_lo(6.0, 26.0)).min((right_avail_x1 - tick_reserve - 6.0).max(right_avail_x0));
+        let right_spine_x = (effect_x + (right_w * 0.28).clamp_or_lo(8.0, 32.0))
+            .min((right_avail_x1 - tick_reserve).max(effect_x + 4.0))
+            .min((right_avail_x1 - 4.0).max(effect_x));
+        Self { left_r, effect_x, right_spine_x, right_avail_x1, delta_baseline_pt: None }
+    }
+}
+
+/// The line that states the difference, and its interval when that is drawn.
+fn delta_line_text(data: &EstimationData, with_ci: bool) -> String {
+    let ci_suffix = if with_ci {
+        let pct_raw = format!("{:.2}", data.confidence.percent());
+        let pct = curvebook_math::format::trim_decimal_trailing_zeros(&pct_raw);
+        format!(", {pct}% CI")
+    } else {
+        String::new()
+    };
+    let (prefix, op) = match data.effect_mode {
+        EffectMode::GeometricMeanRatio => ("Ratio", "/"),
+        EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
+        EffectMode::TrimmedMeanDiff => ("\u{0394} trim", "\u{2212}"),
+        EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
+    };
+    format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_b.label, data.group_a.label)
+}
+
+/// True when the line with the difference has no room beside the names of the groups.
+fn delta_line_meets_names(
+    scene: &ChartScene,
+    drawn_before: usize,
+    data: &EstimationData,
+    style: &crate::ResolvedFigureStyle,
+    typography: &curvebook_text::ExportTypography,
+) -> bool {
+    let foot = scene.plot_rect_pt.bottom();
+    let width = |t: &PositionedText| text_metrics(&t.rich.plain_text(), t.font_size_pt, typography).width_pt;
+    let names_end = scene
+        .primitives
+        .iter()
+        .skip(drawn_before)
+        .filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t) } else { None })
+        .filter(|t| t.anchor_pt.y > foot && t.anchor_pt.y < foot + 16.0)
+        .map(|t| t.anchor_pt.x + if matches!(t.anchor, TextAnchor::Middle) { 0.5 * width(t) } else { 2.0 })
+        .fold(0.0_f64, f64::max);
+    let half = 0.5 * text_metrics(&delta_line_text(data, data.diff_ci.is_some()), style.dense_pt, typography).width_pt;
+    let centre = FloatingAxisLayout::beside(scene.plot_rect_pt, scene.width_pt).effect_x;
+    (centre - half).min(scene.width_pt - 2.0 - 2.0 * half) < names_end + 3.0
 }
 
 fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, y_axis: &SegmentedAxis, clip: RectPt, color: Rgba8, paired: bool) {
     let ci_stroke = StrokePaint::solid(Rgba8::rgb(25, 28, 34), 1.5);
-    if group.ci_lo.is_finite()
-        && group.ci_hi.is_finite()
-        && group.ci_lo < group.ci_hi
-        && let (Some((_, y_lo_pt)), Some((_, y_hi_pt))) = (y_axis.map_value(group.ci_lo), y_axis.map_value(group.ci_hi))
-    {
-        emit_vertical_whisker(scene, cx, y_lo_pt, y_hi_pt, 3.2, ci_stroke, clip);
-    }
+    emit_interval(scene, y_axis, (group.ci_lo, group.ci_hi), cx, 3.2, ci_stroke, clip);
+    warn_hidden_summary(&mut scene.warnings, y_axis, &group.label, group.mean, "its mark is");
     if let Some((_, y_mean_pt)) = y_axis.map_value(group.mean) {
         if paired {
             let marker = MarkerStyle {
@@ -339,7 +379,7 @@ fn render_floating_difference_axis(
     layout: FloatingAxisLayout,
     typography: &curvebook_text::ExportTypography,
 ) {
-    let FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 } = layout;
+    let FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1, delta_baseline_pt } = layout;
     let y_scale = y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_ratio = data.effect_mode == EffectMode::GeometricMeanRatio;
     let is_log = is_log_like(y_scale);
@@ -486,18 +526,34 @@ fn render_floating_difference_axis(
             (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
         }
     });
-    let max_title_span = (scene.height_pt - 8.0).max(12.0);
-    let raw_title_w = text_metrics(&right_title, style.tick_pt, typography).width_pt;
+    // The title ends above the line with the difference.
+    let title_foot =
+        if legacy_v1 { scene.height_pt } else { delta_baseline_pt.unwrap_or(left_r.bottom() + 13.0).min(scene.height_pt) - style.dense_pt };
+    let max_title_span = (title_foot - 8.0).max(12.0);
+    let title_width = |t: &str, pt: f64| t.lines().map(|l| text_metrics(l, pt, typography).width_pt).fold(0.0_f64, f64::max);
+    let too_small_on_one_line = style.tick_pt * max_title_span < super::multi_group::MIN_TITLE_PT * title_width(&right_title, style.tick_pt);
+    let right_title = if legacy_v1 || !too_small_on_one_line {
+        right_title
+    } else {
+        super::multi_group::break_title_to_panel(&right_title, max_title_span, style.tick_pt, typography)
+    };
+    let raw_title_w = title_width(&right_title, style.tick_pt);
     let title_font_pt = if raw_title_w > max_title_span && raw_title_w > 0.0 {
         (style.tick_pt * (max_title_span / raw_title_w)).clamp_or_lo(5.0, style.tick_pt)
     } else {
         style.tick_pt
     };
-    let fitted_right_title = crate::scales::truncate_plain_to_width_pt(&right_title, max_title_span, title_font_pt, typography);
-    let half_title_h = 0.5 * text_metrics(&fitted_right_title, title_font_pt, typography).width_pt;
-    let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min((right_avail_x1 - 0.5 * title_font_pt).max(0.0));
-    let title_y_lo = (2.0 + half_title_h).min(scene.height_pt * 0.5);
-    let title_y_hi = (scene.height_pt - 2.0 - half_title_h).max(title_y_lo);
+    let fitted_right_title = right_title
+        .lines()
+        .map(|l| crate::scales::truncate_plain_to_width_pt(l, max_title_span, title_font_pt, typography))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let half_title_h = 0.5 * title_width(&fitted_right_title, title_font_pt);
+    // Further lines stand between the first one and the axis.
+    let further_lines_pt = 1.2 * title_font_pt * (fitted_right_title.lines().count().saturating_sub(1) as f64);
+    let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0 + further_lines_pt).min((right_avail_x1 - 0.5 * title_font_pt).max(0.0));
+    let title_y_lo = (2.0 + half_title_h).min(title_foot * 0.5);
+    let title_y_hi = (title_foot - 2.0 - half_title_h).max(title_y_lo);
     let title_y = (0.5 * (spine_top_pt + spine_bot_pt)).clamp_or_lo(title_y_lo, title_y_hi);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain(fitted_right_title),
@@ -533,37 +589,18 @@ fn render_floating_difference_axis(
         );
     }
 
-    let mut drew_diff_ci = false;
-    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci
-        && diff_ci_lo.is_finite()
-        && diff_ci_hi.is_finite()
-        && diff_ci_lo < diff_ci_hi
-        && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
-            (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
-        && (y_ci_hi - y_ci_lo).abs() > 1e-6
-    {
-        emit_vertical_whisker(scene, effect_x, y_ci_lo, y_ci_hi, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip);
-        drew_diff_ci = true;
-    }
+    let drew_diff_ci = data.diff_ci.is_some_and(|(lo, hi)| {
+        let anchored = (effect_anchor_value(data, lo), effect_anchor_value(data, hi));
+        emit_interval(scene, y_axis, anchored, effect_x, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip)
+    });
     if let Some((_, y_eff_pt)) = y_axis.map_value(effect_anchor_value(data, data.diff)) {
         let eff_marker = diag_circle_marker(&graph.spec, Rgba8::BLACK, 6.8, 0.9);
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
+    } else {
+        warn_hidden_marks(scene, 1, "estimate of the difference");
     }
 
-    let ci_suffix = if drew_diff_ci {
-        let pct_raw = format!("{:.2}", data.confidence.percent());
-        let pct = curvebook_math::format::trim_decimal_trailing_zeros(&pct_raw);
-        format!(", {pct}% CI")
-    } else {
-        String::new()
-    };
-    let (prefix, op) = match data.effect_mode {
-        EffectMode::GeometricMeanRatio => ("Ratio", "/"),
-        EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
-        EffectMode::TrimmedMeanDiff => ("\u{0394} trim", "\u{2212}"),
-        EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
-    };
-    let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_b.label, data.group_a.label);
+    let delta_lbl = delta_line_text(data, drew_diff_ci);
     let max_delta_w = (scene.width_pt - 4.0).max(12.0);
     let raw_delta_w = text_metrics(&delta_lbl, style.dense_pt, typography).width_pt;
     let delta_font_pt = if raw_delta_w > max_delta_w && raw_delta_w > 0.0 {
@@ -576,7 +613,7 @@ fn render_floating_difference_axis(
     let delta_x_lo = (2.0 + half_delta_w).min(scene.width_pt * 0.5);
     let delta_x_hi = (scene.width_pt - 2.0 - half_delta_w).max(delta_x_lo);
     let delta_x = effect_x.clamp_or_lo(delta_x_lo, delta_x_hi);
-    let delta_y = (left_r.bottom() + 13.0).min((scene.height_pt - 2.0).max(delta_font_pt));
+    let delta_y = delta_baseline_pt.unwrap_or_else(|| (left_r.bottom() + 13.0).min((scene.height_pt - 2.0).max(delta_font_pt)));
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain(fitted_delta_lbl),
         anchor_pt: PointPt::new(delta_x, delta_y),

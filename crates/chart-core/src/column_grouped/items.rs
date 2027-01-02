@@ -18,7 +18,7 @@ use curvebook_stats::common::quartiles_hinge;
 use super::summary_bars::{
     MAX_REPLICATE_MARKERS, SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour,
     emit_segmented_box_and_whiskers, emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, omission_hides_bar,
-    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_points,
+    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_center, warn_hidden_points, warn_hidden_summary,
 };
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::hatching::{HatchMetrics, emit_patterned_rect};
@@ -46,6 +46,8 @@ struct BaTrajectoryCtx<'a> {
     stroke: StrokePaint,
     default_marker: Option<MarkerStyle>,
     is_horizontal: bool,
+    /// Values without a place on the value axis, per slot.
+    hidden: std::cell::RefCell<BTreeMap<usize, Vec<f64>>>,
 }
 
 fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_>, traj: &[BaObsPoint<'_>], ext_per_slot: &mut [f64]) {
@@ -101,6 +103,7 @@ fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_
         } else {
             flush_run(scene, &mut run_cmds, run_key);
             run_key = None;
+            ctx.hidden.borrow_mut().entry(obs.slot_idx).or_default().push(obs.val);
         }
     }
     flush_run(scene, &mut run_cmds, run_key);
@@ -254,7 +257,8 @@ pub(super) fn render_before_after_connectors_oriented(
     let clip = scene.plot_rect_pt;
     let stroke = StrokePaint::solid(line_color, width_pt.max(0.75));
     let mut ext_per_slot: Vec<f64> = vec![if is_horizontal { clip.x } else { clip.bottom() }; items.len()];
-    let traj_ctx = BaTrajectoryCtx { override_idx, sheet_id: &sheet.id, axes, clip, stroke, default_marker, is_horizontal };
+    let hidden = std::cell::RefCell::default();
+    let traj_ctx = BaTrajectoryCtx { override_idx, sheet_id: &sheet.id, axes, clip, stroke, default_marker, is_horizontal, hidden };
 
     match &sheet.archetype {
         TableArchetype::Column(col_table) => {
@@ -282,7 +286,12 @@ pub(super) fn render_before_after_connectors_oriented(
         }
     }
 
+    let hidden = traj_ctx.hidden.take();
     for &(slot_idx, item) in &ba_cols {
+        if let Some(vals) = hidden.get(&slot_idx) {
+            let axis = if !is_horizontal && item.bind_to_right_y2 { traj_ctx.axes.y2.unwrap_or(traj_ctx.axes.y) } else { traj_ctx.axes.y };
+            warn_hidden_points(&mut scene.warnings, axis, &item.match_label, vals);
+        }
         if let Some((_, cat_pt)) = traj_ctx.axes.x.map_value(item.x_pos) {
             let ext = ext_per_slot.get(slot_idx).copied().unwrap_or(if is_horizontal { clip.x } else { clip.bottom() });
             out_bounds.push(RenderedSlotBound {
@@ -385,9 +394,25 @@ fn render_bar_item_oriented(
             .segments
             .windows(2)
             .any(|w| matches!(w, [a, b] if tip_data > a.domain_min.max(a.domain_max) && tip_data < b.domain_min.min(b.domain_max)))
-        && !scene.warnings.iter().any(|w| w.code == "axis_break_gap_skipped")
     {
-        scene.warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("bar value {tip_data} falls inside broken-axis gap")));
+        scene.warnings.push(ChartWarning::new(
+            "axis_break_gap_skipped",
+            if item.stack_group.is_some() {
+                format!("the end of the part of '{}' ({}) in its stack falls inside broken-axis gap", item.match_label, format_point_value(center))
+            } else {
+                format!("bar value {} of '{}' falls inside broken-axis gap", format_point_value(tip_data), item.match_label)
+            },
+        ));
+    } else if item.stack_group.is_some() {
+        if val_axis.map_value(tip_data).is_none() {
+            let lost = if val_axis.bar_spans(base_data, tip_data).is_empty() { "not drawn" } else { "cut off" };
+            let (name, value) = (&item.match_label, format_point_value(center));
+            let message = format!("the part of '{name}' ({value}) in its stack ends outside the axis range, so it is {lost}");
+            scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
+        }
+    } else {
+        let lost = if active_eb.is_some() { "the end of its bar and that part of its error bar are" } else { "the end of its bar is" };
+        warn_hidden_summary(&mut scene.warnings, val_axis, &item.match_label, tip_data, lost);
     }
 
     let mut extent_pt = tip_pv;
@@ -397,7 +422,7 @@ fn render_bar_item_oriented(
     if hide_bar && let Some((seg_idx, pv)) = val_axis.map_value(tip_data) {
         emit_center_crossbar(scene, cx, pv, bar_w_pt, is_horizontal, val_axis.segment_clip_rect(clip, seg_idx));
     }
-    for span in val_axis.map_interval(base_data, tip_data).into_iter().filter(|_| !hide_bar) {
+    for span in val_axis.bar_spans(base_data, tip_data).into_iter().filter(|_| !hide_bar) {
         let seg_clip = val_axis.segment_clip_rect(clip, span.segment_index);
         let v0 = span.start_pt.min(span.end_pt);
         let v1 = span.start_pt.max(span.end_pt);
@@ -518,6 +543,9 @@ fn render_aligned_dot_item_oriented(
         if show_mark {
             emit_center_crossbar(scene, cx, c_pv, slot_w_pt, is_horizontal, clip);
         }
+    } else if show_mark || active_eb.is_some() {
+        let lost = if active_eb.is_some() { "its summary line and that part of its error bar are" } else { "its summary line is" };
+        warn_hidden_summary(&mut scene.warnings, val_axis, &item.match_label, center, lost);
     }
     if let Some(eb) = active_eb {
         scene.with_group("error-bars", |scene| {
@@ -573,6 +601,7 @@ pub(super) fn render_presummarized_summary_interval(
     let (_, py_hi, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_center || c_hi {
         emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, center, hi]);
+        warn_hidden_center(&mut scene.warnings, cfg.val_axis, cfg.series_label, center);
     }
 
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.2);
@@ -652,6 +681,7 @@ pub(super) fn render_presummarized_range_box(
     let (_, _, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_center || c_hi {
         emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, center, hi]);
+        warn_hidden_center(&mut scene.warnings, cfg.val_axis, cfg.series_label, center);
     }
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.1);
     let mut extent_pt: Option<f64> = None;
@@ -819,6 +849,7 @@ pub fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg
     let (_, _, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
     if c_q1 || c_med || c_q3 || c_wlo || c_whi {
         emit_clipped_domain_warning(&mut scene.warnings, val_axis, &[q1, median, q3, w_lo, w_hi]);
+        warn_hidden_center(&mut scene.warnings, val_axis, cfg.series_label, median);
     }
 
     let stroke = StrokePaint::solid(stroke_color, 1.1);
@@ -1040,7 +1071,8 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
     if profile.len() < 2 {
         let (_, py, clipped) = val_axis.map_clamped_to_nearest(median);
         if clipped {
-            emit_clipped_domain_warning(&mut scene.warnings, val_axis, &[median]);
+            warn_hidden_summary(&mut scene.warnings, val_axis, cfg.series_label, median, "its line is");
+            return None;
         }
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * half_max_w, py), oriented_pt(cx, is_horizontal, 0.5 * half_max_w, py)),
@@ -1133,6 +1165,10 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
         if let Some(dot_ext) = emit_replicate_dots_oriented(scene, sorted_obs, &dot_ctx) {
             extent_pt = if is_horizontal { extent_pt.max(dot_ext) } else { extent_pt.min(dot_ext) };
         }
+    } else {
+        // Without drawn points the cut in the outline is the only trace of values off the axis.
+        let hidden: Vec<f64> = sorted.iter().copied().filter(|v| val_axis.map_value(*v).is_none()).collect();
+        warn_hidden_points(&mut scene.warnings, val_axis, cfg.series_label, &hidden);
     }
 
     Some(extent_pt)
@@ -1221,7 +1257,10 @@ pub(super) fn build_kde_profile<'a>(
         None
     };
 
-    if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, domain_clamp) {
+    if let Some(mut curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, domain_clamp) {
+        if let Some(clamp) = domain_clamp {
+            keep_width_of_whole_profile(&mut curve.points, sorted, clip_to_observed, clamp);
+        }
         return (std::borrow::Cow::Owned(curve.points), unclipped_bounds);
     }
     // Fallback band when observations are constant within the clamped domain.
@@ -1237,6 +1276,20 @@ pub(super) fn build_kde_profile<'a>(
     }
     let fallback = (0..KDE_SAMPLES).map(|i| (lo + (hi - lo) * ((i as f64) / ((KDE_SAMPLES - 1) as f64)), 0.2)).collect();
     (std::borrow::Cow::Owned(fallback), unclipped_bounds)
+}
+
+/// The profile of the visible part has width 1 at its own widest place. When the widest place of the
+/// whole distribution is off the axis, scale it back so that a cropped violin is not drawn wider.
+fn keep_width_of_whole_profile(visible: &mut [(f64, f64)], sorted: &[f64], clip_to_observed: bool, (lo, hi): (f64, f64)) {
+    let Some(whole) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, None) else { return };
+    let widest = |points: &[(f64, f64)]| points.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0);
+    let (Some(peak), Some(visible_peak)) = (widest(&whole.points), widest(visible)) else { return };
+    if peak < lo || peak > hi {
+        let scale = interpolate_profile_width(&whole.points, visible_peak);
+        for point in visible {
+            point.1 *= scale;
+        }
+    }
 }
 
 fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {
@@ -1300,7 +1353,7 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
             hidden.push(o.value);
         }
     }
-    warn_hidden_points(&mut scene.warnings, ctx, &hidden);
+    warn_hidden_points(&mut scene.warnings, ctx.val_axis, ctx.series_label, &hidden);
     if mapped.is_empty() {
         return None;
     }

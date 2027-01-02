@@ -8,7 +8,7 @@ use super::DiagPoint;
 use crate::markers::emit_marker;
 use crate::scales::segment_cell_rect;
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
-use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome};
 use crate::xy::SegmentedAxis;
 
 /// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges on
@@ -125,6 +125,36 @@ pub(super) fn emit_overridden_diag_point_lazy(
     true
 }
 
+/// False for a point that the user has hidden.
+fn is_kept(override_idx: &crate::PointOverrideIndex<'_>, pt: &DiagPoint) -> bool {
+    let src = &pt.source;
+    override_idx.resolve_marker_for_col(&src.sheet_id, src.col, src.row, Some(src.subcol), MarkerStyle::default()).is_some()
+}
+
+/// Say how many points have no place on the axes; `points` holds each with whether it has one.
+pub(super) fn warn_hidden_diag_points<'a>(
+    scene: &mut ChartScene,
+    override_idx: &crate::PointOverrideIndex<'_>,
+    points: impl Iterator<Item = (&'a DiagPoint, bool)>,
+) {
+    warn_hidden_marks(scene, points.filter(|(p, on_axis)| !on_axis && is_kept(override_idx, p)).count(), "point");
+}
+
+/// Say how many marks have no place on the axes. `noun` is the singular name of the mark.
+pub(super) fn warn_hidden_marks(scene: &mut ChartScene, hidden: usize, noun: &str) {
+    warn_hidden_marks_of(scene, hidden, noun, "");
+}
+
+/// As [`warn_hidden_marks`], with words that follow the noun ("in 'Control'").
+pub(super) fn warn_hidden_marks_of(scene: &mut ChartScene, hidden: usize, noun: &str, which: &str) {
+    if hidden > 0 {
+        let plural = if hidden == 1 { "" } else { "s" };
+        let space = if which.is_empty() { "" } else { " " };
+        let message = format!("{hidden} {noun}{plural}{space}{which} hidden outside axis range");
+        scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
+    }
+}
+
 pub(super) fn emit_diag_scatter_points(
     scene: &mut ChartScene,
     spec: &GraphSpec,
@@ -136,15 +166,17 @@ pub(super) fn emit_diag_scatter_points(
     let override_idx = crate::PointOverrideIndex::new(spec);
     let scatter_start = scene.primitives.len();
     let mut emitted_count = 0_usize;
+    let mut hidden = 0_usize;
     for pt in pts {
-        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y))
-            && emit_overridden_diag_point_lazy(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, || {
+        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) {
+            emitted_count += usize::from(emit_overridden_diag_point_lazy(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, || {
                 crate::xy::format_labeled_xy_summary(style.x_summary_label, pt.x, style.y_summary_label, pt.y)
-            })
-        {
-            emitted_count += 1;
+            }));
+        } else {
+            hidden += usize::from(is_kept(&override_idx, pt));
         }
     }
+    warn_hidden_marks(scene, hidden, "point");
     scene.record_scatter_layer_if_dense(spec, "diag-scatter", scatter_start, emitted_count, scene.plot_rect_pt, Some(scene.plot_rect_pt));
 }
 
@@ -258,6 +290,8 @@ pub(super) fn emit_diag_stat_badge(scene: &mut ChartScene, badge: String, y_pt: 
     }
 }
 
+/// Draw a line through `coords`, cut to the axes: a point off the axis ends the line at the axis
+/// edge and not at the last visible point.
 pub(super) fn emit_mapped_polyline(
     scene: &mut ChartScene,
     x_axis: &SegmentedAxis,
@@ -265,59 +299,42 @@ pub(super) fn emit_mapped_polyline(
     coords: impl Iterator<Item = (f64, f64)>,
     stroke: StrokePaint,
 ) {
-    let mut path = Path2D::new();
-    let mut prev_cell: Option<(usize, usize)> = None;
-    let flush = |scene: &mut ChartScene, path: &mut Path2D, cell: Option<(usize, usize)>| {
-        if path.commands.len() >= 2
-            && let Some((sx, sy)) = cell
-            && let (Some(seg_x), Some(seg_y)) = (x_axis.segments.get(sx), y_axis.segments.get(sy))
-        {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: std::mem::take(path),
-                fill: None,
-                stroke: Some(stroke),
-                clip: Some(segment_cell_rect(seg_x, seg_y)),
-            });
-        } else {
-            path.commands.clear();
-        }
-    };
-
-    for (xv, yv) in coords {
-        if let (Some((sx, px)), Some((sy, py))) = (x_axis.map_value(xv), y_axis.map_value(yv)) {
-            let p = PointPt::new(px, py);
-            let cell = (sx, sy);
-            if prev_cell != Some(cell) {
-                flush(scene, &mut path, prev_cell);
-                prev_cell = Some(cell);
-                path_move(&mut path, p);
-            } else {
-                path_line(&mut path, p);
-            }
-        } else {
-            flush(scene, &mut path, prev_cell);
-            prev_cell = None;
-        }
+    let pts: Vec<(f64, f64)> = coords.collect();
+    let mut diag = crate::scales::ScaleDiagnostics::default();
+    for part in crate::scales::split_polyline_across_segments(&pts, &x_axis.resolved, &y_axis.resolved, &mut diag) {
+        scene.primitives.push(ScenePrimitive::Path { path: part.path, fill: None, stroke: Some(stroke), clip: Some(part.clip_rect) });
     }
-    flush(scene, &mut path, prev_cell);
 }
 
-pub(super) fn emit_vertical_whisker(scene: &mut ChartScene, cx: f64, y_lo_pt: f64, y_hi_pt: f64, cap_half: f64, stroke: StrokePaint, clip: RectPt) {
-    if !cx.is_finite() || !y_lo_pt.is_finite() || !y_hi_pt.is_finite() || (y_hi_pt - y_lo_pt).abs() <= 1e-6 {
-        return;
+/// Draw the interval `[lo, hi]` of `axis` at `cross_pt` on the other axis, with a cap at each end that
+/// is on the axis. Returns whether any part of it is visible.
+pub(super) fn emit_interval(
+    scene: &mut ChartScene,
+    axis: &SegmentedAxis,
+    (lo, hi): (f64, f64),
+    cross_pt: f64,
+    cap_half: f64,
+    stroke: StrokePaint,
+    clip: RectPt,
+) -> bool {
+    if !lo.is_finite() || !hi.is_finite() || !cross_pt.is_finite() || lo >= hi {
+        return false;
     }
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(PointPt::new(cx, y_lo_pt), PointPt::new(cx, y_hi_pt)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
-    for y_end in [y_lo_pt, y_hi_pt] {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(cx - cap_half, y_end), PointPt::new(cx + cap_half, y_end)),
-            fill: None,
-            stroke: Some(stroke),
-            clip: Some(clip),
-        });
+    let vertical = axis.orientation == crate::scales::AxisOrientation::Vertical;
+    let at = |along: f64, cross: f64| if vertical { PointPt::new(cross, along) } else { PointPt::new(along, cross) };
+    let mut lines: Vec<(PointPt, PointPt)> = axis
+        .map_interval(lo, hi)
+        .iter()
+        .filter(|s| (s.end_pt - s.start_pt).abs() > 1e-6)
+        .map(|s| (at(s.start_pt, cross_pt), at(s.end_pt, cross_pt)))
+        .collect();
+    let visible = !lines.is_empty();
+    if visible && cap_half > 0.0 {
+        let caps = [lo, hi].into_iter().filter_map(|v| axis.map_value(v));
+        lines.extend(caps.map(|(_, pv)| (at(pv, cross_pt - cap_half), at(pv, cross_pt + cap_half))));
     }
+    for (p0, p1) in lines {
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: Some(clip) });
+    }
+    visible
 }

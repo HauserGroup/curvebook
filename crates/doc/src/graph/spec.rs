@@ -608,6 +608,10 @@ pub struct GraphSpec {
     /// Explicit scale override for [`DiagnosticPlotKind::ForestPlot`] (`Some(true)` = ratio with null line 1, `Some(false)` = difference with null line 0, `None` = auto).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forest_ratio_scale: Option<bool>,
+    /// When `true` and `forest_ratio_scale` is unset, an estimate column that names a ratio (`Hazard ratio`)
+    /// turns the ratio scale on. Set on new forest plots; absent in older files, which keep their look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forest_ratio_from_title: bool,
     /// Explicit X-axis choice for [`DiagnosticPlotKind::ResidualPlot`] (`None` preserves legacy `FittedValue`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub residual_x_axis: Option<ResidualPlotXAxis>,
@@ -887,6 +891,7 @@ impl GraphSpec {
             forest_show_pooled_diamond: is_meta_analysis_forest_table(&sheet.archetype),
             forest_include_intercept: false,
             forest_ratio_scale: None,
+            forest_ratio_from_title: false,
             residual_x_axis: None,
             residual_y_kind: None,
             forest_significant_only: false,
@@ -969,6 +974,8 @@ pub(crate) struct RawGraphSpec {
     #[serde(default)]
     forest_ratio_scale: Option<bool>,
     #[serde(default)]
+    forest_ratio_from_title: bool,
+    #[serde(default)]
     residual_x_axis: Option<ResidualPlotXAxis>,
     #[serde(default)]
     residual_y_kind: Option<ResidualPlotKind>,
@@ -1034,6 +1041,7 @@ impl GraphSpec {
             forest_show_pooled_diamond: raw.forest_show_pooled_diamond,
             forest_include_intercept: raw.forest_include_intercept,
             forest_ratio_scale: raw.forest_ratio_scale,
+            forest_ratio_from_title: raw.forest_ratio_from_title,
             residual_x_axis: raw.residual_x_axis,
             residual_y_kind: raw.residual_y_kind,
             forest_significant_only: raw.forest_significant_only,

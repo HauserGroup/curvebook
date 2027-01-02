@@ -353,6 +353,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
         }
     }
 
+    super::scatter_common::warn_hidden_diag_points(scene, &override_idx, pts.iter().map(|p| &p.diag).zip(mapped_xy.iter().map(Option::is_some)));
     emit_volcano_ns_cloud(scene, &ns_raster_coords, volc.ns_render_mode, ns_col, r);
 
     let crosshair_stroke = solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed);
@@ -972,6 +973,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                             });
                         }
                     }
+                    super::warn_incomplete_rows(ds, &[x_idx, y_idx], warnings);
                     let y_metric = apply_volcano_raw_y_transform(&yc.title, &mut raw, warnings);
                     let x_title_low = xc.title.to_ascii_lowercase();
                     let is_diff = x_title_low.contains("diff") && !x_title_low.contains("log2") && !x_title_low.contains("fold");
@@ -1065,6 +1067,8 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
                 rotation_deg: 0.0,
                 color: stroke.color,
             }));
+        } else {
+            scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", format!("{label} is outside axis range and not drawn")));
         }
     }
     Ok(())
@@ -1349,6 +1353,10 @@ fn extract_bland_altman_data(graph: &GraphSheet, doc: &ProjectDocument, warnings
     }
     let xy_one = matches!(&ds.archetype, TableArchetype::Xy(_)) && s_cols.len() == 1;
     let extracted = extract_bland_altman_pairs_from_ds(ds, ba_a, ba_b, xy_one.then_some(true), xy_one.then_some(ba_a), false, graph)?;
+    if !xy_one {
+        let mv = graph.spec.multivariate.as_ref().filter(|_| matches!(&ds.archetype, TableArchetype::MultipleVariables(_)));
+        super::warn_incomplete_rows(ds, &mv.map_or([ba_a, ba_b], |m| [m.x_column, m.y_column]), warnings);
+    }
     let ba = bland_altman(&extracted.a, &extracted.b, title_pct_diff, ConfidenceLevel::DEFAULT_95).ok()?;
     let (loa_hi_label, loa_lo_label) = format_bland_altman_loa_labels(ba.bias, ba.loa_lower, ba.loa_upper, Some(ba.sd_bias), z_default, false);
     let points = ba

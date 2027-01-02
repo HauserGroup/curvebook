@@ -116,6 +116,34 @@ fn warn_pre_summarized_summary_only(warnings: &mut Vec<ChartWarning>) {
     ));
 }
 
+/// Say how many rows of `ds` are not in the figure because a value in one of `cols` is blank or excluded.
+///
+/// A row without any value is an empty row of the table, so it is not counted.
+pub(super) fn warn_incomplete_rows(ds: &DataSheet, cols: &[usize], warnings: &mut Vec<ChartWarning>) {
+    let value = |r: usize, c: usize| -> Option<f64> {
+        let first_of = |sets: &[curvebook_doc::DataSetColumn]| sets.get(c)?.cells.get(r)?.first()?.active_number();
+        match &ds.archetype {
+            TableArchetype::MultipleVariables(mv) => mv.variables.get(c)?.cells.get(r)?.active_number(),
+            TableArchetype::Column(t) => first_of(&t.data_sets),
+            TableArchetype::Grouped(t) => first_of(&t.data_sets),
+            TableArchetype::Xy(t) => first_of(&t.data_sets),
+            _ => None,
+        }
+        .filter(|v| v.is_finite())
+    };
+    let cols: Vec<usize> = cols.iter().copied().filter(|&c| c < ds.archetype.column_count()).collect();
+    let incomplete = (0..ds.archetype.row_count())
+        .filter(|&r| {
+            let found = cols.iter().filter(|&&c| value(r, c).is_some()).count();
+            found > 0 && found < cols.len()
+        })
+        .count();
+    if incomplete > 0 {
+        let message = format!("{incomplete} row(s) left out of the figure because a value is missing or excluded");
+        push_unique_warning(warnings, "incomplete_rows_omitted", message);
+    }
+}
+
 fn push_unique_warning(warnings: &mut Vec<ChartWarning>, code: &'static str, message: String) {
     if !warnings.iter().any(|w| w.code == code && w.message == message) {
         warnings.push(ChartWarning::new(code, message));

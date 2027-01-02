@@ -20,7 +20,7 @@ use super::items::{
 };
 use super::summary_bars::{
     SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_patterned_violin_contour, emit_segmented_box_and_whiskers,
-    emit_segmented_violin_contours, maybe_warn_violin_tails_clamped,
+    emit_segmented_violin_contours, maybe_warn_violin_tails_clamped, warn_hidden_center,
 };
 use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values, sorted_finite_obs};
 use crate::scene::{ChartScene, ChartWarning, StrokePaint};
@@ -185,6 +185,7 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
     let (_, _, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
     if c_q1 || c_med || c_q3 || c_wlo || c_whi {
         emit_clipped_domain_warning(&mut scene.warnings, val_axis, &[q1, median, q3, w_lo, w_hi]);
+        warn_hidden_center(&mut scene.warnings, val_axis, cfg.series_label, median);
     }
     let box_ext = emit_segmented_box_and_whiskers(
         scene,
