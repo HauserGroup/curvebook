@@ -1,8 +1,8 @@
 # 2027-01-02 · general-findings
 
-**Now:** step 4 of 6, fixing and a second search · updated 16:11 · deadline 19:03
-**So far:** 33 confirmed (CB-2119 to CB-2151), 29 fixed, 4 open
-**Decisions for you:** CB-2146 (LogTau), CB-2147 (near-exact rule), CB-2149 (bulk discard)
+**Now:** paused at the maintainer's request during step 4 of 6 · updated 16:37 · deadline 19:03
+**So far:** 50 confirmed (CB-2119 to CB-2168), 38 fixed, 12 open (4 of them have a change in place without a test of its own)
+**Decisions for you:** CB-2146 (LogTau), CB-2147 (near-exact rule), CB-2149 (bulk discard), CB-2165 (name the SD bars), CB-2166 (excluded codes), CB-2167 (removed columns), CB-2168 (cap the Word table)
 
 Special class, set by the maintainer: general findings of bugs, hardening, performance and simplification (the four passes in [ledger.md](../ledger.md)), with priority on code added or changed in `v0.5.0..HEAD`. Findings get `CB-` numbers and full entries in the ledger, as the maintainer asked, instead of `F` numbers here.
 
@@ -28,6 +28,12 @@ This class has no single rule, so it has no single guard and no old commit to pr
 - 15:53 CB-2136 to CB-2140 fixed. All five tests fail on the old code. Suites of doc, chart, fit, stats, stats-survival and methods-report: 0 failed.
 - 16:05 CB-2141 to CB-2145 fixed; CB-2146 to CB-2149 recorded as open. The tests for 2141, 2142, 2143 and 2145 fail on the old code; 2144 has a new test that needs the new cache. Suites: engine 237 + 904, math 213 + 114 + 9, ui-egui 720 + 952 (6 ignored), 0 failed. One existing test built an imported result with a native version stamp, which only the old bug removed; its setup is corrected and its checks are unchanged.
 - 16:11 CB-2150 and CB-2151 fixed. The test for 2150 fails on the old code ("closing after a save"). curvebook lib 209, desktop_suite 156, 0 failed. Three read-only searchers started 16:07 on exports and files, statistics tables, and figures.
+- 16:18 CB-2152 fixed: undo after Save As switched back to the original file. The test fails on the old code. The three searchers have reported 17 findings, none about security.
+- 16:21 CB-2153 fixed. Engine 237 + 906, 0 failed. The test fails on the old code.
+- 16:27 CB-2154 to CB-2159 fixed. Their tests fail on the old code.
+- 16:33 Two changes contradicted existing tests and were taken back: CB-2165 and CB-2166.
+- 16:36 CB-2160 fixed; its test fails on the old code. CB-2161 to CB-2164 have a change in place but no test yet. Suites: engine 237 + 907, chart 46 + 396 + 3, chart-core 145, doc 143 + 121, format-core 84, methods-report 45, render 52 + 37, svg 27 + 37, 0 failed.
+- 16:37 Paused. Not done: tests for CB-2161 to CB-2164, clippy, `cargo xtask ci quick`, `human_wf_suite`, the reviewer and the blind searcher (step 5), `classes.md`, the release notes and the final report (step 6).
 
 ## Candidates not yet reproduced
 
@@ -44,3 +50,5 @@ Reported by reading the code. A candidate becomes a finding, with a `CB-` number
 Full entries are in [ledger.md](../ledger.md).
 
 ## Final report
+
+Not written: the run is paused. See the last log line.

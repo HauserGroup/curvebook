@@ -783,3 +783,22 @@ fn replacing_a_table_keeps_the_study_design_on_its_columns() {
     );
     assert_eq!(allocation(&s), json!({ "kind": "column", "col": 1 }), "a column that moved is followed");
 }
+
+/// The methods text names the control group that `reference_group` chose, not the stored column.
+#[test]
+fn the_methods_text_names_the_reference_group_that_was_used() {
+    let mut s = Session::new();
+    let csv = "Low,Mid,High\n1,4,9\n1.3,4.4,9.5\n0.9,4.1,9.2\n1.1,3.7,8.8\n";
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "d", "archetype": "column", "csv": csv, "header_rows": 1 }));
+    for reference in [json!({ "kind": "level", "label": "High" }), json!({ "kind": "column", "index": 2 })] {
+        ok_cmd(
+            &mut s,
+            "stats.run",
+            json!({ "source_sheet_id": "d", "sheet_id": "r", "kind": "welch_anova", "multiplicity": "dunnett", "reference_group": reference, "overwrite": true }),
+        );
+        let text =
+            curvebook_methods_report::generate_methods_report(s.document(), &SheetId::new("r"), curvebook_methods_report::ReportFormat::PlainText)
+                .unwrap();
+        assert!(text.contains("Control column for post-hoc comparisons: High"), "{reference}: {text}");
+    }
+}

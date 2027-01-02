@@ -197,8 +197,11 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
             Some(t.rows.iter().any(|row| matches!(row.get(col), Some(ResultCell::Number { .. }))))
         };
         let undefined = res.is_computed_readable() && res.tabs.iter().find_map(eta_cell) == Some(false);
-        runs.push(plain(if undefined {
+        let constant = res.tabs.iter().any(|t| t.footnotes.iter().any(|f| f.starts_with("The response does not vary")));
+        runs.push(plain(if undefined && constant {
             UNDEFINED_EFFECT_SIZES
+        } else if undefined {
+            " Effect sizes are not reported, because they could not be computed for this design (for example when a combination of factor levels has no data)."
         } else if is_reml {
             " Effect sizes are not reported for REML mixed-effects fits."
         } else if is_shrinkage_fallback {

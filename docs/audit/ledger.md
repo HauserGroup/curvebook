@@ -286,6 +286,125 @@ Each fix carries a test that failed on the old code. See [the run file](runs/202
 - **Trigger / Impact:** None for users. The next reader is misled about what is deleted.
 - **Suggested Fix:** Removed. Only the button in the recovery prompt deletes old items.
 
+### CB-2152 — Undo after Save As switches the project back to the original file (fixed)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/engine/src/undo.rs`, `crates/engine/src/lib.rs`, `crates/engine/src/recovery.rs`
+- **Evidence:** An undo step restored the file path along with the document. Already in v0.5.0.
+- **Trigger / Impact:** Save As, then Undo, then Save overwrites the original file without a word.
+- **Suggested Fix:** Only a step that replaced the whole document carries a file. Test: `undo_after_save_as_keeps_the_new_file`.
+
+### CB-2153 — Replacing a table from CSV leaves the study design on the old column numbers (fixed)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/engine/src/cmd/table/convert/`, `crates/engine/src/cmd/table/import/csv.rs`, `crates/engine/src/cmd/table/simulate.rs`
+- **Evidence:** Analyses followed moved columns on replace, the study design did not.
+- **Trigger / Impact:** A file with its columns in another order makes a new test compare the wrong groups.
+- **Suggested Fix:** The study design uses the same column plan as the analyses. Test: `replacing_a_table_keeps_the_study_design_on_its_columns`.
+
+### CB-2154 — Word tables list SD and N as observations (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/chart/src/figure_description.rs`
+- **Evidence:** `collect_column_exact_values` looped over every subcolumn.
+- **Trigger / Impact:** For mean/SD/N tables the exact-value table in a Word export shows SD and N as Y values.
+- **Suggested Fix:** Only the first subcolumn of a summary table is a Y value. Test: `exact_values_of_a_summary_table_list_only_its_means`.
+
+### CB-2155 — Figures with data are described as having none (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/chart/src/figure_description.rs`
+- **Evidence:** Table types without an exact-value list fell through to "No source observations are recorded for this figure."
+- **Trigger / Impact:** Pie, contingency, multiple-variables and nested graphs get that sentence in Word.
+- **Suggested Fix:** The sentence is used only for table types that have a list. Checked at the end of the CB-2154 test, which stops earlier on the old code, so this part was not separately seen to fail.
+
+### CB-2156 — Ratio forest plot with a zero draws "no effect" at 0 (fixed)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/roc_forest.rs`
+- **Evidence:** The null line was 1 only if every value was above 0.
+- **Trigger / Impact:** One group without events moves the reference line of all ratios from 1 to 0.
+- **Suggested Fix:** The line is at 1 for ratios unless a value is negative. Test: `a_ratio_forest_with_a_zero_estimate_keeps_its_no_effect_line_at_one`.
+
+### CB-2157 — Diagnostic plots carry the X title of their table (fixed)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/scatter_common.rs`
+- **Evidence:** A new graph copies the table title, and the plot took it for one the user had typed.
+- **Trigger / Impact:** Quantiles, fitted values or row numbers stand under "Dose (mg)".
+- **Suggested Fix:** A title equal to the one of the table counts as the default. Test: `diagnostic_plots_do_not_borrow_the_x_title_of_their_table`.
+
+### CB-2158 — Residuals "against the predictor" are drawn against fitted values (fixed)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/fit/src/result/linear.rs`
+- **Evidence:** The residual table of a linear regression had no X column, and the plot fell back silently.
+- **Trigger / Impact:** The axis says dose and shows fitted values.
+- **Suggested Fix:** The table has an X column. Test: `linear_regression_residuals_can_be_drawn_against_the_predictor`.
+
+### CB-2159 — Forest plot of a lognormal ANOVA does not say that it shows ln differences (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/contrast_forest.rs`
+- **Evidence:** The plot took the "Log Mean Diff." column whatever scale was asked for.
+- **Trigger / Impact:** ln differences appear as "Contrast Estimate", or as a ratio when a ratio is asked for.
+- **Suggested Fix:** The title names the ln scale, and a ratio scale draws the ratio columns. Test: `a_lognormal_contrast_forest_names_its_scale_and_draws_ratios_when_asked`.
+
+### CB-2160 — One-way methods text names the wrong control group (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/methods-report/src/describe_groups/anova.rs`
+- **Evidence:** The analysis resolves `reference_group` on a copy; the text read the stored column.
+- **Trigger / Impact:** The text says Low was the control when High was used.
+- **Suggested Fix:** The text resolves the reference the same way. Test: `the_methods_text_names_the_reference_group_that_was_used`.
+
+### CB-2161 — Factorial text says the response does not vary when a cell is empty (open)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/methods-report/src/describe_groups/factorial.rs`
+- **Evidence:** Any blank effect size gave that sentence.
+- **Trigger / Impact:** A two-way ANOVA with an empty cell gets a false statement.
+- **Suggested Fix:** Use the sentence only for a constant response. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+
+### CB-2162 — "Row" in ANOVA and ANCOVA residual tables is a running count (open)
+- **Severity:** `P3` · Pass 1
+- **Location:** `crates/stats-core/src/residuals.rs`
+- **Evidence:** `row_order` counts analyzed observations.
+- **Trigger / Impact:** After blank rows it points at the wrong row of the data.
+- **Suggested Fix:** A footnote says what the number is. Carrying the real row is the full fix. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+
+### CB-2163 — Significance brackets overprint on horizontal graphs (open)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/chart-core/src/column_grouped/brackets_cld.rs`
+- **Evidence:** The step added the label width twice, and the limit then put several brackets on one line.
+- **Trigger / Impact:** Three or more comparisons cannot be read.
+- **Suggested Fix:** Smaller steps, and brackets squeezed in order when space runs out. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+
+### CB-2164 — Comparison badge overprints the error-bar line (open)
+- **Severity:** `P3` · Pass 1
+- **Location:** `crates/chart-core/src/scales/dispersion.rs`
+- **Evidence:** Both stand at the top of an untitled figure.
+- **Trigger / Impact:** "N of M comparisons shown" and "Error bars: 95% CI" overlap.
+- **Suggested Fix:** The error-bar line moves below the badge. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+
+### CB-2165 — Box and violin graphs of mean/SD tables do not name their bars (open)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/chart-core/src/scales/dispersion.rs`
+- **Evidence:** `summary_interval` bars are drawn without a label.
+- **Trigger / Impact:** The reader cannot tell SD from SEM.
+- **Suggested Fix:** Maintainer decision: `honest_models_f57_dispersion_and_nested_honesty` requires that these graphs have no caption at all. A label "Error bars: SD" was written and taken back for that reason.
+
+### CB-2166 — Excluded text codes make a measurement column text (open)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/format-core/src/import_common.rs`, `crates/doc/src/delimited.rs`
+- **Evidence:** A code in `excluded_sentinels` is text, so the column is inferred as categorical and read again as plain text.
+- **Trigger / Impact:** `QC_FAIL` is not excluded, the numbers become text, and a warning blames asterisks.
+- **Suggested Fix:** Maintainer decision: letting excluded text not decide the role also changes columns with `n/d*`, which two tests pin as categorical. Tried and taken back.
+
+### CB-2167 — A column removed from a column graph is still drawn (open)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/chart-core/src/column_grouped/mod.rs`
+- **Evidence:** Data sets without a series are drawn in the style of the first one.
+- **Trigger / Impact:** Removing a column recolors it and does not remove it.
+- **Suggested Fix:** Maintainer decision: hiding them may also hide columns added later.
+
+### CB-2168 — Word export of large figures is refused or fills with table rows (open)
+- **Severity:** `P2` · Pass 3
+- **Location:** `crates/engine/src/services/export/ooxml.rs`
+- **Evidence:** 16,500 rows with two series pass the 64 MiB limit.
+- **Trigger / Impact:** Large figures cannot be exported to Word.
+- **Suggested Fix:** Maintainer decision: cap the exact-value table and say so.
+
 ### Unsettled leads
 
 Questions reviewers raised but did not confirm. They are not findings: reproduce one before giving it an ID, and delete it once settled.

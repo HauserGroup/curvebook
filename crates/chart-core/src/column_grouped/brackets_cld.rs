@@ -659,7 +659,8 @@ fn render_horizontal_pairwise_brackets(
     max_bar_x: f64,
     typography: &ExportTypography,
 ) {
-    let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
+    // Each planned entry stores the bracket, its bar position and the right edge of its label.
+    let mut planned: Vec<(ResolvedBracket, f64, f64)> = Vec::with_capacity(resolved.len());
     for br in resolved {
         let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
         let data_right_x = bounds
@@ -668,14 +669,27 @@ fn render_horizontal_pairwise_brackets(
             .map(|b| b.val_ext_pt)
             .fold(scene.plot_rect_pt.x, f64::max);
         let label_w = metrics.width_pt.max(br.font_size_pt);
-        let min_step = br.step_pt.max(label_w + 8.0);
         let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
-        for &(p0, p1, p_right) in &placed {
-            if p1 >= br.x_lo - 2.0 && p0 <= br.x_hi + 2.0 {
-                bar_x = bar_x.max(p_right + min_step);
+        for (placed, placed_x, placed_right) in &planned {
+            if placed.x_hi >= br.x_lo - 2.0 && placed.x_lo <= br.x_hi + 2.0 {
+                bar_x = bar_x.max(placed_x + br.step_pt).max(placed_right + bracket_leg_height(br.style) + 2.0);
             }
         }
-        bar_x = crate::clamp_f64_safe(bar_x, scene.plot_rect_pt.x + 8.0, (max_bar_x - label_w).max(scene.plot_rect_pt.x + 8.0));
+        planned.push((br, bar_x, bar_x + 4.0 + label_w));
+    }
+    // Brackets that run out of room move closer together in the same order, never onto one line.
+    let first_x = planned.iter().map(|(_, x, _)| *x).fold(f64::INFINITY, f64::min);
+    let limit = |x: f64, right: f64| (max_bar_x - (right - x)).max(scene.plot_rect_pt.x + 8.0);
+    let min_limit = planned.iter().map(|(_, x, right)| limit(*x, *right)).fold(f64::INFINITY, f64::min);
+    let anchor_x = first_x.min(min_limit);
+    let squeeze = planned
+        .iter()
+        .filter(|(_, x, right)| *x > limit(*x, *right) && *x > first_x)
+        .map(|(_, x, right)| (limit(*x, *right) - anchor_x) / (x - first_x))
+        .fold(1.0_f64, f64::min)
+        .max(0.0);
+    for (br, planned_x, _) in planned {
+        let bar_x = anchor_x + (planned_x - first_x) * squeeze;
         emit_horizontal_bracket_geometry(&mut scene.primitives, &br, bar_x);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: br.label,
@@ -685,7 +699,6 @@ fn render_horizontal_pairwise_brackets(
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
-        placed.push((br.x_lo, br.x_hi, bar_x + label_w + 4.0));
     }
 }
 

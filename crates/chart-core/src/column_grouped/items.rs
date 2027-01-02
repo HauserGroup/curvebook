@@ -606,33 +606,31 @@ pub(super) fn render_presummarized_summary_interval(
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.2);
     let cap_half = (cfg.slot.width_pt * 0.22).max(2.5);
     let mut extent_pt = if is_horizontal { py_hi.max(py_center) } else { py_hi.min(py_center) };
-    scene.with_group("error-bars", |scene| {
-        for span in cfg.val_axis.map_interval(lo, hi) {
-            if (span.end_pt - span.start_pt).abs() > 0.25 {
-                let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
+    for span in cfg.val_axis.map_interval(lo, hi) {
+        if (span.end_pt - span.start_pt).abs() > 0.25 {
+            let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, span.start_pt), oriented_pt(cx, is_horizontal, 0.0, span.end_pt)),
+                fill: None,
+                stroke: Some(stroke),
+                clip: Some(seg_clip),
+            });
+            extent_pt = if is_horizontal { extent_pt.max(span.start_pt).max(span.end_pt) } else { extent_pt.min(span.start_pt).min(span.end_pt) };
+        }
+    }
+    if hi > lo {
+        for end_val in [lo, hi] {
+            if let Some((seg_idx, end_pv)) = cfg.val_axis.map_value(end_val) {
+                let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
                 scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, span.start_pt), oriented_pt(cx, is_horizontal, 0.0, span.end_pt)),
+                    path: Path2D::line(oriented_pt(cx, is_horizontal, -cap_half, end_pv), oriented_pt(cx, is_horizontal, cap_half, end_pv)),
                     fill: None,
                     stroke: Some(stroke),
                     clip: Some(seg_clip),
                 });
-                extent_pt = if is_horizontal { extent_pt.max(span.start_pt).max(span.end_pt) } else { extent_pt.min(span.start_pt).min(span.end_pt) };
             }
         }
-        if hi > lo {
-            for end_val in [lo, hi] {
-                if let Some((seg_idx, end_pv)) = cfg.val_axis.map_value(end_val) {
-                    let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
-                    scene.primitives.push(ScenePrimitive::Path {
-                        path: Path2D::line(oriented_pt(cx, is_horizontal, -cap_half, end_pv), oriented_pt(cx, is_horizontal, cap_half, end_pv)),
-                        fill: None,
-                        stroke: Some(stroke),
-                        clip: Some(seg_clip),
-                    });
-                }
-            }
-        }
-    });
+    }
 
     let base_marker = MarkerStyle {
         shape: MarkerShape::Circle,

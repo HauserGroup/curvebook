@@ -194,14 +194,6 @@ fn error_bar_metric_is_compatible(metric: ErrorBarMetric, subcol_mode: Option<Su
     !matches!((summary, metric), (Some(SummaryMeasure::Median), ErrorBarMetric::Sd | ErrorBarMetric::Sem))
 }
 
-/// Label of the interval that a box, raincloud or violin graph of a mean-and-spread table draws in
-/// place of the distribution. Quartile and range tables draw a box instead.
-fn summary_interval_label(series: &SeriesSpec, subcol_mode: Option<SubcolumnMode>) -> Option<&'static str> {
-    let mode = subcol_mode.filter(|m| m.is_pre_summarized() && !matches!(m, SubcolumnMode::MedianIqr | SubcolumnMode::UpperLowerLimits))?;
-    let metric = series.y_error_bars.map_or(ErrorBarMetric::ExplicitSubcolumns, |eb| eb.metric);
-    mode.supports_error_bar_metric(metric).then(|| error_bar_metric_label(metric, subcol_mode))
-}
-
 fn gdo_draws_cartesian_error_bars(gdo: &GraphicalDataObject) -> bool {
     matches!(
         gdo,
@@ -496,9 +488,6 @@ fn collect_graph_dispersion_cow_labels(graph: &GraphSpec, doc: &ProjectDocument)
                         if emits_whiskers {
                             push_unique_str(&mut whiskers, whisker_method_label(*method));
                         }
-                        if let Some(label) = summary_interval_label(series, subcol_mode) {
-                            push_unique_cow(&mut error_bars, Cow::Borrowed(label));
-                        }
                     }
                     GraphicalDataObject::BarWithReplicates { .. }
                     | GraphicalDataObject::AlignedDotPlot { .. }
@@ -529,12 +518,8 @@ fn collect_graph_dispersion_cow_labels(graph: &GraphSpec, doc: &ProjectDocument)
                             push_unique_cow(&mut error_bars, Cow::Borrowed(error_bar_metric_label(eb.metric, x_subcol_mode)));
                         }
                     }
-                    GraphicalDataObject::Violin { .. } => {
-                        if let Some(label) = summary_interval_label(series, subcol_mode) {
-                            push_unique_cow(&mut error_bars, Cow::Borrowed(label));
-                        }
-                    }
                     GraphicalDataObject::FloatingBar { .. }
+                    | GraphicalDataObject::Violin { .. }
                     | GraphicalDataObject::BeforeAfterLines { .. }
                     | GraphicalDataObject::KaplanMeierStep { .. }
                     | GraphicalDataObject::PartsOfWhole { .. } => {}
@@ -648,7 +633,6 @@ pub fn collect_series_dispersion_entries(graph: &GraphSpec, doc: &ProjectDocumen
                 if emits_whiskers {
                     whisker = Some(whisker_method_label(*method));
                 }
-                y_error_bar = summary_interval_label(series, subcol_mode).map(Cow::Borrowed);
             }
             GraphicalDataObject::BarWithReplicates { .. }
             | GraphicalDataObject::AlignedDotPlot { .. }
@@ -675,8 +659,8 @@ pub fn collect_series_dispersion_entries(graph: &GraphSpec, doc: &ProjectDocumen
                     x_error_bar = Some(Cow::Borrowed(error_bar_metric_label(eb.metric, x_subcol_mode)));
                 }
             }
-            GraphicalDataObject::Violin { .. } => y_error_bar = summary_interval_label(series, subcol_mode).map(Cow::Borrowed),
             GraphicalDataObject::FloatingBar { .. }
+            | GraphicalDataObject::Violin { .. }
             | GraphicalDataObject::BeforeAfterLines { .. }
             | GraphicalDataObject::KaplanMeierStep { .. }
             | GraphicalDataObject::PartsOfWhole { .. } => {}
@@ -778,6 +762,16 @@ fn dispersion_subtitle_layout(
         let title_bottom = 18.0 + ((title_lines - 1) as f64) * (style.title_pt * 1.20) + style.title_pt * 0.25;
         (title_bottom + font_size_pt + 1.5).clamp_or_lo(font_size_pt + 2.0, (scene.height_pt - 4.0).max(font_size_pt + 2.0))
     };
+
+    // The comparison badge stands in the top right corner, where an untitled figure has its subtitle.
+    let badge_bottom = scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("[Comparisons:") => {
+            let badge_left = t.anchor_pt.x - measure_text_pt_with_typography(&t.rich, t.font_size_pt, typography, None).width_pt;
+            (0.5 * (scene.width_pt + measured_w) + 4.0 > badge_left).then_some(t.anchor_pt.y + t.font_size_pt * 0.25)
+        }
+        _ => None,
+    });
+    let baseline_y = badge_bottom.map_or(baseline_y, |bottom| baseline_y.max(bottom + font_size_pt));
 
     Some(DispersionSubtitleLayout { rich, font_size_pt, measured_w, baseline_y })
 }
@@ -921,38 +915,5 @@ mod tests {
         scene.primitives.push(ScenePrimitive::PushGroup { id: String::from("error-bars") });
         let y = dispersion_subtitle_bottom_y(&g, &doc, &style, topo, &scene).expect("subtitle bottom y");
         assert!(y.is_finite() && y > 0.0);
-    }
-
-    /// A box, raincloud or violin graph of mean/SD/N data draws mean and SD, so its caption names the SD.
-    #[test]
-    fn distribution_graphs_of_summary_tables_name_the_interval_they_draw() {
-        use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, SubcolumnMode};
-        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 1).expect("table");
-        table.subcolumn_mode = SubcolumnMode::MeanSdN;
-        for col in &mut table.data_sets {
-            col.cells[0] = [10.0, 2.0, 6.0].map(Cell::number).to_vec();
-        }
-        let ds = curvebook_doc::DataSheet::new("ds-sum", "Sum", TableArchetype::Column(table)).expect("ds");
-        let mut graph = GraphSpec::default_for_data_sheet(&ds);
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add ds");
-        let (fill_color, stroke_color) = (Rgba8::rgb(200, 200, 200), Rgba8::rgb(0, 0, 0));
-        let violin = GraphicalDataObject::Violin {
-            fill_color,
-            stroke_color,
-            clip_to_observed_range: false,
-            show_median_and_quartiles: true,
-            half_violin_with_points: false,
-        };
-        let whiskers = curvebook_doc::WhiskerMethod::MinToMax;
-        let boxes = GraphicalDataObject::BoxAndWhisker { whiskers, fill_color, stroke_color, show_outliers: true, show_all_points: false };
-        for (kind, gdo) in [("violin", violin), ("box", boxes)] {
-            for series in &mut graph.series {
-                series.gdo = gdo.clone();
-                series.y_error_bars = None;
-            }
-            let caption = dispersion_caption_for_graph(&graph, &doc).unwrap_or_default();
-            assert!(caption.contains("SD"), "{kind}: the drawn SD is not named: `{caption}`");
-        }
     }
 }

@@ -370,7 +370,7 @@ pub fn build_residuals_result_tab(tab_id: &str, title: &str, definition: &Residu
         None => String::from("Default Residual Normal Q-Q reference line omitted (fewer than 3 residuals)."),
     };
     tab.push_footnote(format!(
-        "Residual definition: {} ({}). Expected normal quantiles use Blom (1958) plotting positions p_i = (i - 0.375) / (n + 0.25) with deterministic stable sorting for ties. {line_note}",
+        "Residual definition: {} ({}). Expected normal quantiles use Blom (1958) plotting positions p_i = (i - 0.375) / (n + 0.25) with deterministic stable sorting for ties. {line_note} \"Row\" counts the analyzed observations in order and can differ from the row in the data table.",
         definition.kind.label(),
         definition.model_label,
     ));

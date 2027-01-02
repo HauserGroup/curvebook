@@ -1,8 +1,10 @@
 //! One-way ANOVA and ANCOVA narratives plus shared repeated-measures and post-hoc fallback helpers.
 
+use std::borrow::Cow;
+
 use curvebook_doc::{
     AncovaSpec, Cell, DataSheet, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResidualCovariance,
-    ResultSheet, ResultStatus, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
+    ResultSheet, ResultStatus, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod, StableGroupRef, SumOfSquaresType, TableArchetype,
 };
 
 use super::super::{
@@ -96,7 +98,33 @@ fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEst
     }
 }
 
+/// The specification with its `reference_group` as control column, the way the analysis ran it.
+fn with_reference_as_control<'a>(s: &'a OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Cow<'a, OneWayAnovaSpec> {
+    let (Some(reference), Some(ds), Some(_)) = (s.reference_group.as_ref(), source_ds, s.multiplicity.effective_control_column()) else {
+        return Cow::Borrowed(s);
+    };
+    let is_blocked =
+        matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman);
+    if is_blocked && !matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) {
+        return Cow::Borrowed(s);
+    }
+    let selected = &res.analysis.selected_data_sets;
+    let column = match reference {
+        StableGroupRef::Column { index } => Some(*index),
+        StableGroupRef::Level { label } => (0..)
+            .map_while(|i| ds.archetype.column_title(i).map(|title| (i, title)))
+            .find(|(i, title)| title == label && (selected.is_empty() || selected.contains(i)))
+            .map(|(i, _)| i),
+    };
+    column.map_or(Cow::Borrowed(s), |column| {
+        let mut resolved = s.clone();
+        resolved.multiplicity = resolved.multiplicity.with_control_column(column);
+        Cow::Owned(resolved)
+    })
+}
+
 pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let s = &*with_reference_as_control(s, res, source_ds);
     let mut runs = match s.method {
         OneWayMethod::OrdinaryAnova => {
             let is_pre_summarized = source_ds.is_some_and(|ds| match &ds.archetype {
