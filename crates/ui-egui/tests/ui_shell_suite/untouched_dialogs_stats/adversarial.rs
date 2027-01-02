@@ -233,8 +233,6 @@ fn build_bounds_and_precision_cases() -> Vec<StatsDialogCase> {
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
                 status_codes: None,
                 ratio_median_ci: true,
@@ -361,7 +359,7 @@ fn build_reordered_and_legacy_cases() -> Vec<StatsDialogCase> {
         adv_case(
             "adv_reordered_mv_corr_7_2_0",
             DS_MV_RICH,
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
             SpecMeta::default_meta().with_selected(vec![7, 2, 0]),
         ),
         adv_case(
@@ -1068,8 +1066,8 @@ fn untouched_stats_adversarial_entry_point_parity_results_button_and_command() -
                 "ep_anova",
                 DS_COL_PAIRED,
                 AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                    method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-                    sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+                    method: OneWayMethod::RepeatedMeasures,
+                    sphericity_correction: RmSphericityCorrection::HuynhFeldt,
                     multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmSidak, threshold: 0.01, ..MultiplicitySpec::default() },
                     ..OneWayAnovaSpec::default()
                 }),

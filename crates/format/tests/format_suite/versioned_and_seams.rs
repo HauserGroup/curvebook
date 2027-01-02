@@ -851,19 +851,23 @@ fn v8_to_v9_migrations_remove_baseline_and_legacy_formulas() {
 #[test]
 fn v8_to_v9_migrations_remap_curve_and_pharma_equations() {
     use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, FitMethod, ModelComparisonSpec, NonlinearFitSpec, ParameterRule, ParameterScope, ResultSheet, WeightingScheme,
+        AnalysisKind, AnalysisSpec, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, ParameterRule, ParameterScope,
+        ResultSheet, WeightingScheme,
     };
     use curvebook_format::migrate_document_json;
 
     // Build a realistic v8 JSON document exercising C-5 and C-6.
-    let make_nlr = |id: &str, eq_id: &str, rules: Vec<ParameterRule>, cmp: Option<ModelComparisonSpec>| -> Value {
+    let make_nlr = |id: &str, eq_id: &str, rules: Vec<ParameterRule>, cmp_json: Option<Value>| -> Value {
         let mut spec = NonlinearFitSpec::new(eq_id);
         spec.method = FitMethod::LeastSquares;
         spec.weighting = WeightingScheme::None;
         spec.parameter_rules = rules;
-        spec.comparison = cmp;
         let an = AnalysisSpec::new(id, "xy-1", AnalysisKind::NonlinearRegression(Box::new(spec))).unwrap();
-        serde_json::to_value(ResultSheet::new(an).unwrap()).unwrap()
+        let mut v = serde_json::to_value(ResultSheet::new(an).unwrap()).unwrap();
+        if let Some(cmp) = cmp_json {
+            v["analysis"]["kind"]["NonlinearRegression"]["comparison"] = cmp;
+        }
+        v
     };
 
     let rule = |name: &str, scope: ParameterScope, init: Option<f64>, lo: Option<f64>, hi: Option<f64>| ParameterRule {
@@ -881,7 +885,7 @@ fn v8_to_v9_migrations_remap_curve_and_pharma_equations() {
         "info_sheets": [],
         "result_sheets": [
             make_nlr("r-lor", "lorentzian", vec![rule("Width", ParameterScope::Constant(10.0), Some(8.0), Some(2.0), Some(20.0))], None),
-            make_nlr("r-sin", "sine_wave", vec![rule("Frequency", ParameterScope::Local, Some(0.5), None, None)], Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("sine_wave") })),
+            make_nlr("r-sin", "sine_wave", vec![rule("Frequency", ParameterScope::Local, Some(0.5), None, None)], Some(json!({ "Aicc": { "alternative_equation_id": "sine_wave" } }))),
             make_nlr("r-dsin", "damped_sine_wave", vec![rule("Frequency", ParameterScope::Constant(2.0), Some(4.0), Some(0.5), Some(5.0)), rule("Baseline", ParameterScope::Constant(1.0), None, None, None)], None),
             make_nlr("r-sinc", "sinc_wave", vec![rule("Width", ParameterScope::Constant(2.0), None, None, None), rule("Center", ParameterScope::Constant(1.0), None, None, None), rule("Baseline", ParameterScope::Constant(0.0), None, None, None)], None),
             make_nlr("r-5pl", "log_agonist_vs_response_5pl", vec![rule("LogXb", ParameterScope::Local, Some(-6.0), None, None)], None),
@@ -916,8 +920,14 @@ fn v8_to_v9_migrations_remap_curve_and_pharma_equations() {
 
     let sin = expect_nlr(1);
     assert_eq!(
-        (sin.equation_id.as_str(), sin.comparison.as_ref().map(ModelComparisonSpec::alternative_equation_id)),
-        ("classic_sine_wave", Some("classic_sine_wave"))
+        (sin.equation_id.as_str(), sin.effective_comparison()),
+        (
+            "classic_sine_wave",
+            Some((
+                ModelComparisonMethod::Aicc,
+                ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("classic_sine_wave") }
+            ))
+        )
     );
 
     let dsin = expect_nlr(2);

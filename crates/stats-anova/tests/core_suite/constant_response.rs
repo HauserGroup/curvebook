@@ -182,9 +182,12 @@ fn constant_response_has_no_effect_in_one_way_and_nested_anova() {
     for_each_constant(|y, n, label| {
         let cols: Vec<Vec<f64>> = (0..3).map(|c| (0..n).map(|i| y(c * n + i)).collect()).collect();
         let sheet = col_sheet("c", &[("a", &cols[0]), ("b", &cols[1]), ("c", &cols[2])]);
-        for method in [OneWayMethod::OrdinaryAnova, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }] {
+        for method in [OneWayMethod::OrdinaryAnova, OneWayMethod::RepeatedMeasures] {
             for reml in [false, true] {
                 let mut spec = OneWayAnovaSpec::for_method(method);
+                if method == OneWayMethod::RepeatedMeasures {
+                    spec.sphericity_correction = curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
+                }
                 spec.multiplicity = tukey();
                 spec.mixed_effects_reml = reml;
                 let res = run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).unwrap();
@@ -298,7 +301,7 @@ fn reml_omits_fake_likelihood_on_zero_variance_and_preserves_huge_offset_equivar
     let const_col = col_sheet("reml-const", &[("A", &c), ("B", &c), ("C", &c)]);
     let const_fac = two_way_table(3, 2, 5, &|_| 5.0);
     for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Ar1, ResidualCovariance::Unstructured] {
-        let mut ow_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+        let mut ow_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
         ow_spec.mixed_effects_reml = true;
         ow_spec.residual_covariance = cov;
         ow_spec.multiplicity = tukey();
@@ -335,7 +338,7 @@ fn reml_omits_fake_likelihood_on_zero_variance_and_preserves_huge_offset_equivar
     let base_sheet = col_sheet("reml-base", &[("A", &g0), ("B", &g1), ("C", &g2)]);
     let off_sheet = col_sheet("reml-off", &[("A", &o0), ("B", &o1), ("C", &o2)]);
     for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Ar1, ResidualCovariance::Unstructured] {
-        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
         spec.mixed_effects_reml = true;
         spec.residual_covariance = cov;
         spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() };
@@ -472,7 +475,7 @@ fn extreme_scale_subnormal_one_way_rm_two_way_and_constant_distinct_posthoc() {
         run_kind(&big_sheet, AnalysisKind::OneWayAnova(ow_tukey)),
         Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))
     ));
-    let mut rm_none = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+    let mut rm_none = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
     rm_none.multiplicity = MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() };
     assert!(matches!(run_kind(&big_sheet, AnalysisKind::OneWayAnova(rm_none)), Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))));
 
@@ -575,14 +578,17 @@ fn additive_rm_zero_residual_per_group_ulp_dust_and_games_howell_zero_se_guards(
         (true, MultiplicityMethod::TukeyHsd),
         (true, MultiplicityMethod::HolmBonferroni),
     ] {
-        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg });
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
+        spec.sphericity_correction =
+            if gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None };
         spec.multiplicity = MultiplicitySpec { method, ..MultiplicitySpec::default() };
         let res = run_kind(&add_rm, AnalysisKind::OneWayAnova(spec)).unwrap();
         assert!(res.pairwise_comparisons.is_empty(), "additive RM gg={gg} {method:?}: zero-SE contrasts must be omitted");
         assert!(res.checklist.iter().any(|c| c.assumption == "Post-hoc multiple comparisons" && c.status == ChecklistStatus::Warn));
         assert_no_zero_width_cis(&res, &format!("additive RM gg={gg} {method:?}"));
     }
-    let mut rm_gg_lt = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+    let mut rm_gg_lt = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
+    rm_gg_lt.sphericity_correction = curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
     rm_gg_lt.multiplicity = MultiplicitySpec { method: MultiplicityMethod::LinearTrend, ..MultiplicitySpec::default() };
     let res_lt = run_kind(&add_rm, AnalysisKind::OneWayAnova(rm_gg_lt)).unwrap();
     let lt_tab = tab_by_id(&res_lt, "linear-trend");
@@ -796,7 +802,8 @@ fn rm_subject_linear_trend_handles_huge_baseline_subject_and_near_overflow_scale
         ColumnDesignHint::PairedRepeatedMeasures,
         &[("T0", &[1e17, 10.0, 10.0, 10.0]), ("T1", &[1e17, 12.0, 15.0, 14.0]), ("T2", &[1e17, 14.0, 20.0, 18.0])],
     );
-    let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+    let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
+    spec.sphericity_correction = curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
     spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::LinearTrend, ..MultiplicitySpec::default() };
     let res = run_kind(&sh_1e17, AnalysisKind::OneWayAnova(spec.clone())).unwrap();
     let lt = tab_by_id(&res, "linear-trend");

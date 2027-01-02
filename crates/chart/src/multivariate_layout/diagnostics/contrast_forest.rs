@@ -83,26 +83,33 @@ fn find_ci_col(tab: &ResultTab) -> Option<usize> {
         .or_else(|| tab.rows.iter().find_map(|r| r.iter().position(|c| matches!(c, ResultCell::ConfidenceInterval { .. }))))
 }
 
-fn find_adj_p_col(tab: &ResultTab) -> (Option<usize>, bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContrastPColumnKind {
+    FdrQ,
+    AdjustedP,
+    UnadjustedP,
+}
+
+fn find_adj_p_col(tab: &ResultTab) -> Option<(usize, ContrastPColumnKind)> {
     if let Some(idx) = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
         l.contains("fdr") || l.contains("q value") || l.contains("q-value")
     }) {
-        return (Some(idx), true);
+        return Some((idx, ContrastPColumnKind::FdrQ));
     }
     if let Some(idx) = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
-        l.contains("adjusted p") || l.contains("adj. p") || l.contains("adj p")
+        !l.contains("unadj") && (l.contains("adjusted p") || l.contains("adj. p") || l.contains("adj p") || l.contains("p_adj") || l.contains("padj"))
     }) {
-        return (Some(idx), false);
+        return Some((idx, ContrastPColumnKind::AdjustedP));
     }
     if let Some(idx) = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
-        l.contains("unadjusted p") || l.contains("raw p") || l == "p value" || l == "p-value"
+        l.contains("unadjusted p") || l.contains("unadj. p") || l.contains("unadj p") || l.contains("raw p") || l == "p value" || l == "p-value"
     }) {
-        return (Some(idx), false);
+        return Some((idx, ContrastPColumnKind::UnadjustedP));
     }
-    (None, false)
+    None
 }
 
 fn find_sig_col(tab: &ResultTab) -> Option<usize> {
@@ -189,11 +196,13 @@ pub(super) fn extract_contrast_forest_entries(
     }
     let est_col = find_est_col(tab);
     let ci_col = find_ci_col(tab);
-    let (adj_p_col, col_is_fdr) = find_adj_p_col(tab);
+    let p_col_match = find_adj_p_col(tab);
+    let adj_p_col = p_col_match.map(|(idx, _)| idx);
+    let p_col_kind = p_col_match.map(|(_, kind)| kind);
     let sig_col = find_sig_col(tab);
-    let is_fdr = col_is_fdr || res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_fdr());
-    let is_unadjusted = res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_unadjusted())
-        || adj_p_col.and_then(|c| tab.column_headers.get(c)).is_some_and(|h| h.to_ascii_lowercase().contains("unadjusted"));
+    let is_fdr = p_col_kind == Some(ContrastPColumnKind::FdrQ) || res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_fdr());
+    let is_unadjusted = !is_fdr
+        && (p_col_kind == Some(ContrastPColumnKind::UnadjustedP) || res.analysis.kind.multiplicity_spec().is_some_and(|m| m.method.is_unadjusted()));
     let coverage = resolve_coverage(tab, ci_col, res);
     let est_header = est_col.and_then(|c| tab.column_headers.get(c)).map(String::as_str).unwrap_or("");
     let is_ratio_scale = title_implies_ratio_scale(est_header);

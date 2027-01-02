@@ -2,8 +2,8 @@
 
 use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable, MultipleVariablesTable,
-    PartsOfWholeTable, ReplicateStacking, ResultCell, SubcolumnMode, SummaryModeRefusalReason, TableArchetype, TableKind, VariableColumn, XyTable,
-    default_column_label, transpose_cell_grid, validate_data_sets, validate_rows,
+    PartsOfWholeTable, ResultCell, SubcolumnMode, SummaryModeRefusalReason, TableArchetype, TableKind, VariableColumn, XyTable, default_column_label,
+    transpose_cell_grid, validate_data_sets, validate_rows,
 };
 
 use super::{TransformContext, TransformOutput, build_summary_tab};
@@ -204,7 +204,6 @@ fn transpose_grouped(t: &GroupedTable, swap_titles: bool) -> Result<TableArchety
         row_titles: tc.row_titles,
         row_numeric_spacing: None,
         subcolumn_mode: t.subcolumn_mode,
-        replicate_stacking: ReplicateStacking::SideBySide,
         three_way_grouping: None,
         data_sets: tc.data_sets,
     };

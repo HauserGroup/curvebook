@@ -124,7 +124,6 @@ fn log_tick_generator_handles_invalid_and_extreme_bounds() {
         minor_ticks_per_interval: 0,
         auto_log_minor_ticks: true,
         zero_dose_anchor: false,
-        legacy_v1_axis_mode: false,
     };
 
     for (min, max) in [(0.0, 100.0), (-5.0, 100.0), (1.0, f64::INFINITY), (f64::NAN, 100.0)] {
@@ -330,8 +329,8 @@ fn make_xy_replicates_graph(replicates: &[f64]) -> (ProjectDocument, GraphSheet)
 }
 
 #[test]
-fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_black() {
-    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyle};
+fn xy_error_bars_default_to_series_color_and_honor_override() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
 
     let (doc, mut gs) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
     let series_color = Rgba8::rgb(0, 114, 178);
@@ -350,7 +349,7 @@ fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_blac
     };
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
 
-    // 1. Unified profile (`!LegacyV1`) with `color: None` uses resolved series colour and draws before markers.
+    // 1. Default `color: None` uses resolved series colour and draws before markers.
     let unified = compile_graph(&gs, &doc).expect("compile unified");
     let eb_colors = collect_error_bar_stroke_colors(&unified);
     assert!(!eb_colors.is_empty(), "n=4 default 95% CI should emit error bars");
@@ -373,47 +372,31 @@ fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_blac
 
     // 2. Explicit `color: Some(...)` overrides the series colour.
     let custom = Rgba8::rgb(204, 121, 167);
-    let mut gs_override = gs.clone();
+    let mut gs_override = gs;
     gs_override.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, color: Some(custom), ..ErrorBarSpec::default() });
     let sc_override = compile_graph(&gs_override, &doc).expect("compile override");
     let ov_colors = collect_error_bar_stroke_colors(&sc_override);
     assert!(!ov_colors.is_empty());
     assert!(ov_colors.iter().all(|&c| c == custom), "explicit override must win: {ov_colors:?}");
-
-    // 3. `LegacyV1` preserves `Rgba8::BLACK` when `color: None`.
-    let mut gs_legacy = gs;
-    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
-    let sc_legacy = compile_graph(&gs_legacy, &doc).expect("compile legacy");
-    let leg_colors = collect_error_bar_stroke_colors(&sc_legacy);
-    assert!(!leg_colors.is_empty());
-    assert!(leg_colors.iter().all(|&c| c == Rgba8::BLACK), "LegacyV1 must preserve black error bars: {leg_colors:?}");
 }
 
 #[test]
-fn xy_small_n_default_ci_policy_mirrors_f41_without_overriding_explicit_or_legacy() {
-    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyle};
+fn xy_small_n_default_ci_policy_mirrors_f41_without_overriding_explicit() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
 
-    // n = 3 with default ErrorBarSpec (95% CI) omits error bars on unified profile.
+    // n = 3 with default ErrorBarSpec (95% CI) omits error bars.
     let (doc_n3, mut gs_n3) = make_xy_replicates_graph(&[10.0, 12.0, 14.0]);
     gs_n3.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
     let sc_n3_default = compile_graph(&gs_n3, &doc_n3).expect("compile n=3 default");
-    assert!(collect_error_bar_stroke_colors(&sc_n3_default).is_empty(), "n <= 3 default 95% CI should be omitted under unified profile (F4.1)");
+    assert!(collect_error_bar_stroke_colors(&sc_n3_default).is_empty(), "n <= 3 default 95% CI should be omitted (F4.1)");
 
     // n = 3 with explicit user-chosen SD error bar is NEVER overridden.
-    let mut gs_n3_sd = gs_n3.clone();
+    let mut gs_n3_sd = gs_n3;
     gs_n3_sd.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
     let sc_n3_sd = compile_graph(&gs_n3_sd, &doc_n3).expect("compile n=3 SD");
     assert!(!collect_error_bar_stroke_colors(&sc_n3_sd).is_empty(), "explicit SD at n=3 must still draw error bars");
 
-    // n = 3 on saved LegacyV1 figure keeps its legacy 95% CI error bars in black (F2.11).
-    let mut gs_n3_legacy = gs_n3;
-    gs_n3_legacy.spec.figure_style = FigureStyle::legacy_v1();
-    let sc_n3_legacy = compile_graph(&gs_n3_legacy, &doc_n3).expect("compile n=3 legacy");
-    let leg_colors = collect_error_bar_stroke_colors(&sc_n3_legacy);
-    assert!(!leg_colors.is_empty(), "LegacyV1 at n=3 must preserve legacy 95% CI error bars");
-    assert!(leg_colors.iter().all(|&c| c == Rgba8::BLACK));
-
-    // n = 4 with default ErrorBarSpec draws 95% CI error bars under unified profile.
+    // n = 4 with default ErrorBarSpec draws 95% CI error bars.
     let (doc_n4, mut gs_n4) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
     gs_n4.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
     let sc_n4_default = compile_graph(&gs_n4, &doc_n4).expect("compile n=4 default");
@@ -470,7 +453,6 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
             dx_data: 0.0,
             dx_pt: 0.0,
             dy_pt: 0.0,
-            legacy_v1: false,
             fit_curve_pt: 1.5,
             slot_idx: 0,
             series_count: 1,
@@ -696,4 +678,140 @@ fn xy_display_accounting_records_visible_unit_for_replicates_with_and_without_er
         .expect("active accounting without error bars");
     assert_eq!(acct_obs.visible_unit, "observations");
     assert_eq!(acct_obs.visible_summary(), "8 observations");
+}
+
+#[test]
+fn xy_replicate_spread_beeswarm_jitter_and_aligned_keep_y_and_lines_exact() {
+    use curvebook_doc::{ConnectingLineStyle, LineConnectionKind, ReplicateOverlayStyle};
+    use curvebook_palette::LineDashStyle;
+
+    // 3 discrete doses with 3 tightly clustered replicates on flat asymptotes.
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 3).expect("xy");
+    let rows = [(1.0, [2.0, 2.0, 2.0]), (2.0, [50.0, 50.2, 49.8]), (3.0, [98.0, 98.0, 98.0])];
+    for (r, (x, ys)) in rows.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(*x)).expect("set x");
+        for (sc, &y) in ys.iter().enumerate() {
+            xy.data_sets[0].cells[r][sc] = Cell::number(y);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("xy_spread"), "DoseResp", TableArchetype::Xy(xy)).expect("ds");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_spread"), &ds).expect("gs");
+    gs.initialized = true;
+    gs.spec.series[0].y_error_bars = None;
+    let line_color = Rgba8::rgb(0, 114, 178);
+    gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 5.0,
+            fill_color: line_color,
+            stroke_color: line_color,
+            stroke_width_pt: 0.75,
+        }),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            color: line_color,
+        }),
+        area_fill: None,
+        replicate_lines: curvebook_doc::ReplicateLineMode::SummaryCenter,
+    };
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add data");
+    doc.add_graph_sheet(gs.clone()).expect("add graph");
+
+    // 1. Default is AlignedColumn, keeping all replicates at exact X.
+    assert_eq!(gs.spec.series[0].replicate_spread, ReplicateOverlayStyle::AlignedColumn);
+    let sc_aligned = compile_graph(&gs, &doc).expect("compile aligned");
+    assert_eq!(sc_aligned.plotted_points.len(), 9);
+    let exact_xs: Vec<f64> = (0..3)
+        .map(|row| {
+            let row_pts: Vec<_> = sc_aligned.plotted_points.iter().filter(|p| p.source_cell.row == row).collect();
+            assert_eq!(row_pts.len(), 3);
+            let x0 = row_pts[0].center_pt.x;
+            assert!(row_pts.iter().all(|p| (p.center_pt.x - x0).abs() < 1e-9), "aligned replicates must share exact X");
+            x0
+        })
+        .collect();
+
+    // 2. Opt-in DeterministicBeeswarm spreads overlapping replicates symmetrically, keeps Y exact,
+    //    keeps connecting line unshifted, and keeps adjacent doses separated.
+    let mut gs_bee = gs.clone();
+    gs_bee.spec.series[0].replicate_spread = ReplicateOverlayStyle::DeterministicBeeswarm;
+    let sc_bee_a = compile_graph(&gs_bee, &doc).expect("compile beeswarm a");
+    let sc_bee_b = compile_graph(&gs_bee, &doc).expect("compile beeswarm b");
+    assert_eq!(sc_bee_a.plotted_points.len(), 9);
+    // Determinism (F4.2): identical plotted_points across runs.
+    for (pa, pb) in sc_bee_a.plotted_points.iter().zip(sc_bee_b.plotted_points.iter()) {
+        assert_eq!(pa.center_pt, pb.center_pt, "beeswarm layout must be 100% deterministic");
+    }
+    // Exact Y preservation against AlignedColumn.
+    for (p_bee, p_aln) in sc_bee_a.plotted_points.iter().zip(sc_aligned.plotted_points.iter()) {
+        assert_eq!(p_bee.source_cell, p_aln.source_cell);
+        assert!((p_bee.center_pt.y - p_aln.center_pt.y).abs() < 1e-9, "Y coordinate must never be distorted");
+    }
+    // Non-overlapping within each dose and strictly separated from adjacent doses.
+    let min_step = (exact_xs[1] - exact_xs[0]).abs().min((exact_xs[2] - exact_xs[1]).abs());
+    for (row, &exact_x) in exact_xs.iter().enumerate().take(3) {
+        let mut xs: Vec<f64> = sc_bee_a.plotted_points.iter().filter(|p| p.source_cell.row == row).map(|p| p.center_pt.x).collect();
+        xs.sort_by(f64::total_cmp);
+        assert!((xs[1] - xs[0]) > 2.0 && (xs[2] - xs[1]) > 2.0, "row {row} replicates must separate cleanly: {xs:?}");
+        for &x in &xs {
+            assert!((x - exact_x).abs() <= 0.30 * min_step + 1e-6, "row {row} spread bled toward neighbor: x={x}, exact={exact_x}");
+        }
+    }
+    // Connecting line path must remain identical (anchored at exact X).
+    let line_cmds = |sc: &crate::ChartScene| -> Vec<crate::PathCmd> {
+        sc.primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(s), clip: Some(_) } if s.color == line_color && path.commands.len() == 3 => {
+                    Some(path.commands.clone())
+                }
+                _ => None,
+            })
+            .expect("connecting line path")
+    };
+    assert_eq!(line_cmds(&sc_bee_a), line_cmds(&sc_aligned), "connecting line must stay anchored at exact X");
+
+    // 3. DeterministicJitter spreads deterministically within bounds while keeping Y exact.
+    let mut gs_jit = gs.clone();
+    gs_jit.spec.series[0].replicate_spread = ReplicateOverlayStyle::DeterministicJitter;
+    let sc_jit_a = compile_graph(&gs_jit, &doc).expect("compile jitter a");
+    let sc_jit_b = compile_graph(&gs_jit, &doc).expect("compile jitter b");
+    for (pa, pb) in sc_jit_a.plotted_points.iter().zip(sc_jit_b.plotted_points.iter()) {
+        assert_eq!(pa.center_pt, pb.center_pt, "jitter layout must be deterministic");
+    }
+    for (p_jit, p_aln) in sc_jit_a.plotted_points.iter().zip(sc_aligned.plotted_points.iter()) {
+        assert!((p_jit.center_pt.y - p_aln.center_pt.y).abs() < 1e-9, "jitter must keep Y exact");
+        let row = p_jit.source_cell.row;
+        assert!((p_jit.center_pt.x - exact_xs[row]).abs() <= 0.30 * min_step + 1e-6);
+    }
+    let row0_jit_xs: Vec<f64> = sc_jit_a.plotted_points.iter().filter(|p| p.source_cell.row == 0).map(|p| p.center_pt.x).collect();
+    assert!(row0_jit_xs.iter().any(|&x| (x - exact_xs[0]).abs() > 0.5), "jitter should spread coincident replicates: {row0_jit_xs:?}");
+}
+
+#[test]
+fn xy_small_n_omitted_ci_spreads_replicates_while_keeping_mean_bar_centered() {
+    use curvebook_doc::{ErrorBarSpec, ReplicateOverlayStyle};
+
+    // n = 3/dose with identical flat-asymptote replicates triggers small-n CI omission.
+    let (doc, mut gs) = make_xy_replicates_graph(&[10.0, 10.0, 10.0]);
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+
+    assert_eq!(gs.spec.series[0].replicate_spread, ReplicateOverlayStyle::AlignedColumn);
+    let sc_aln = compile_graph(&gs, &doc).expect("compile small-n aligned");
+    let mut gs_bee = gs.clone();
+    gs_bee.spec.series[0].replicate_spread = ReplicateOverlayStyle::DeterministicBeeswarm;
+    let sc_bee = compile_graph(&gs_bee, &doc).expect("compile small-n beeswarm");
+
+    assert_eq!(sc_bee.plotted_points.len(), 6);
+    for row in 0..2 {
+        let mut bee_xs: Vec<f64> = sc_bee.plotted_points.iter().filter(|p| p.source_cell.row == row).map(|p| p.center_pt.x).collect();
+        let aln_xs: Vec<f64> = sc_aln.plotted_points.iter().filter(|p| p.source_cell.row == row).map(|p| p.center_pt.x).collect();
+        bee_xs.sort_by(f64::total_cmp);
+        assert!((bee_xs[1] - bee_xs[0]) > 1.5 && (bee_xs[2] - bee_xs[1]) > 1.5, "small-n row {row} replicates must spread: {bee_xs:?}");
+        assert!(aln_xs.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-9), "aligned small-n replicates must stay stacked: {aln_xs:?}");
+    }
 }

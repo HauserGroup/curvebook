@@ -496,6 +496,8 @@ impl CurveBookNativeApp {
                 || cur_fp.host.recent_items != prev_fp.host.recent_items
                 || cur_fp.bool_prefs != prev_fp.bool_prefs
                 || cur_fp.import_wizard_preset != prev_fp.import_wizard_preset
+                || cur_fp.external_scientific_open_count != prev_fp.external_scientific_open_count
+                || cur_fp.external_default_handler_tip_at_open != prev_fp.external_default_handler_tip_at_open
                 || win.app().saved_descriptive_default() != prev_desc.as_ref()
                 || win.app().saved_export_figure_default() != prev_export.as_ref();
             let workspace_changed = cur_fp.host.workspace_layout != prev_fp.host.workspace_layout;
@@ -644,10 +646,13 @@ impl CurveBookNativeApp {
         if let Some(native_result) = self.try_handle_native_file_command_with_params(window_id, command_id, params) {
             match native_result {
                 Ok(completed) => {
+                    if completed && matches!(command_id, "table.importPrism" | "table.importPzfx") {
+                        self.runtime.notify_preferences_changed(window_id);
+                    }
                     return completed;
                 }
                 Err(err) => {
-                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
+                    self.set_window_host_error(window_id, &err, Some(notice_key_for_command(command_id)));
                     return false;
                 }
             }
@@ -686,7 +691,7 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 self.lifecycle.quit_in_progress = false;
-                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
+                self.set_window_host_error(window_id, &err, Some(notice_key_for_command(command_id)));
                 false
             }
         }

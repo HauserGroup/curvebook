@@ -394,7 +394,7 @@ fn audit_72_result_sheet_csv_formula_injection_neutralized_while_numbers_untouch
     });
     res.checklist.push(ChecklistItem {
         assumption: String::from("-Assumption"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("=metric")),
         explanation: String::from("\texplanation"),
         remediation: None,

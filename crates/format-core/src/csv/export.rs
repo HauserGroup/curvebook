@@ -114,6 +114,21 @@ pub fn format_cell_token(cell: &Cell, opts: &CsvOptions) -> String {
     out
 }
 
+/// Format a 2D [`Cell`] grid as delimited CSV/TSV text using the same lossless cell escaping
+/// as [`export_datasheet_to_csv`] (quoting ambiguous active text, encoding excluded text with
+/// `[excluded]:...`, escaping active text with `[text]:...`, and marking excluded empty cells).
+#[must_use]
+pub fn format_cell_grid_delimited(grid: &[Vec<Cell>], opts: &CsvOptions, neutralize_formulas: bool) -> String {
+    let mut writer = CsvStreamWriter::with_estimated_cells(grid.len(), grid.first().map_or(0, Vec::len), opts, neutralize_formulas);
+    for row in grid {
+        writer.start_row();
+        for cell in row {
+            writer.write_cell(cell);
+        }
+    }
+    writer.finish()
+}
+
 /// Export a [`DataSheet`] into RFC-4180 CSV/TSV text, preserving headers, titles, and `*` exclusions.
 pub fn export_datasheet_to_csv(sheet: &DataSheet, opts: &CsvOptions) -> Result<String, FormatError> {
     export_datasheet_to_csv_with_neutralization(sheet, opts, true)

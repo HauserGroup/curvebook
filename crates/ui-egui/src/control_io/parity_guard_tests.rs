@@ -454,3 +454,18 @@ fn doc_export_defaults_match_300_dpi_deflate_and_strict_limits_while_preview_sta
     assert_eq!(preview_default["result"]["dpi"], json!(144), "render.preview must stay at 144 DPI");
     Ok(())
 }
+
+#[test]
+fn width_only_raster_export_live_control_preserves_source_print_size() -> Result<(), String> {
+    let mut app = build_parity_workspace()?;
+    app.execute_command("graph.setSpec", json!({ "sheet_id": "gs-1", "spec": { "canvas_size_pt": { "width": 288, "height": 144 } } }))
+        .map_err(|err| err.to_string())?;
+    let out = send_ctrl(&mut app, "doc.export", json!({ "format": "png", "sheet_id": "gs-1", "width_px": 360 }));
+    assert_eq!(out["ok"], json!(true), "live export: {out}");
+    assert_eq!(
+        (&out["result"]["width_px"], &out["result"]["height_px"], &out["result"]["dpi"]),
+        (&json!(360), &json!(180), &json!(90)),
+        "live-control output must preserve a 4-inch canvas at 360 px"
+    );
+    Ok(())
+}

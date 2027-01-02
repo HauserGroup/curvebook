@@ -507,8 +507,8 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             describe_pca_or_pcr(*standardize, *parallel_analysis_seed, *pcr_outcome_column, *retention_rule, *emit_extra_matrices, res, source_ds)
         }
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
+        MultivariateSpec::CorrelationMatrix { method } => {
+            let resolved = *method;
             let corr_kind = match resolved {
                 CorrelationMethod::Pearson => "Pearson product-moment correlation (r)",
                 CorrelationMethod::Spearman => "Spearman rank correlation (rho, using midranks for ties)",
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn correlation_methods_report_states_ci_method_confidence_ties_and_constants() -> Result<(), Box<dyn std::error::Error>> {
-        let mv_sp = MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) };
+        let mv_sp = MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman };
         let mut spec = AnalysisSpec::new(SheetId::new("r-sp"), SheetId::new("d"), AnalysisKind::Multivariate(mv_sp.clone()))?;
         spec.confidence_level = ConfidenceLevel::new(99.9)?;
         let mut rs = ResultSheet::new(spec)?;
@@ -702,7 +702,7 @@ mod tests {
         let txt_no_ci = text_of(&describe_multivariate(&mv_sp, &rs_no_ci, None));
         assert!(!txt_no_ci.contains("Marginal (unadjusted)") && !txt_no_ci.contains("Bonett-Wright"), "{txt_no_ci}");
 
-        let mv_p = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) };
+        let mv_p = MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson };
         let spec_p = AnalysisSpec::new(SheetId::new("r-p"), SheetId::new("d"), AnalysisKind::Multivariate(mv_p.clone()))?;
         let mut rs_p = ResultSheet::new(spec_p)?;
         rs_p.tabs.push(ci_tab);

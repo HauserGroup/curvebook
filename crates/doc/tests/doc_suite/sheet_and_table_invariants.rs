@@ -1196,7 +1196,9 @@ fn doc_hardening_and_scoping_invariants_hold() -> Result<(), Box<dyn std::error:
         AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), xy_y_column: Some(2), ..Default::default() }),
     )?;
     assert_eq!(analyzed_column_indices(&xy_ds, &ba_xy_col2), vec![2]);
-    assert!(analysis_uses_xy_x(&AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })));
+    assert!(analysis_uses_xy_x(&AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix {
+        method: curvebook_doc::CorrelationMethod::Pearson
+    })));
 
     // 8. pin_unscoped_info_hooks_with_id honors analyzable_data.info_sheet_id and pins derived floating_notes.
     let mut doc = ProjectDocument::new("PinDerived")?;

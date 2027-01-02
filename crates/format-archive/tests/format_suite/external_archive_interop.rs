@@ -2972,7 +2972,8 @@ fn prism_crosswalk_matches_rm_f_treatment_two_way_custom_titles_and_inhibitor_4p
         "res-rm",
         "data-1",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             ..OneWayAnovaSpec::default()
         }),
     )

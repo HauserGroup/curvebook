@@ -240,7 +240,7 @@ pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec
             let is_ui = matches!(entry.origin, CommandOrigin::Ui);
             let tooltip_enabled = crate::menus::command_tooltip(app, entry.id).map_or(entry.enabled, |t| t.enabled);
             let route_ready = entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, is_ui).is_some();
-            entry.enabled = entry.enabled && entry.id != "ui.result.applyRemediation" && tooltip_enabled && route_ready;
+            entry.enabled = entry.enabled && tooltip_enabled && route_ready;
             entry
         })
         .collect();
@@ -275,7 +275,7 @@ fn query_palette_items(app: &UiApp, cache: &mut UnifiedQueryCache, query: &str, 
         if let UnifiedSearchAction::RunCommand { command_id, is_ui_command } = &item.action {
             let tooltip_ok = crate::menus::command_tooltip(app, command_id).map_or(item.enabled, |t| t.enabled);
             let route_ok = command_id == "sheet.delete" || resolve_palette_route(app, command_id, *is_ui_command).is_some();
-            item.enabled = command_id != "ui.result.applyRemediation" && tooltip_ok && route_ok;
+            item.enabled = tooltip_ok && route_ok;
         }
     }
     items

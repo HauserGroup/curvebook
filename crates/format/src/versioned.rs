@@ -30,6 +30,18 @@ fn default_preferences_version() -> u32 {
     CURRENT_PREFERENCES_VERSION
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+const fn default_external_handler_tip_at() -> Option<u32> {
+    Some(2)
+}
+
+fn is_default_external_handler_tip_at(v: &Option<u32>) -> bool {
+    *v == default_external_handler_tip_at()
+}
+
 fn deserialize_null_default_shortcuts<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -52,6 +64,13 @@ pub struct PreferencesFile {
     /// User-customized command shortcut bindings keyed by action identifier.
     #[serde(default, deserialize_with = "deserialize_null_default_shortcuts")]
     pub shortcuts: BTreeMap<String, String>,
+    /// Number of `.prism`/`.pzfx` files opened in CurveBook (saturating).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub external_scientific_open_count: u32,
+    /// Open count at which the default-handler tip may next appear (`None` = permanently dismissed;
+    /// default `Some(2)` so the tip triggers on the 2nd `.prism`/`.pzfx` open, not the 1st).
+    #[serde(default = "default_external_handler_tip_at", skip_serializing_if = "is_default_external_handler_tip_at")]
+    pub external_default_handler_tip_at_open: Option<u32>,
     /// Preserved forward-compatible extension properties not modeled in the typed fields above.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -59,7 +78,15 @@ pub struct PreferencesFile {
 
 impl Default for PreferencesFile {
     fn default() -> Self {
-        Self { version: CURRENT_PREFERENCES_VERSION, locale: None, theme: None, shortcuts: BTreeMap::new(), extra: serde_json::Map::new() }
+        Self {
+            version: CURRENT_PREFERENCES_VERSION,
+            locale: None,
+            theme: None,
+            shortcuts: BTreeMap::new(),
+            external_scientific_open_count: 0,
+            external_default_handler_tip_at_open: default_external_handler_tip_at(),
+            extra: serde_json::Map::new(),
+        }
     }
 }
 
@@ -423,6 +450,33 @@ mod tests {
 
     use super::{BATCH_SCHEMA_V1, MAX_PREFERENCES_FILE_BYTES, normalize_batch_manifest_v1_with_warnings, parse_preferences_json_with_warnings};
     use crate::FormatError;
+
+    #[test]
+    fn preferences_round_trip_external_default_handler_tip_state() {
+        let legacy = super::parse_preferences_json(r#"{"version":1,"theme":"dark"}"#).expect("parse legacy prefs");
+        assert_eq!(legacy.external_scientific_open_count, 0);
+        assert_eq!(legacy.external_default_handler_tip_at_open, Some(2));
+        let serialized_default = serde_json::to_string(&legacy).expect("serialize default");
+        assert!(
+            !serialized_default.contains("external_scientific_open_count") && !serialized_default.contains("external_default_handler_tip_at_open"),
+            "default values must be omitted from JSON: {serialized_default}"
+        );
+
+        let mut snoozed = legacy;
+        snoozed.external_scientific_open_count = 2;
+        snoozed.external_default_handler_tip_at_open = Some(7);
+        let serialized_snoozed = serde_json::to_string(&snoozed).expect("serialize snoozed");
+        let rt_snoozed = super::parse_preferences_json(&serialized_snoozed).expect("round trip snoozed");
+        assert_eq!(rt_snoozed.external_scientific_open_count, 2);
+        assert_eq!(rt_snoozed.external_default_handler_tip_at_open, Some(7));
+
+        let mut dismissed = snoozed;
+        dismissed.external_default_handler_tip_at_open = None;
+        let serialized_dismissed = serde_json::to_string(&dismissed).expect("serialize dismissed");
+        assert!(serialized_dismissed.contains(r#""external_default_handler_tip_at_open":null"#), "got {serialized_dismissed}");
+        let rt_dismissed = super::parse_preferences_json(&serialized_dismissed).expect("round trip dismissed");
+        assert_eq!(rt_dismissed.external_default_handler_tip_at_open, None);
+    }
 
     #[test]
     fn parse_preferences_json_enforces_max_file_bytes_guard() {

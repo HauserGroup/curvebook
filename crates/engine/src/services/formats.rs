@@ -573,6 +573,7 @@ fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisR
     rs.observation_accounting = None;
     rs.p_value_method = None;
     rs.producer_revision = None;
+    rs.legacy_advisory_origin = None;
     rs.analyzable_data = None;
     warnings.push(ImportWarning::new(
         ImportWarningKind::AnalysisRecomputeFallback,

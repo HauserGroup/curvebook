@@ -369,7 +369,6 @@ impl FormCtx<'_> {
     }
 
     /// Render a self-recording modal checkbox row with an explicit domain hover tooltip (`R31.10`).
-    #[allow(dead_code)]
     pub fn modal_checkbox_with_tooltip(
         &mut self,
         widget_id: &str,
@@ -401,7 +400,6 @@ impl FormCtx<'_> {
     }
 
     /// Render a self-recording modal radio row with an explicit domain hover tooltip (`R31.10`).
-    #[allow(dead_code)]
     pub fn modal_radio_with_tooltip(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement, tooltip: &str) -> bool {
         render_modal_choice_row(
             self.ui,

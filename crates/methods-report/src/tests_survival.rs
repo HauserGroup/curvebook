@@ -24,8 +24,6 @@ fn cox_non_nested_lrt_omission_is_honest() -> Result<(), Box<dyn std::error::Err
             nested_comparison: Some(ModelFormulaSpec::default()),
             emit_cox_snell_residuals: false,
             ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
         }),

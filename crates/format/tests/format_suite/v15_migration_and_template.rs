@@ -40,7 +40,7 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
@@ -74,7 +74,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
         AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
     // 1. Migrate a schema-v15 project archive forward to v16 without loss.
     let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
@@ -367,27 +367,11 @@ fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
     os_spec.selected_data_sets = vec![0, 1];
     doc.add_result_sheet(ResultSheet::new(os_spec).unwrap()).unwrap();
     doc.add_result_sheet(
-        ResultSheet::new(
-            AnalysisSpec::new(
-                "res-auc-row",
-                "ds-xy",
-                AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: false, ..AreaUnderCurveSpec::default() }),
-            )
-            .unwrap(),
-        )
-        .unwrap(),
+        ResultSheet::new(AnalysisSpec::new("res-auc-row", "ds-xy", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default())).unwrap()).unwrap(),
     )
     .unwrap();
     doc.add_result_sheet(
-        ResultSheet::new(
-            AnalysisSpec::new(
-                "res-auc-bailer",
-                "ds-xy",
-                AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() }),
-            )
-            .unwrap(),
-        )
-        .unwrap(),
+        ResultSheet::new(AnalysisSpec::new("res-auc-bailer", "ds-xy", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default())).unwrap()).unwrap(),
     )
     .unwrap();
     doc.add_result_sheet(
@@ -397,7 +381,12 @@ fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
 
     let mut v15_json = serde_json::to_value(&doc).unwrap();
     v15_json["schema_version"] = json!(15);
-    // Explicitly verify legacy JSON omits the new optional fields.
+    // Synthesize legacy v15 AUC JSON using `independent_time_points` and omitting `replicate_mode`.
+    for (idx, indep) in [(1_usize, false), (2_usize, true)] {
+        let auc = v15_json["result_sheets"][idx]["analysis"]["kind"]["AreaUnderCurve"].as_object_mut().unwrap();
+        auc.remove("replicate_mode");
+        auc.insert(String::from("independent_time_points"), json!(indep));
+    }
     assert!(v15_json["result_sheets"][0]["analysis"]["kind"]["TwoGroupComparison"].get("multiplicity").is_none());
     assert!(v15_json["result_sheets"][1]["analysis"]["kind"]["AreaUnderCurve"].get("replicate_mode").is_none());
 
@@ -409,14 +398,14 @@ fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
     }
     match &reopened.result_sheet(&SheetId::new("res-auc-row")).unwrap().analysis.kind {
         AnalysisKind::AreaUnderCurve(a) => {
-            assert_eq!(a.replicate_mode, None);
+            assert_eq!(a.replicate_mode, AucReplicateMode::RowMeanOnly);
             assert_eq!(a.effective_replicate_mode(), AucReplicateMode::RowMeanOnly);
         }
         other => panic!("expected AreaUnderCurve, got {other:?}"),
     }
     match &reopened.result_sheet(&SheetId::new("res-auc-bailer")).unwrap().analysis.kind {
         AnalysisKind::AreaUnderCurve(a) => {
-            assert_eq!(a.replicate_mode, None);
+            assert_eq!(a.replicate_mode, AucReplicateMode::IndependentCohortsBailer);
             assert_eq!(a.effective_replicate_mode(), AucReplicateMode::IndependentCohortsBailer);
         }
         other => panic!("expected AreaUnderCurve, got {other:?}"),
@@ -728,19 +717,19 @@ fn v19_template_metadata_strict_refusals_and_normalize_warnings() {
 fn v18_to_v19_migration_and_v20_forward_refusal() {
     use curvebook_format::archive::{ensure_existing_archive_not_newer_bytes, open_template_bytes_with_metadata};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
     let mut doc = ProjectDocument::new("V18 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[2.0, 4.0, 6.0])).unwrap();
     let mut v18_json = serde_json::to_value(&doc).unwrap();
     v18_json["schema_version"] = json!(18);
 
-    let migrated = migrate_document_json(v18_json.clone(), 18).expect("migrate v18 -> v19");
-    assert_eq!(migrated["schema_version"], json!(19));
+    let migrated = migrate_document_json(v18_json.clone(), 18).expect("migrate v18 -> current");
+    assert_eq!(migrated["schema_version"], json!(CURRENT_SCHEMA_VERSION));
 
     let v18_proj_zip = build_archive_zip_from_doc_json(&v18_json, 18);
     let reopened = open_project_bytes(&v18_proj_zip).expect("open v18 project archive");
-    assert_eq!(reopened.schema_version, 19);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.data_sheets.len(), 1);
 
     // v18 `.cbtemplate` without `template_metadata` opens cleanly with `None`.
@@ -757,7 +746,7 @@ fn v18_to_v19_migration_and_v20_forward_refusal() {
     .unwrap();
     let v18_tpl_zip = build_zip_str_entries(&[("manifest.json", &v18_tpl_manifest), ("document.json", &String::from_utf8(doc_bytes).unwrap())]);
     let (reopened_tpl, reopened_meta, warnings) = open_template_bytes_with_metadata(&v18_tpl_zip).expect("open v18 template");
-    assert_eq!(reopened_tpl.schema_version, 19);
+    assert_eq!(reopened_tpl.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened_meta, None);
     assert!(warnings.is_empty());
 
@@ -780,19 +769,23 @@ fn v18_to_v19_migration_and_v20_forward_refusal() {
     assert!(extracted_info.contains(&HookSource::FileConstant(FileConstantKind::SheetName)));
     assert!(extracted_info.contains(&HookSource::FileConstant(FileConstantKind::SaveDate)));
 
-    let saved = save_project_bytes(&v19_doc).expect("save v19 project");
-    let reopened = open_project_bytes(&saved).expect("reopen v19 project");
-    assert_eq!(reopened.schema_version, 19);
+    let saved = save_project_bytes(&v19_doc).expect("save project");
+    let reopened = open_project_bytes(&saved).expect("reopen project");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.graph_sheets[0].spec.title, "{{file:sheet_name}} ({{file:save_date}})");
     assert_eq!(reopened.info_sheets[0].notes_markdown, "Sheet={{file:sheet_name}} Saved={{file:save_date}}");
 
-    // v20 (`CURRENT_SCHEMA_VERSION + 1`) is refused on open and overwrite-preflight.
-    let mut v20_json = v18_json;
-    v20_json["schema_version"] = json!(20);
-    let v20_zip = build_archive_zip_from_doc_json(&v20_json, 20);
-    assert!(matches!(open_project_bytes(&v20_zip), Err(FormatError::UnsupportedSchemaVersion { version: 20, max_supported: 19 })));
+    // `CURRENT_SCHEMA_VERSION + 1` is refused on open and overwrite-preflight.
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_json = v18_json;
+    future_json["schema_version"] = json!(future_ver);
+    let future_zip = build_archive_zip_from_doc_json(&future_json, future_ver);
     assert!(matches!(
-        ensure_existing_archive_not_newer_bytes(&v20_zip),
-        Err(FormatError::UnsupportedSchemaVersion { version: 20, max_supported: 19 })
+        open_project_bytes(&future_zip),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported }) if version == future_ver && max_supported == CURRENT_SCHEMA_VERSION
+    ));
+    assert!(matches!(
+        ensure_existing_archive_not_newer_bytes(&future_zip),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported }) if version == future_ver && max_supported == CURRENT_SCHEMA_VERSION
     ));
 }

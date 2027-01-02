@@ -153,7 +153,7 @@ fn reml_block_info_formats_localized_df_label_without_rust_debug_ident() {
     use curvebook_doc::{MixedModelDfMethod, OneWayMethod, PValueFormat};
 
     let anova = OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        method: OneWayMethod::RepeatedMeasures,
         mixed_effects_reml: true,
         df_method: MixedModelDfMethod::KenwardRoger,
         ..Default::default()

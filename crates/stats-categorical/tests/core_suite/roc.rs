@@ -845,3 +845,228 @@ fn roc_prespecified_direction_reversal_ties_constant_and_apparent_scope() {
     assert!(cst.lookup_scalar("AUC Std. Error", None).is_none() && cst.lookup_scalar("P value (vs. 0.5)", None).is_none());
     assert!(matches!(&tab_by_id(&cst, "roc-summary").rows[0][2], ResultCell::Text(s) if s.contains("constant predictions")));
 }
+
+#[test]
+fn roc_apparent_scope_with_prespecified_cutpoint_withholds_wilson_ci_and_confirmatory_label() {
+    use crate::common::tab_by_id;
+    use curvebook_doc::{ResultCell, RocAbnormalDirection, RocEvaluationScope};
+
+    // 1. Minimal F1 fixture: controls [1, 2], cases [3, 4], prespecified_cutpoint = 3, ApparentInSample.
+    let sh_min = col_sheet("roc-f1-min", &[("Controls", &[1.0, 2.0]), ("Cases", &[3.0, 4.0])]);
+    let rs_app = run_kind(
+        &sh_min,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: Some(3.0),
+            abnormal_direction: RocAbnormalDirection::HigherIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ApparentInSample),
+        }),
+    )
+    .unwrap();
+
+    // Main ROC summary suppresses inferential AUC SE/CI/P.
+    assert_close(scalar(&rs_app, "Area under ROC curve (AUC)"), 1.0, 1e-12, "apparent AUC preserved");
+    assert!(rs_app.lookup_scalar("AUC Std. Error", None).is_none());
+    assert!(rs_app.lookup_scalar("P value (vs. 0.5)", None).is_none());
+    assert_eq!(rs_app.p_value_method, None);
+
+    // Pre-specified cutpoint tab keeps descriptive counts & point estimates, labels apparent,
+    // never says "Confirmatory", and withholds Wilson CIs.
+    assert_close(scalar(&rs_app, "Pre-specified cutpoint"), 3.0, 1e-12, "apparent cutpoint scalar");
+    assert_close(scalar(&rs_app, "Pre-specified sensitivity"), 1.0, 1e-12, "apparent sensitivity scalar");
+    assert_close(scalar(&rs_app, "Pre-specified specificity"), 1.0, 1e-12, "apparent specificity scalar");
+
+    let pre_tab = tab_by_id(&rs_app, "roc-prespecified-cutpoint");
+    assert!(pre_tab.title.to_ascii_lowercase().contains("apparent"), "title must label apparent: {}", pre_tab.title);
+    assert!(!pre_tab.title.to_ascii_lowercase().contains("confirmatory"), "title must not say confirmatory: {}", pre_tab.title);
+    assert_eq!(pre_tab.column_headers[1], "Sensitivity (apparent)");
+    assert!(!pre_tab.column_headers[2].contains("Wilson"), "CI header must not claim Wilson when withheld: {}", pre_tab.column_headers[2]);
+    assert_eq!(pre_tab.column_headers[3], "Specificity (apparent)");
+    assert!(!pre_tab.column_headers[4].contains("Wilson"), "CI header must not claim Wilson when withheld: {}", pre_tab.column_headers[4]);
+    assert_eq!(pre_tab.column_headers[5], "Youden J (apparent)");
+
+    let row = &pre_tab.rows[0];
+    assert!(matches!(&row[0], ResultCell::Number { value: v, .. } if (*v - 3.0).abs() < 1e-12));
+    assert!(matches!(&row[1], ResultCell::Number { value: v, .. } if (*v - 1.0).abs() < 1e-12));
+    assert!(
+        matches!(&row[2], ResultCell::Text(s) if s.to_ascii_lowercase().contains("apparent") && s.to_ascii_lowercase().contains("omitted")),
+        "sensitivity CI cell must withhold Wilson CI with apparent explanation, got {:?}",
+        row[2]
+    );
+    assert!(matches!(&row[3], ResultCell::Number { value: v, .. } if (*v - 1.0).abs() < 1e-12));
+    assert!(
+        matches!(&row[4], ResultCell::Text(s) if s.to_ascii_lowercase().contains("apparent") && s.to_ascii_lowercase().contains("omitted")),
+        "specificity CI cell must withhold Wilson CI with apparent explanation, got {:?}",
+        row[4]
+    );
+    assert!(matches!(&row[5], ResultCell::Number { value: v, .. } if (*v - 1.0).abs() < 1e-12));
+    assert_eq!(row[6], ResultCell::Text(String::from("2 / 2")));
+    assert_eq!(row[7], ResultCell::Text(String::from("2 / 2")));
+
+    assert!(
+        pre_tab.footnotes.iter().any(|f| f.contains("Apparent") && f.contains("TP = 2, FN = 0, TN = 2, FP = 0")),
+        "footnote must state apparent classification and TP/FN/TN/FP counts: {:?}",
+        pre_tab.footnotes
+    );
+    assert!(
+        pre_tab.footnotes.iter().all(|f| !f.to_ascii_lowercase().contains("confirmatory")),
+        "apparent cutpoint footnotes must never say confirmatory: {:?}",
+        pre_tab.footnotes
+    );
+
+    // 2. Non-separated LowerIsPositive apparent fixture: counts and direction match, CIs withheld.
+    let sh_overlap = col_sheet("roc-f1-overlap", &[("Controls", &[1.0, 3.0, 5.0, 7.0]), ("Cases", &[2.0, 4.0, 6.0, 8.0])]);
+    let rs_app_lo = run_kind(
+        &sh_overlap,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: Some(4.0),
+            abnormal_direction: RocAbnormalDirection::LowerIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ApparentInSample),
+        }),
+    )
+    .unwrap();
+    let pre_lo = tab_by_id(&rs_app_lo, "roc-prespecified-cutpoint");
+    assert_eq!(pre_lo.column_headers[0], "Cutpoint (<= positive)");
+    assert_eq!(pre_lo.rows[0][6], ResultCell::Text(String::from("2 / 4")));
+    assert_eq!(pre_lo.rows[0][7], ResultCell::Text(String::from("2 / 4")));
+    assert!(matches!(&pre_lo.rows[0][2], ResultCell::Text(_)));
+    assert!(matches!(&pre_lo.rows[0][4], ResultCell::Text(_)));
+    assert!(pre_lo.footnotes.iter().all(|f| !f.to_ascii_lowercase().contains("confirmatory")));
+
+    // 3. Contrast: ExternalValidation at the same prespecified cutpoint retains Wilson CIs and confirmatory wording.
+    let rs_ext = run_kind(
+        &sh_overlap,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: Some(4.0),
+            abnormal_direction: RocAbnormalDirection::LowerIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        }),
+    )
+    .unwrap();
+    let pre_ext = tab_by_id(&rs_ext, "roc-prespecified-cutpoint");
+    assert!(matches!(&pre_ext.rows[0][2], ResultCell::ConfidenceInterval { .. }));
+    assert!(matches!(&pre_ext.rows[0][4], ResultCell::ConfidenceInterval { .. }));
+    assert!(pre_ext.footnotes.iter().any(|f| f.contains("Confirmatory classification") && f.contains("Wilson (1927)")));
+}
+
+#[test]
+fn roc_external_validation_delong_boundary_honors_typed_guard() {
+    use crate::common::tab_by_id;
+    use curvebook_doc::{ResultCell, RocAbnormalDirection, RocEvaluationScope};
+    use curvebook_stats_categorical::roc::{RocEvaluationProvenance, RocInferenceOmissionReason, roc_curve_analysis_with_provenance};
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. Perfect separation (AUC = 1.0): ExternalValidation DeLong sheet matches typed API
+    //    (omits SE, Wilson fallback CI, and Mann-Whitney P with PerfectSeparation reason).
+    let sh_sep = col_sheet("roc-f2-sep", &[("Controls", &[1.0, 2.0]), ("Cases", &[3.0, 4.0])]);
+    let typed_sep =
+        roc_curve_analysis_with_provenance(&[1.0, 2.0], &[3.0, 4.0], RocCiMethod::DeLong, conf, RocEvaluationProvenance::ExternalIndependent)
+            .unwrap();
+    assert_eq!(typed_sep.inference_omission, Some(RocInferenceOmissionReason::PerfectSeparation));
+
+    let rs_sep = run_kind(
+        &sh_sep,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: None,
+            abnormal_direction: RocAbnormalDirection::HigherIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        }),
+    )
+    .unwrap();
+    assert_close(scalar(&rs_sep, "Area under ROC curve (AUC)"), typed_sep.auc, 1e-12, "external sep AUC");
+    assert!(rs_sep.lookup_scalar("AUC Std. Error", None).is_none(), "external DeLong perfect sep must omit SE scalar");
+    assert!(rs_sep.lookup_scalar("P value (vs. 0.5)", None).is_none(), "external DeLong perfect sep must omit P scalar");
+    assert_eq!(rs_sep.p_value_method, None, "external DeLong perfect sep must not record Mann-Whitney p_value_method");
+
+    let sum_sep = tab_by_id(&rs_sep, "roc-summary");
+    for col_idx in [1, 2, 3, 8] {
+        assert!(
+            matches!(&sum_sep.rows[0][col_idx], ResultCell::Text(s) if s.to_ascii_lowercase().contains("perfect separation") && !s.contains("Wilson")),
+            "col {col_idx} must record perfect-separation omission without Wilson fallback, got {:?}",
+            sum_sep.rows[0][col_idx]
+        );
+    }
+    assert_eq!(sum_sep.rows[0][9], ResultCell::Text(String::from("Omitted")));
+    assert!(
+        rs_sep.checklist.iter().any(|c| c.assumption == "ROC inference omitted" && c.explanation.to_ascii_lowercase().contains("perfect separation"))
+    );
+
+    // 2. Reverse perfect separation (AUC = 0.0) and LowerIsPositive perfect separation also honor the guard.
+    let rs_rev = run_kind(
+        &sh_sep,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: None,
+            abnormal_direction: RocAbnormalDirection::LowerIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        }),
+    )
+    .unwrap();
+    assert_close(scalar(&rs_rev, "Area under ROC curve (AUC)"), 0.0, 1e-12, "external reverse sep AUC");
+    assert!(rs_rev.lookup_scalar("AUC Std. Error", None).is_none());
+    assert!(rs_rev.lookup_scalar("P value (vs. 0.5)", None).is_none());
+    assert_eq!(rs_rev.p_value_method, None);
+    assert!(matches!(&tab_by_id(&rs_rev, "roc-summary").rows[0][2], ResultCell::Text(s) if s.to_ascii_lowercase().contains("perfect separation")));
+
+    // 3. Singleton external case/control under DeLong preserves AUC and omits inference cleanly
+    //    (matching typed API InsufficientGroupSize) instead of returning a hard InsufficientSampleSize error.
+    for (id, ctrls, cases, expected_auc) in
+        [("roc-f2-single-case", &[1.0, 2.0, 3.0][..], &[2.5][..], 2.0 / 3.0), ("roc-f2-single-ctrl", &[2.5][..], &[1.0, 2.0, 3.0][..], 1.0 / 3.0)]
+    {
+        let typed_s =
+            roc_curve_analysis_with_provenance(ctrls, cases, RocCiMethod::DeLong, conf, RocEvaluationProvenance::ExternalIndependent).unwrap();
+        assert_eq!(typed_s.inference_omission, Some(RocInferenceOmissionReason::InsufficientGroupSize));
+        let sh_s = col_sheet(id, &[("Controls", ctrls), ("Cases", cases)]);
+        let rs_s = run_kind(
+            &sh_s,
+            AnalysisKind::RocCurve(RocSpec {
+                ci_method: RocCiMethod::DeLong,
+                prespecified_cutpoint: None,
+                abnormal_direction: RocAbnormalDirection::HigherIsPositive,
+                evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+            }),
+        )
+        .expect("external singleton DeLong must preserve AUC rather than hard-failing");
+        assert_close(scalar(&rs_s, "Area under ROC curve (AUC)"), expected_auc, 1e-12, "external singleton AUC");
+        assert!(rs_s.lookup_scalar("AUC Std. Error", None).is_none());
+        assert!(rs_s.lookup_scalar("P value (vs. 0.5)", None).is_none());
+        assert_eq!(rs_s.p_value_method, None);
+        let sum_s = tab_by_id(&rs_s, "roc-summary");
+        assert!(
+            matches!(&sum_s.rows[0][2], ResultCell::Text(s) if s.to_ascii_lowercase().contains("insufficient group size")),
+            "expected insufficient group size omission text, got {:?}",
+            sum_s.rows[0][2]
+        );
+        assert_eq!(sum_s.rows[0][9], ResultCell::Text(String::from("Omitted")));
+        assert!(
+            rs_s.checklist
+                .iter()
+                .any(|c| c.assumption == "ROC inference omitted" && c.explanation.to_ascii_lowercase().contains("insufficient group size"))
+        );
+    }
+
+    // 4. Non-degenerate external DeLong still produces full DeLong inference matching typed API.
+    let ctrls_ok = [1.0, 2.0, 4.0, 5.0];
+    let cases_ok = [3.0, 4.0, 6.0, 7.0];
+    let typed_ok =
+        roc_curve_analysis_with_provenance(&ctrls_ok, &cases_ok, RocCiMethod::DeLong, conf, RocEvaluationProvenance::ExternalIndependent).unwrap();
+    let sh_ok = col_sheet("roc-f2-ok", &[("Controls", &ctrls_ok), ("Cases", &cases_ok)]);
+    let rs_ok = run_kind(
+        &sh_ok,
+        AnalysisKind::RocCurve(RocSpec {
+            ci_method: RocCiMethod::DeLong,
+            prespecified_cutpoint: None,
+            abnormal_direction: RocAbnormalDirection::HigherIsPositive,
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        }),
+    )
+    .unwrap();
+    assert_close(scalar(&rs_ok, "Area under ROC curve (AUC)"), typed_ok.auc, 1e-12, "external ok AUC");
+    assert_close(scalar(&rs_ok, "AUC Std. Error"), typed_ok.se.expect("SE"), 1e-12, "external ok SE");
+    assert_close(scalar(&rs_ok, "P value (vs. 0.5)"), typed_ok.p_value_vs_05.expect("P"), 1e-12, "external ok P");
+    assert_eq!(tab_by_id(&rs_ok, "roc-summary").rows[0][8], ResultCell::Text(String::from("DeLong (1988)")));
+}

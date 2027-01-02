@@ -6,6 +6,12 @@ CurveBook's MCP server lets an MCP client, such as an AI assistant, run calculat
 
 For one-click Claude Desktop setup and example prompts, see [Using CurveBook with your AI assistant](../../mcp-for-beginners.md). The generated [MCP Tools & Surface Registry](../registry/mcp-tools.html) and [Engine Command Registry](../registry/commands.html) contain the complete tool schemas, annotations, prompts, and resources.
 
+## Inspect a result in one call {#inspect-result-one-call}
+
+- Call `run_command` with `{"command_id":"result.generateReport","params":{"result_sheet_id":"<id>","format":"markdown","include_audit":true}}`.
+- Or enable the `analysis` toolset and call `result_generate_report` directly with `{"result_sheet_id":"<id>","format":"markdown","include_audit":true}`.
+- Returns a single-call Markdown summary of what ran, settings, sample sizes/exclusions, result tables, assumption checklist, and pre-flight audit notices.
+
 ## Manual client setup {#manual-setup}
 
 To configure an MCP client manually, point it at `curvebook-cli mcp` with `--workdir` set to your data folder.
@@ -133,7 +139,7 @@ An example `tools/call` request for `inspect_project` and its response:
 ```
 
 ```json
-{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":17,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":17,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
+{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":19,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":19,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
 In `--control-port` live-attach mode, `inspect_project` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields (passing `include_cells` without `sheet_id` is rejected as an invalid parameter). With a `sheet_id`, `inspect_project` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
@@ -172,9 +178,9 @@ An example `resources/read` request:
 | Prompt | Arguments | Purpose |
 |---|---|---|
 | `dose_response_curve_fit` | `sheet_id`, `response_type` (`agonist`, `antagonist`) | Fit a 4-parameter dose-response curve, overlay it on a graph, and inspect EC50/IC50 scalars. |
-| `choose_two_group_test` | `sheet_id`, `paired` (`true`, `false`), `parametric` (`true`, `false`, `unknown`) | Select and run the appropriate parametric or non-parametric two-group comparison. |
+| `choose_two_group_test` | `sheet_id`, `paired` (`true`, `false`), `parametric` (`true`, `false`, `unknown`) | Select and run a two-group comparison based on study design and external knowledge (defaulting to Welch's *t* for unpaired parametric data; never gating on a normality pretest). |
 | `publication_figure_checklist` | `graph_sheet_id`, `target_format` (`pdf`, `svg`, `png`, `tiff`, `jpg`, `emf`) | Preflight and export vector or high-DPI raster publication figures. |
-| `anova_multiple_comparisons` | `sheet_id`, `design` (`one_way`, `welch`, `kruskal_wallis`, `two_way`), `show_cld` (`true`, `false`) | Run ANOVA or Kruskal–Wallis with post-hoc multiple comparisons and optional compact letter display. |
+| `anova_multiple_comparisons` | `sheet_id`, `design` (`one_way`, `welch`, `kruskal_wallis`, `two_way`), `show_cld` (`true`, `false`) | Run ANOVA (`welch` for CurveBook's default Welch ANOVA + Games–Howell, `one_way` for equal-variance ordinary ANOVA, `two_way` for factorial) or Kruskal–Wallis with post-hoc multiple comparisons and optional compact letter display. |
 | `survival_kaplan_meier` | `sheet_id`, `compare_test` (`log_rank`, `gehan_breslow_wilcoxon`) | Run Kaplan–Meier survival analysis and compare curves with log-rank or Gehan–Breslow–Wilcoxon tests. |
 | `microplate_dose_response` | `plate_path`, `response_type` (`agonist`, `antagonist`) | Import a microplate layout/read, map wells to concentrations, and fit a dose-response curve. |
 | `import_and_audit_legacy_file` | `path` | Open a `.pzfx` or `.prism` file and audit imported tables, analyses, and recompute status. |

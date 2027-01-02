@@ -2283,8 +2283,7 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     let hit = scene_ba.hit_test_point(row2_pt.center_pt, 2.0).expect("hit_test_point should find overridden point");
     assert_eq!(hit.source_cell.row, 2);
     let override_spans = path_fill_spans_with_color(&scene_ba, override_color);
-    let expected_diamond_span =
-        2.0 * curvebook_chart::marker_effective_radius(6.0, MarkerShape::Diamond, curvebook_chart::MarkerSizingMode::EqualArea);
+    let expected_diamond_span = 2.0 * curvebook_chart::marker_effective_radius(6.0, MarkerShape::Diamond);
     assert!(
         override_spans.iter().any(|&(w, h)| (w - expected_diamond_span).abs() < 0.5 && (h - expected_diamond_span).abs() < 0.5),
         "per-cell point override on row 2 must apply custom size_pt=12.0 (equal-area diamond span {expected_diamond_span:.2} pt) & fill_color: {override_spans:?}"
@@ -2454,16 +2453,6 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
         hidden_lines.len(),
         0,
         "UnifiedV1 connecting line must break at hidden middle vertex rather than bridging across it (F4.9): {hidden_lines:?}"
-    );
-    let mut gs_legacy = gs.clone();
-    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let legacy_hidden_scene = compile_graph(&gs_legacy, &doc)?;
-    let legacy_hidden_lines = plotted_line_segments(&legacy_hidden_scene, line_color);
-    assert_eq!(legacy_hidden_lines.len(), 1, "LegacyV1 must preserve legacy bridging across hidden middle vertex (F2.11): {legacy_hidden_lines:?}");
-    assert!(
-        !legacy_hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
-        "connecting line must not contain a vertex at hidden point x={}: {legacy_hidden_lines:?}",
-        p1.x
     );
 
     // Re-running analysis confirms hiding a graph point never excludes it from statistical analysis.

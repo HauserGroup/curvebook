@@ -394,7 +394,7 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
     let ar1_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
     });
     let ar1_base = run_spec_on_sheet(ar1_sheet.clone(), ar1_kind.clone()).unwrap();
     assert_result_sheet_coherent(&ar1_base, "one_way/ar1/base");
@@ -568,7 +568,7 @@ fn metamorphic_correlation_all_3_methods_and_cb171_cb172() {
 
     for method in ALL_CORRELATION_METHODS {
         let sub = curvebook_testkit::metamorphic::correlation_sub_method_key(method);
-        let kind = AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) });
+        let kind = AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method });
         let base_res = run_spec_on_sheet(mv.clone(), kind.clone()).unwrap();
         assert_result_sheet_coherent(&base_res, &format!("corr/{sub}/base"));
         let base_r01 = corr_cell_r(&base_res, 0, 1).unwrap();
@@ -635,11 +635,8 @@ fn metamorphic_correlation_all_3_methods_and_cb171_cb172() {
     // CB-171: Perfect rank-order Spearman on n = 5 must return exact P > 0 (never 0.0)
     let perf =
         build_mv_numeric_sheet("mv-perf", "PerfectRank", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[10.0, 20.0, 30.0, 40.0, 50.0])]).unwrap();
-    let perf_res = run_spec_on_sheet(
-        perf,
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Spearman) }),
-    )
-    .unwrap();
+    let perf_res =
+        run_spec_on_sheet(perf, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman })).unwrap();
     assert_result_sheet_coherent(&perf_res, "cb171_spearman_perfect_rank_n5");
     let p_perf = corr_cell_p(&perf_res, 0, 1).unwrap();
     assert!(p_perf > 0.0, "CB-171: finite-sample Spearman P must be strictly > 0, got {p_perf}");
@@ -885,8 +882,6 @@ fn metamorphic_all_33_analysis_kinds_coherence_and_relations() {
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
         ratio_median_ci: false,

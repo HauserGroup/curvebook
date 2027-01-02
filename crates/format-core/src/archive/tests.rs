@@ -389,8 +389,7 @@ fn issue_80_fast_path_upper_bound_catches_csv_header_and_sequence_expansion() {
     use super::io::{ArchiveDocumentRef, conservative_archive_total_upper_bound};
     use super::{FormatError, MAX_ARCHIVE_FILE_BYTES, save_project_bytes, validate_archive_save_limits};
     use curvebook_doc::{
-        DataSetColumn, DataSheet, GroupedTable, MAX_TITLE_BYTES, ReplicateStacking, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode,
-        XyTable,
+        DataSetColumn, DataSheet, GroupedTable, MAX_TITLE_BYTES, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
     };
 
     // 1. Multi-subcolumn long-title table: 1 row * 256 replicates * 265 data sets with
@@ -408,7 +407,6 @@ fn issue_80_fast_path_upper_bound_catches_csv_header_and_sequence_expansion() {
         row_titles: Vec::new(),
         row_numeric_spacing: None,
         subcolumn_mode: mode,
-        replicate_stacking: ReplicateStacking::default(),
         three_way_grouping: None,
         data_sets,
     };

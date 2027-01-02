@@ -2,10 +2,10 @@
 //! and full-object semantic checks for analysis commands (`same-everywhere`).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AucReplicateMode, ContingencyMethod, DataSheet, DemingErrorSpec, DescriptiveSpec, FactorialAnovaSpec,
-    FactorialComparisonFamilyMode, FitMethod, GlmFamily, LognormalRowTestMode, MonteCarloHitOp, MultiplicityMethod, MultivariateSpec,
-    OutlierHandling, PowerSolveTarget, PowerTestFamily, RegressionCiMethod, RmSphericityCorrection, RowSummaryKind, SimulationMode,
-    SplineLowessMethod, SplineLowessSpec, SurvivalAnalysisSpec, TableKind, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme,
+    AnalysisKind, AnalysisSpec, ContingencyMethod, DataSheet, DemingErrorSpec, DescriptiveSpec, FactorialAnovaSpec, FactorialComparisonFamilyMode,
+    FitMethod, GlmFamily, LognormalRowTestMode, MonteCarloHitOp, MultiplicityMethod, MultivariateSpec, OutlierHandling, PowerSolveTarget,
+    PowerTestFamily, RegressionCiMethod, RmSphericityCorrection, RowSummaryKind, SimulationMode, SplineLowessMethod, SplineLowessSpec,
+    SurvivalAnalysisSpec, TableKind, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme,
 };
 use serde_json::{Map, Value, json};
 
@@ -337,8 +337,8 @@ fn is_regression_or_survival_key_allowed(kind: &AnalysisKind, table_kind: TableK
                     || matches!(nl.method, FitMethod::RoutOutlierElimination { .. })
                     || !matches!(nl.outlier_handling, OutlierHandling::None)
             }
-            "comparison_method" => nl.comparison.is_some() || nl.comparison_question.is_some(),
-            "prefer_well_defined_fit" => val != &Value::Bool(true) || nl.comparison.is_some() || nl.comparison_question.is_some(),
+            "comparison_method" => nl.comparison_question.is_some(),
+            "prefer_well_defined_fit" => val != &Value::Bool(true) || nl.comparison_question.is_some(),
             "mv_x_columns" | "mv_y_column" | "mv_y_columns" | "mv_group_columns" => table_kind == TableKind::MultipleVariables,
             "create_summary_graph" => val != &Value::Bool(true) || nl.summary_parameter.is_some(),
             _ => true,
@@ -464,14 +464,6 @@ pub(super) fn validate_spec_mode_semantics(source_ds: &DataSheet, spec: &Analysi
                 return Err(bad_input("cannot combine explicit `deming_error` with `deming_error_from_duplicates: true`"));
             }
         }
-        AnalysisKind::AreaUnderCurve(auc) => {
-            if let Some(mode) = auc.replicate_mode
-                && auc.independent_time_points
-                && !matches!(mode, AucReplicateMode::IndependentCohortsBailer)
-            {
-                return Err(bad_input(format!("`independent_time_points: true` conflicts with `replicate_mode: {mode:?}`")));
-            }
-        }
         AnalysisKind::BlandAltman(ba) => {
             if table_kind != TableKind::Xy && ba.xy_compare_x_vs_y.is_some() {
                 return Err(bad_input("`xy_compare_x_vs_y` is only supported for XY tables"));
@@ -496,10 +488,7 @@ pub(super) fn validate_spec_mode_semantics(source_ds: &DataSheet, spec: &Analysi
             if nl.mv_y_column.is_some() && !nl.mv_y_columns.is_empty() {
                 return reject_pair("mv_y_column", "mv_y_columns", "single vs multi-column Y response selectors");
             }
-            if nl.comparison.is_some() && nl.comparison_question.is_some() {
-                return reject_pair("comparison", "comparison_question", "mutually exclusive model comparison specs");
-            }
-            if nl.comparison.is_none() && nl.comparison_question.is_none() {
+            if nl.comparison_question.is_none() {
                 if nl.comparison_method.is_some() {
                     return Err(bad_input("`comparison_method` requires `comparison` or `comparison_question`"));
                 }
@@ -678,7 +667,7 @@ pub(super) fn clear_stale_dependent_fields_on_update(kind: &mut AnalysisKind, pa
             clear_opt_if_absent(patch, "bootstrap_ci", &mut desc.bootstrap_ci);
         }
         AnalysisKind::OneWayAnova(spec) if spec.mixed_effects_reml => {
-            clear_opt_if_absent(patch, "sphericity_correction", &mut spec.sphericity_correction);
+            reset_if_absent(patch, "sphericity_correction", &mut spec.sphericity_correction, RmSphericityCorrection::None);
         }
         AnalysisKind::FactorialAnova(fac) => clear_stale_factorial_anova(fac, patch),
         AnalysisKind::Contingency(c) => clear_stale_contingency(c, patch),
@@ -700,11 +689,6 @@ pub(super) fn clear_stale_dependent_fields_on_update(kind: &mut AnalysisKind, pa
             }
         }
         AnalysisKind::PowerAnalysis(pa) => clear_stale_power_analysis(pa, patch),
-        AnalysisKind::AreaUnderCurve(auc)
-            if auc.independent_time_points && auc.replicate_mode.is_some_and(|mode| !matches!(mode, AucReplicateMode::IndependentCohortsBailer)) =>
-        {
-            reset_if_absent(patch, "independent_time_points", &mut auc.independent_time_points, false);
-        }
         AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column, proportional_allocation, .. })
             if stratify_column.is_none() =>
         {
@@ -808,7 +792,7 @@ fn clear_stale_linear_regression(lr: &mut curvebook_doc::LinearRegressionSpec, p
 }
 
 fn clear_stale_nonlinear_regression(nl: &mut curvebook_doc::NonlinearFitSpec, patch: &Map<String, Value>) {
-    if nl.comparison.is_none() && nl.comparison_question.is_none() {
+    if nl.comparison_question.is_none() {
         reset_if_absent(patch, "prefer_well_defined_fit", &mut nl.prefer_well_defined_fit, false);
         clear_opt_if_absent(patch, "comparison_method", &mut nl.comparison_method);
     }

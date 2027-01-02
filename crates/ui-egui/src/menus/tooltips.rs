@@ -191,7 +191,6 @@ pub(crate) fn command_requires_visible_stage(command_id: &str) -> bool {
             | "sheet.duplicate"
             | "sheet.duplicateFamily"
             | "sheet.addFloatingNote"
-            | "graph.updateFigureStyle"
             | "graph.restoreAdvisories"
             | "graph.dismissAdvisory"
             | "graph.setDirectLabelOffset"
@@ -226,7 +225,6 @@ pub(crate) fn command_requires_visible_stage(command_id: &str) -> bool {
             | "ui.table.openFormulaBar"
             | "ui.sheet.rename.open"
             | "ui.canvas.applyPreset"
-            | "ui.graph.updateFigureStyle"
             | "ui.graph.compactLetterDisplay"
             | "ui.layout.distribute"
             | "ui.layout.bringToFront"
@@ -289,10 +287,6 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
         | "graph.applyCanvasPreset"
         | "graph.addAnnotation"
         | "graph.insertImage" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() && !doc.is_sheet_frozen(id)),
-        "graph.updateFigureStyle" => doc
-            .active_sheet_id
-            .as_ref()
-            .is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)),
         "layout.alignOrigins"
         | "layout.removePanel"
         | "layout.reorderPanel"
@@ -447,7 +441,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.analyze.open" => ("menu.analyze", "Analyze/Analyze"),
         "ui.editParams.open" => ("menu.analyze", "Analyze/Change Analysis Parameters"),
         "ui.result.copyMethodsReport" => ("menu.analyze", "Analyze/Copy Methods Report"),
-        "ui.result.applyRemediation" => ("menu.analyze", "Analyze/Diagnostic Remediation (Disabled)"),
+        "ui.result.copyAiBundle" => ("menu.analyze", "Analyze/Copy for AI"),
         "ui.result.inspectDiagnostics" => ("menu.analyze", "Analyze/Inspect Diagnostics"),
         "ui.result.appendClusterColumn" => ("menu.analyze", "Analyze/Append Cluster Column"),
         "ui.formatPoints.open" => ("menu.change", "Change/Format Selected Points"),
@@ -457,7 +451,6 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.applyStyleFrom.open" => ("menu.change", "Change/Apply Style From"),
         "edit.copyGraphStyle" => ("menu.edit", "Edit/Copy Graph Style"),
         "edit.pasteGraphStyle" => ("menu.edit", "Edit/Paste Graph Style"),
-        "ui.graph.updateFigureStyle" => ("menu.change", "Change/Update to Current Figure Style"),
         "ui.layout.composer.open" => ("menu.arrange", "Arrange/Page Layout Composer"),
         "ui.changeGraphType.open" => ("menu.change", "Change/Change Graph Type"),
         "ui.canvas.applyPreset" => ("menu.change", "Change/Canvas Preset"),
@@ -567,7 +560,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.applyStyleFrom.open"
         | "edit.copyGraphStyle" => !doc.graph_sheets.is_empty(),
         "edit.pasteGraphStyle" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() && !doc.is_sheet_frozen(id)),
-        "ui.graph.updateFigureStyle" | "ui.canvas.applyPreset" => doc
+        "ui.canvas.applyPreset" => doc
             .active_sheet_id
             .as_ref()
             .is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)),
@@ -592,7 +585,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             let target_rs = doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).or_else(|| doc.result_sheets.first());
             target_rs.is_some_and(|rs| !rs.frozen && !rs.is_imported())
         }
-        "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
+        "ui.result.copyMethodsReport" | "ui.result.copyAiBundle" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
             !doc.result_sheets.is_empty()
         }
         "ui.result.appendClusterColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(|rs| {
@@ -840,7 +833,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "analysis.exportJson"
         | "result.generateReport"
         | "ui.result.copyMethodsReport"
-        | "ui.result.applyRemediation"
+        | "ui.result.copyAiBundle"
         | "ui.result.inspectDiagnostics"
         | "ui.export.resultsCsv.open" => {
             if doc.result_sheets.is_empty() {
@@ -977,7 +970,6 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_copied_graph_style")
             }
         }
-        "ui.graph.updateFigureStyle" => i18n::tr(loc, "nav.disabled_need_graph_or_layout"),
         "ui.changeGraphType.open"
         | "ui.inspector.open"
         | "ui.inspector.openAxes"
@@ -987,7 +979,6 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.goToSourceData"
         | "ui.applyStyleFrom.open"
         | "edit.copyGraphStyle"
-        | "graph.updateFigureStyle"
         | "graph.setAxes"
         | "graph.setKind"
         | "graph.setSeries"

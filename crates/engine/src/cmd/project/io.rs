@@ -1118,25 +1118,38 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
                 format!("result sheet `{target_id}` is frozen; unfreeze it before recalculating"),
             ));
         }
-        let mut working = ctx.session.doc.clone();
-        let updated = crate::dag::recompute_result_sheet_by_id(&mut working, &target_id, Some(ctx.cancelled))?;
-        let (downstream, _) =
-            crate::dag::recalculate_dirty_with_links_report(&mut working, std::slice::from_ref(&target_id), None, Some(ctx.cancelled), true)?;
-        ctx.session.doc = working;
-        ctx.session.recalc_fingerprints.remove(&target_id);
-        let failed = matches!(ctx.session.doc.result_sheet(&target_id).map(|r| &r.status), Some(curvebook_doc::ResultStatus::Failed { .. }));
-        let recalculated_sheets = usize::from(updated).saturating_add(downstream.updated_result_sheets.len());
-        let producer_revision = ctx.session.doc.result_sheet(&target_id).and_then(|r| r.producer_revision.clone());
+        let session = &mut *ctx.session;
+        session.recalc_fingerprints.remove(&target_id);
+        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_cached(
+            &mut session.doc,
+            std::slice::from_ref(&target_id),
+            None,
+            Some(ctx.cancelled),
+            true,
+            &mut session.recalc_fingerprints,
+        )?;
+        let failed = matches!(session.doc.result_sheet(&target_id).map(|r| &r.status), Some(curvebook_doc::ResultStatus::Failed { .. }));
+        let failed_sheets = crate::dag::collect_failed_result_sheets_for_ids(&session.doc, &report.failed_result_sheets);
+        let failed_json: Vec<serde_json::Value> = failed_sheets.iter().map(crate::dag::FailedResultSheet::to_json).collect();
+        let mut warnings = report.warning_messages();
+        if let Some(first) = failed_sheets.first() {
+            let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+            warnings.push(format!("recalculation failed for {}: {} ({})", ids.join(", "), first.message, first.code.as_str()));
+        }
+        let producer_revision = session.doc.result_sheet(&target_id).and_then(|r| r.producer_revision.clone());
         return Ok(CommandOutcome::mutated(
             "project.recalculate",
             if failed { format!("recalculation failed for `{target_id}`") } else { format!("recalculated `{target_id}`") },
             json!({
                 "sheet_id": target_id.as_str(),
-                "recalculated_sheets": recalculated_sheets,
-                "failed_count": usize::from(failed).saturating_add(downstream.failed_result_sheets.len()),
+                "recalculated_sheets": report.total_updated(),
+                "refreshed_links": refreshed_links,
+                "failed_count": failed_sheets.len(),
+                "failed_result_sheets": failed_json,
                 "producer_revision": producer_revision,
             }),
-        ));
+        )
+        .with_warnings(warnings));
     }
     if let Some(ref paths) = parsed.authorized_external_paths {
         for raw_path in paths {
@@ -1148,6 +1161,8 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
     let authorized_paths = ctx.session.authorized_external_link_paths.clone();
     let project_dir = ctx.session.file_path().and_then(|p| p.parent()).map(Path::to_path_buf);
     let session = &mut *ctx.session;
+    let before_provenances: Vec<String> =
+        session.doc.data_sheets.iter().flat_map(|ds| ds.linked_regions.iter().map(|r| r.provenance_summary.clone())).collect();
     let (summary, link_warnings, link_deltas) = recalculate_with_links_under_policy_and_warnings(
         &mut session.doc,
         include_external,
@@ -1157,24 +1172,28 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
         Some(ctx.cancelled),
         &mut session.recalc_fingerprints,
     )?;
+    let provenances_changed = session
+        .doc
+        .data_sheets
+        .iter()
+        .flat_map(|ds| ds.linked_regions.iter().map(|r| r.provenance_summary.as_str()))
+        .ne(before_provenances.iter().map(String::as_str));
     let message = match summary.failure_note() {
         Some(note) => format!("recalculated project{note}"),
         None => String::from("recalculated project"),
     };
-    Ok(CommandOutcome::mutated(
-        "project.recalculate",
-        message,
-        json!({
-            "recalculated_sheets": summary.recalculated_sheets,
-            "refreshed_links": summary.refreshed_links,
-            "link_deltas": link_deltas,
-            "failed_count": summary.failed_result_sheets.len(),
-            "failed_result_sheets": summary.failed_json(),
-        }),
-    )
-    .with_warnings(link_warnings))
+    let payload = json!({
+        "recalculated_sheets": summary.recalculated_sheets,
+        "refreshed_links": summary.refreshed_links,
+        "link_deltas": link_deltas,
+        "failed_count": summary.failed_result_sheets.len(),
+        "failed_result_sheets": summary.failed_json(),
+    });
+    let mutated = summary.recalculated_sheets > 0 || summary.refreshed_links > 0 || !link_deltas.is_empty() || provenances_changed;
+    let outcome = if mutated {
+        CommandOutcome::mutated("project.recalculate", message, payload)
+    } else {
+        CommandOutcome::read_only("project.recalculate", message, payload)
+    };
+    Ok(outcome.with_warnings(link_warnings))
 }
-
-#[cfg(test)]
-#[path = "io_tests.rs"]
-mod f22_merge_axis_links_tests;

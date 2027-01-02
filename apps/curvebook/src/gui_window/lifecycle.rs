@@ -36,6 +36,7 @@ pub(crate) struct NativeLifecycleState {
     pub(super) on_exit_cleanup: Option<CleanupHook>,
     pub(super) pending_os_open_files: crate::os_open_file::OsOpenFileQueue,
     pub(super) single_instance_guard: Option<crate::single_instance::PrimaryInstanceGuard>,
+    pub(super) macos_apple_events: Option<crate::macos_apple_events::MacOsAppleEventBridge>,
     pub(super) first_frame_guard: Option<gpu_startup::FirstFrameHangGuard>,
     pub(super) live_control_guards: Option<Box<dyn Any + Send>>,
     pub(super) hang_watchdog: Option<crate::hang_watch::HangWatchdog>,
@@ -52,6 +53,7 @@ impl NativeLifecycleState {
             on_exit_cleanup,
             pending_os_open_files: crate::os_open_file::OsOpenFileQueue::new(),
             single_instance_guard: None,
+            macos_apple_events: None,
             first_frame_guard: None,
             live_control_guards: None,
             hang_watchdog: None,
@@ -74,6 +76,25 @@ impl CurveBookNativeApp {
     pub fn with_live_control_guards(mut self, guards: Option<Box<dyn Any + Send>>) -> Self {
         self.lifecycle.live_control_guards = guards;
         self
+    }
+
+    pub(super) fn with_macos_apple_events(mut self, bridge: Option<crate::macos_apple_events::MacOsAppleEventBridge>) -> Self {
+        self.lifecycle.macos_apple_events = bridge;
+        self
+    }
+
+    pub(super) fn drain_macos_apple_events(&mut self, ctx: Option<&eframe::egui::Context>) {
+        let Some(bridge) = self.lifecycle.macos_apple_events.as_ref() else {
+            return;
+        };
+        let outcome = bridge.drain_into_host();
+        if outcome.quit_requested && !self.lifecycle.close_confirmed && self.runtime.window_count() > 0 {
+            let quit_win_id = self.active_window_id();
+            self.execute_menu_command(ctx, quit_win_id, "app.quit");
+            if self.lifecycle.close_dialog_open {
+                crate::macos_apple_events::activate_for_unsaved_quit_prompt();
+            }
+        }
     }
 
     pub(super) fn with_first_frame_guard(mut self, guard: Option<gpu_startup::FirstFrameHangGuard>) -> Self {
@@ -103,8 +124,9 @@ impl CurveBookNativeApp {
     /// 5. Shut down OS integration background workers (clipboard + Linux XDG print-portal watchers).
     /// 6. Clear both `ActiveBackgroundTask` and `PendingDonorLoad`.
     pub fn finish_exit(&mut self) {
-        // 1. Stop accepting secondary-launch handoffs immediately and drop the first-frame watchdog.
+        // 1. Stop accepting secondary-launch handoffs immediately and drop Apple Event & first-frame guards.
         let _ = self.lifecycle.single_instance_guard.take();
+        let _ = self.lifecycle.macos_apple_events.take();
         let _ = self.lifecycle.first_frame_guard.take();
         self.clear_background_tasks();
         crate::os_open_file::clear_os_open_file_repaint_ctx();
@@ -153,6 +175,7 @@ impl CurveBookNativeApp {
 impl Drop for CurveBookNativeApp {
     fn drop(&mut self) {
         let _ = self.lifecycle.single_instance_guard.take();
+        let _ = self.lifecycle.macos_apple_events.take();
         let _ = self.lifecycle.first_frame_guard.take();
         self.clear_background_tasks();
         crate::os_open_file::clear_os_open_file_repaint_ctx();

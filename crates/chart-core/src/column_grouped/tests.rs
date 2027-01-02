@@ -1261,3 +1261,173 @@ fn fig_a2_box_and_full_violin_overlay_all_points_deterministically_and_preserve_
     }
     assert_eq!(compile(&gs_half).plotted_points.len(), 8);
 }
+
+#[test]
+fn column_aligned_dot_plot_separates_non_circular_shapes_without_overlap() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable};
+    use curvebook_palette::{MarkerFillMode, MarkerStyle};
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 8).expect("4x8 column table");
+    let labels = ["Circle", "Square", "Diamond", "Triangle"];
+    let values = [
+        [10.0, 10.4, 10.8, 11.1, 11.5, 11.9, 12.2, 12.6],
+        [12.0, 12.4, 12.8, 13.1, 13.5, 13.9, 14.2, 14.6],
+        [14.0, 14.4, 14.8, 15.1, 15.5, 15.9, 16.2, 16.6],
+        [16.0, 16.4, 16.8, 17.1, 17.5, 17.9, 18.2, 18.6],
+    ];
+    for c in 0..4 {
+        col.data_sets[c].title = labels[c].to_owned();
+        for (r, &v) in values[c].iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let mut doc = ProjectDocument::new("BeeswarmShapes").expect("doc");
+    let ds = DataSheet::new(SheetId::new("d-shapes"), "Shapes", TableArchetype::Column(col)).expect("ds");
+    doc.add_data_sheet(ds.clone()).expect("add");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-shapes"), &ds).expect("gs");
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(420.0, 280.0);
+    let shapes = [MarkerShape::Circle, MarkerShape::Square, MarkerShape::Diamond, MarkerShape::TriangleUp];
+    let resolved_style = crate::resolve_figure_style(&doc, &gs.spec);
+    let mut styles = Vec::with_capacity(4);
+    for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+        let m = MarkerStyle {
+            shape: shapes[idx],
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 5.5,
+            fill_color: Rgba8::rgb(0, 114, 178),
+            stroke_color: Rgba8::WHITE,
+            stroke_width_pt: 0.75,
+        };
+        s.style_overrides.marker_shape = true;
+        styles.push(resolved_style.resolve_marker_style(m, Some(idx), s.style_overrides));
+        s.gdo = GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, show_crossbar: true, marker: m };
+    }
+    let mut scene = crate::scene::ChartScene::new(gs.id.as_str(), &gs.title, gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height, None);
+    super::compile_column_or_grouped_graph_with_typography(&gs, &doc, &mut scene, curvebook_text::ExportTypography::bundled_only())
+        .expect("compile aligned dot plot");
+    assert_eq!(scene.plotted_points.len(), 32, "expected 4 groups * 8 replicates = 32 points");
+
+    for (col_idx, (label, style)) in labels.iter().zip(styles.iter()).enumerate() {
+        let outer_r = crate::markers::marker_outer_radius_pt(style);
+        let pts: Vec<_> = scene.plotted_points.iter().filter(|p| p.series_label == *label).collect();
+        assert_eq!(pts.len(), 8, "group {col_idx} ({label}) must plot all 8 points");
+        for i in 0..pts.len() {
+            for j in (i + 1)..pts.len() {
+                let dist = (pts[i].center_pt.x - pts[j].center_pt.x).hypot(pts[i].center_pt.y - pts[j].center_pt.y);
+                assert!(dist >= 2.0 * outer_r - 1e-6, "group {label} pair ({i}, {j}) overlapped: dist={dist:.3} < 2*outer_r={:.3}", 2.0 * outer_r);
+            }
+        }
+    }
+
+    // Verify DeterministicJitter overlay renders deterministically with distinct horizontal spread.
+    let mut gs_jit = gs.clone();
+    for s in &mut gs_jit.spec.series {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgba(0, 114, 178, 160),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicJitter),
+        };
+    }
+    let compile = |g: &GraphSheet| {
+        let mut sc = crate::scene::ChartScene::new(g.id.as_str(), &g.title, g.spec.canvas_size_pt.width, g.spec.canvas_size_pt.height, None);
+        super::compile_column_or_grouped_graph_with_typography(g, &doc, &mut sc, curvebook_text::ExportTypography::bundled_only())
+            .expect("compile jitter bar plot");
+        sc
+    };
+    let sc_j1 = compile(&gs_jit);
+    let sc_j2 = compile(&gs_jit);
+    assert_eq!(sc_j1.plotted_points.len(), 32);
+    assert_eq!(
+        sc_j1.plotted_points.iter().map(|p| (p.center_pt.x.to_bits(), p.center_pt.y.to_bits())).collect::<Vec<_>>(),
+        sc_j2.plotted_points.iter().map(|p| (p.center_pt.x.to_bits(), p.center_pt.y.to_bits())).collect::<Vec<_>>(),
+        "DeterministicJitter overlay must be deterministic"
+    );
+    let circle_xs: Vec<f64> = sc_j1.plotted_points.iter().filter(|p| p.series_label == "Circle").map(|p| p.center_pt.x).collect();
+    let min_x = circle_xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_x = circle_xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(max_x - min_x > 2.0, "DeterministicJitter must spread replicates horizontally (span={:.3})", max_x - min_x);
+}
+
+#[test]
+fn saturated_dot_plot_adaptively_scales_markers_and_crossbar_emits_knockout_on_opaque_bg() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable};
+    use curvebook_palette::{MarkerFillMode, MarkerStyle};
+
+    // 1. Tight cluster of 8 tied points on a compact 220pt canvas saturates nominal 6.0pt triangles
+    //    and triggers proportional downscaling (>= 3.0pt diameter floor) so points stay separated.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 8).expect("4x8 table");
+    for (c, ds) in col.data_sets.iter_mut().enumerate().take(4) {
+        ds.title = format!("G{c}");
+        for row in ds.cells.iter_mut().take(8) {
+            row[0] = Cell::number(10.0 + (c as f64) * 5.0);
+        }
+    }
+    let mut doc = ProjectDocument::new("AdaptiveDotFit").expect("doc");
+    let ds = DataSheet::new(SheetId::new("d-adapt"), "Adapt", TableArchetype::Column(col)).expect("ds");
+    doc.add_data_sheet(ds.clone()).expect("add");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-adapt"), &ds).expect("gs");
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(240.0, 200.0);
+    for s in &mut gs.spec.series {
+        s.style_overrides.marker_shape = true;
+        s.gdo = GraphicalDataObject::AlignedDotPlot {
+            summary: SummaryMeasure::Mean,
+            show_crossbar: true,
+            marker: MarkerStyle {
+                shape: MarkerShape::TriangleUp,
+                fill_mode: MarkerFillMode::Filled,
+                size_pt: 6.0,
+                fill_color: Rgba8::rgb(0, 114, 178),
+                stroke_color: Rgba8::WHITE,
+                stroke_width_pt: 0.9,
+            },
+        };
+    }
+
+    // Opaque white background emits round-cap background knockout stroke directly under each crossbar.
+    let mut scene_opaque =
+        crate::scene::ChartScene::new(gs.id.as_str(), &gs.title, gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height, Some(Rgba8::WHITE));
+    super::compile_column_or_grouped_graph_with_typography(&gs, &doc, &mut scene_opaque, curvebook_text::ExportTypography::bundled_only())
+        .expect("compile opaque");
+    assert_eq!(scene_opaque.plotted_points.len(), 32);
+    // Adaptive scaling reduces dot diameter from nominal (~5.5-6.0pt -> radius >= 2.75) toward floor >= 3.0pt (radius >= 1.5).
+    let g0_radii: Vec<f64> = scene_opaque.plotted_points.iter().filter(|p| p.series_label == "G0").map(|p| p.radius_pt).collect();
+    assert!(g0_radii.iter().all(|&r| (1.5..=3.0).contains(&r)), "adaptive dot radii out of bounds: {g0_radii:?}");
+
+    let knockout_count = scene_opaque
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path {
+                    fill: None,
+                    stroke: Some(s),
+                    ..
+                } if s.color == Rgba8::WHITE && (s.width_pt - 3.0).abs() < 1e-6 && s.cap == crate::scene::LineCap::Round
+            )
+        })
+        .count();
+    assert_eq!(knockout_count, 4, "expected 1 white round-cap crossbar knockout per group on opaque background");
+
+    // Transparent background omits the knockout stroke.
+    let mut scene_trans = crate::scene::ChartScene::new(gs.id.as_str(), &gs.title, gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height, None);
+    super::compile_column_or_grouped_graph_with_typography(&gs, &doc, &mut scene_trans, curvebook_text::ExportTypography::bundled_only())
+        .expect("compile transparent");
+    let trans_knockout_count = scene_trans
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path {
+                    fill: None,
+                    stroke: Some(s),
+                    ..
+                } if s.color == Rgba8::WHITE && (s.width_pt - 3.0).abs() < 1e-6 && s.cap == crate::scene::LineCap::Round
+            )
+        })
+        .count();
+    assert_eq!(trans_knockout_count, 0, "transparent background must not emit crossbar knockout strokes");
+}

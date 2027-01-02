@@ -203,7 +203,7 @@ fn r20_7_report_scope_parsing_and_methods_vs_full_report() -> Result<(), Box<dyn
     });
     res.checklist.push(ChecklistItem {
         assumption: String::from("Residual normality"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.98")),
         explanation: String::from("Residuals passed normality screening."),
         remediation: None,
@@ -611,8 +611,6 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -793,8 +791,6 @@ fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dis
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -923,8 +919,6 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: Default::default(),
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Censor,
             status_codes: None,
             reference_levels: Default::default(),
@@ -1206,8 +1200,8 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
         "r-hf",
         "ds-col",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-            sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: RmSphericityCorrection::HuynhFeldt,
             ..OneWayAnovaSpec::default()
         }),
     )?;

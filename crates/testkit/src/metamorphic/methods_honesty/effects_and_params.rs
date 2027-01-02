@@ -128,9 +128,7 @@ fn classify_design_pairing(kind: &AnalysisKind) -> DesignPairing {
             }
         }
         AnalysisKind::OneWayAnova(spec) => match spec.method {
-            OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => {
-                DesignPairing::PairedOrMatched
-            }
+            OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman => DesignPairing::PairedOrMatched,
             _ => DesignPairing::UnpairedIndependent,
         },
         AnalysisKind::FactorialAnova(spec) => {
@@ -455,9 +453,8 @@ fn check_effect_size_honesty(sheet: &ResultSheet, prose: &str, violations: &mut 
     }
 
     // Also check GLM pseudo-R^2 / Linear R^2 and Correlation r/rho/tau:
-    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method }) = &sheet.analysis.kind {
-        let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
-        let expected_sym = match resolved {
+    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) = &sheet.analysis.kind {
+        let expected_sym = match *method {
             CorrelationMethod::Pearson => "pearson",
             CorrelationMethod::Spearman => "spearman",
             CorrelationMethod::KendallTauB => "kendall",
@@ -686,9 +683,7 @@ fn check_sphericity_honesty(sheet: &ResultSheet, prose: &str, violations: &mut V
     }
 
     let corr = match &sheet.analysis.kind {
-        AnalysisKind::OneWayAnova(spec)
-            if matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) =>
-        {
+        AnalysisKind::OneWayAnova(spec) if matches!(spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures) => {
             spec.effective_sphericity_correction()
         }
         AnalysisKind::FactorialAnova(spec) => spec.sphericity_correction,

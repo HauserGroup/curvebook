@@ -397,20 +397,18 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
 
 fn append_custom_status_coding_run(
     runs: &mut Vec<TextRun>,
-    event_code: Option<f64>,
-    censored_code: Option<f64>,
     status_codes: Option<&curvebook_doc::SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
 ) {
     let has_typed = status_codes.is_some_and(|sc| !sc.is_empty());
-    if has_typed || event_code.is_some() || censored_code.is_some() || treat_other_as != SurvivalOtherValuePolicy::Exclude {
-        let fmt_code = |typed: Option<&curvebook_doc::SurvivalStatusCode>, legacy: Option<f64>, default: &str| match typed {
+    if has_typed || treat_other_as != SurvivalOtherValuePolicy::Exclude {
+        let fmt_code = |typed: Option<&curvebook_doc::SurvivalStatusCode>, default: &str| match typed {
             Some(curvebook_doc::SurvivalStatusCode::Text(s)) => format!("\"{}\"", s.trim()),
             Some(curvebook_doc::SurvivalStatusCode::Number(v)) => format_exact_float(*v),
-            None => legacy.map_or_else(|| String::from(default), format_exact_float),
+            None => String::from(default),
         };
-        let ev = fmt_code(status_codes.and_then(|sc| sc.event.as_ref()), event_code, "1");
-        let cen = fmt_code(status_codes.and_then(|sc| sc.censored.as_ref()), censored_code, "0");
+        let ev = fmt_code(status_codes.and_then(|sc| sc.event.as_ref()), "1");
+        let cen = fmt_code(status_codes.and_then(|sc| sc.censored.as_ref()), "0");
         let other_lbl = match treat_other_as {
             SurvivalOtherValuePolicy::Exclude => "excluded",
             SurvivalOtherValuePolicy::Censor => "treated as right-censored",
@@ -571,8 +569,6 @@ struct CoxDescribeArgs<'a> {
     nested_comparison: Option<&'a ModelFormulaSpec>,
     emit_cox_snell_residuals: bool,
     ci_method: RegressionCiMethod,
-    event_code: Option<f64>,
-    censored_code: Option<f64>,
     status_codes: Option<&'a curvebook_doc::SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
 }
@@ -588,8 +584,6 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
         nested_comparison,
         emit_cox_snell_residuals,
         ci_method,
-        event_code,
-        censored_code,
         status_codes,
         treat_other_as,
     } = args;
@@ -724,7 +718,7 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
     if !covariate_profiles.is_empty() {
         runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
     }
-    append_custom_status_coding_run(&mut runs, event_code, censored_code, status_codes, treat_other_as);
+    append_custom_status_coding_run(&mut runs, status_codes, treat_other_as);
     para(runs)
 }
 
@@ -739,8 +733,6 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             mv_time_column,
             mv_status_column,
             mv_group_column,
-            event_code,
-            censored_code,
             status_codes,
             treat_other_as,
             ratio_median_ci,
@@ -791,7 +783,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 push_labeled_code(&mut runs, ", status=", column_title_at(source_ds, *sc), "");
                 push_labeled_code(&mut runs, ", group=", g_lbl, ".");
             }
-            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
+            append_custom_status_coding_run(&mut runs, status_codes.as_ref(), *treat_other_as);
             append_km_optional_blocks(&mut runs, res, est_cohorts, is_single_cohort, *ratio_median_ci, *compute_rmst, *rmst_horizon);
             if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
                 runs.push(plain(format!(
@@ -839,8 +831,6 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             nested_comparison,
             emit_cox_snell_residuals,
             ci_method,
-            event_code,
-            censored_code,
             status_codes,
             treat_other_as,
             ..
@@ -855,8 +845,6 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 nested_comparison: nested_comparison.as_ref(),
                 emit_cox_snell_residuals: *emit_cox_snell_residuals,
                 ci_method: *ci_method,
-                event_code: *event_code,
-                censored_code: *censored_code,
                 status_codes: status_codes.as_ref(),
                 treat_other_as: *treat_other_as,
             },
@@ -997,6 +985,10 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     };
     let op_str = if is_lower { "<=" } else { ">=" };
     let prespec_clause = match s.prespecified_cutpoint {
+        Some(c) if matches!(s.evaluation_scope, Some(curvebook_doc::RocEvaluationScope::ApparentInSample)) => format!(
+            " Apparent in-sample sensitivity and specificity were evaluated at the declared cutpoint {op_str} {} (Wilson score confidence intervals omitted due to optimism bias).",
+            format_exact_float(c)
+        ),
         Some(c) => format!(
             " Sensitivity and specificity with Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint {op_str} {}.",
             format_exact_float(c)
@@ -1124,6 +1116,26 @@ mod tests {
         let external = render(RocSpec { evaluation_scope: Some(RocEvaluationScope::ExternalValidation), ..Default::default() })?;
         assert!(external.contains("confidence intervals via"), "{external}");
         assert!(external.contains("external/independent validation"), "{external}");
+
+        // F1 sibling: apparent in-sample scope with prespecified_cutpoint must not claim Wilson CIs were computed.
+        let apparent_cut =
+            render(RocSpec { evaluation_scope: Some(RocEvaluationScope::ApparentInSample), prespecified_cutpoint: Some(2.5), ..Default::default() })?;
+        assert!(!apparent_cut.contains("Wilson (1927) score confidence intervals were evaluated"), "{apparent_cut}");
+        assert!(
+            apparent_cut.contains("Apparent in-sample sensitivity and specificity were evaluated at the declared cutpoint >= 2.5"),
+            "{apparent_cut}"
+        );
+        assert!(apparent_cut.contains("Wilson score confidence intervals omitted due to optimism bias"), "{apparent_cut}");
+
+        let external_cut = render(RocSpec {
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+            prespecified_cutpoint: Some(2.5),
+            ..Default::default()
+        })?;
+        assert!(
+            external_cut.contains("Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint >= 2.5"),
+            "{external_cut}"
+        );
         Ok(())
     }
 }

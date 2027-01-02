@@ -4,7 +4,8 @@
 //! changes while keeping `F2.11` live-rendering corrections strictly separate.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, MultiplicityMethod, OneWayMethod, ProducerRevision, ResultSheet, TwoGroupMethod,
+    AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, LegacyAdvisoryOrigin, MultiplicityMethod, OneWayMethod, ProducerRevision, ResultSheet,
+    TwoGroupMethod,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +77,7 @@ fn is_legacy_one_sample_unadjusted(spec: &AnalysisSpec) -> bool {
 }
 
 fn is_legacy_auc_replicate_mode(spec: &AnalysisSpec) -> bool {
-    matches!(&spec.kind, AnalysisKind::AreaUnderCurve(s) if s.replicate_mode.is_none())
+    matches!(&spec.kind, AnalysisKind::AreaUnderCurve(s) if s.replicate_mode == curvebook_doc::AucReplicateMode::RowMeanOnly)
 }
 
 fn is_legacy_two_group_student_t(spec: &AnalysisSpec) -> bool {
@@ -190,10 +191,20 @@ pub fn assess_result_producer_provenance(rs: &ResultSheet) -> ProducerProvenance
         if !(rule.matches_spec)(&rs.analysis) {
             continue;
         }
-        let certainty = match &rs.producer_revision {
-            Some(rev) if rev.schema_version < rule.schema_before => ProvenanceCertainty::ConfirmedFromProducerRevision,
-            Some(_) => continue,
-            None => ProvenanceCertainty::UncertainMissingProvenance,
+        let certainty = match &rs.legacy_advisory_origin {
+            Some(LegacyAdvisoryOrigin::Confirmed { revision }) => {
+                if revision.schema_version < rule.schema_before {
+                    ProvenanceCertainty::ConfirmedFromProducerRevision
+                } else {
+                    continue;
+                }
+            }
+            Some(LegacyAdvisoryOrigin::UnknownOrigin) => ProvenanceCertainty::UncertainMissingProvenance,
+            None => match &rs.producer_revision {
+                Some(rev) if rev.schema_version < rule.schema_before => ProvenanceCertainty::ConfirmedFromProducerRevision,
+                Some(_) => continue,
+                None => ProvenanceCertainty::UncertainMissingProvenance,
+            },
         };
         advisories.push(CalculationCorrectionAdvisory {
             id: String::from(rule.id),

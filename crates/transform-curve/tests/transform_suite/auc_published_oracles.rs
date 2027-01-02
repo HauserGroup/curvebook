@@ -35,7 +35,7 @@ fn bailer_1988_table1_benzene_metabolite_auc_and_se_oracle() {
     }
 
     let sheet = DataSheet::new("bailer-1988", "Bailer 1988 Table I", TableArchetype::Xy(xy)).unwrap();
-    let spec = AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() };
+    let spec = AreaUnderCurveSpec { replicate_mode: AucReplicateMode::IndependentCohortsBailer, ..AreaUnderCurveSpec::default() };
     let analysis = auc_spec("bailer-1988", spec.clone()).unwrap();
     let res = execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
 
@@ -186,12 +186,6 @@ fn d1_oracle_per_subject_auc_and_missing_timepoints() {
         let a_bad = auc_spec("bad", spec1.clone()).unwrap();
         assert!(execute_area_under_curve(&s_bad, &a_bad, &spec1).is_err(), "PerSubject must reject {bad_mode:?}");
     }
-
-    // Legacy `independent_time_points` compat when `replicate_mode: None`.
-    let legacy_row = AreaUnderCurveSpec { independent_time_points: false, replicate_mode: None, ..AreaUnderCurveSpec::default() };
-    let legacy_bailer = AreaUnderCurveSpec { independent_time_points: true, replicate_mode: None, ..AreaUnderCurveSpec::default() };
-    assert_eq!(legacy_row.effective_replicate_mode(), AucReplicateMode::RowMeanOnly);
-    assert_eq!(legacy_bailer.effective_replicate_mode(), AucReplicateMode::IndependentCohortsBailer);
 }
 
 #[test]

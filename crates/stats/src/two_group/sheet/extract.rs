@@ -96,9 +96,10 @@ pub(super) fn resolve_mv_paired_by_subject(
         let resp_num = rc.active_number();
 
         let Some(subj_id) = subj_tok else {
-            omitted_missing_subject_id = omitted_missing_subject_id.saturating_add(1);
             if row_excluded {
                 omitted_excluded_rows = omitted_excluded_rows.saturating_add(1);
+            } else {
+                omitted_missing_subject_id = omitted_missing_subject_id.saturating_add(1);
             }
             continue;
         };

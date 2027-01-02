@@ -1,8 +1,8 @@
 //! Preflight audit and warning generation for data-only `.prism` export (`CB-518`, `CB-811`).
 
 use curvebook_doc::{
-    CellValue, ColumnDesignHint, LevelOrderKind, ProjectDocument, ReplicateStacking, SequenceProgression, SubcolumnMode, TableArchetype,
-    TableFormatMetadata, VariableRole, VariableSource, XColumnMode,
+    CellValue, ColumnDesignHint, LevelOrderKind, ProjectDocument, SequenceProgression, SubcolumnMode, TableArchetype, TableFormatMetadata,
+    VariableRole, VariableSource, XColumnMode,
 };
 
 use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
@@ -96,9 +96,6 @@ fn collect_archive_archetype_preflight_notes(
         TableArchetype::Grouped(grp) => {
             if matches!(grp.subcolumn_mode, SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
                 unrep_items.push(format!("{title}: subcolumn mode {:?} converted to high/low offsets", grp.subcolumn_mode));
-            }
-            if matches!(grp.replicate_stacking, ReplicateStacking::Stacked) {
-                unrep_items.push(format!("{title}: stacked replicate layout"));
             }
             if grp.row_numeric_spacing.is_some() {
                 unrep_items.push(format!("{title}: numeric row spacing"));
@@ -221,8 +218,8 @@ pub(super) fn push_preflight_warnings(doc: &ProjectDocument, preflight: &ExportP
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{
-        Cell, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, GroupedTable, ProjectDocument, ReplicateStacking, SequenceProgression,
-        SubcolumnMode, TableArchetype, ThreeWayColumnGrouping, XColumnMode, XyTable,
+        Cell, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, GroupedTable, ProjectDocument, SequenceProgression, SubcolumnMode,
+        TableArchetype, ThreeWayColumnGrouping, XColumnMode, XyTable,
     };
     use curvebook_format_core::export_preflight::ExportDroppedKind;
 
@@ -250,7 +247,6 @@ mod tests {
         doc.add_data_sheet(DataSheet::new("col-p", "Col Paired", TableArchetype::Column(col)).expect("ds")).expect("add");
 
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 2).expect("grp");
-        grp.replicate_stacking = ReplicateStacking::Stacked;
         grp.row_numeric_spacing = Some(vec![Some(1.0), Some(2.0)]);
         grp.three_way_grouping = Some(ThreeWayColumnGrouping {
             factor_1_name: String::from("Drug"),
@@ -274,7 +270,6 @@ mod tests {
             "truncated to 2 subcolumns",
             "paired/repeated-measures",
             "MedianIqr",
-            "stacked replicate layout",
             "numeric row spacing",
             "three-way column grouping",
             "column factor title `Treatment`",

@@ -89,6 +89,8 @@ const PINNED_DIVERGENCES: &[(&str, &str, &str, &str)] = &[
     ("stats.two_group", "col_matched", "dialog_vs_engine", "TwoGroupComparison.method"),
     ("stats.one_way_anova", "col_matched", "catalog_vs_engine", "OneWayAnova.method"),
     ("stats.one_way_anova", "col_matched", "dialog_vs_engine", "OneWayAnova.method"),
+    ("stats.one_way_anova", "col_matched", "catalog_vs_engine", "OneWayAnova.sphericity_correction"),
+    ("stats.one_way_anova", "col_matched", "dialog_vs_engine", "OneWayAnova.sphericity_correction"),
     ("stats.one_way_anova", "col_matched", "catalog_vs_engine", "OneWayAnova.multiplicity.method"),
     ("stats.one_way_anova", "col_matched", "dialog_vs_engine", "OneWayAnova.multiplicity.method"),
     ("stats.factorial_anova", "grouped_3way", "catalog_vs_dialog", "FactorialAnova.three_way"),

@@ -13,9 +13,9 @@
 
 use curvebook_doc::{
     AnalysisKind, ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DistributionTailShade,
-    FileConstantKind, FitFlagRules, FitMethod, HookSource, IdentifiabilityMode, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec,
-    NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope, PotencyRatioDirection, RelationalConstraint, RelationalConstraintOp,
-    ReplicateFitMode, SheetId, StudyIntent, TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
+    FileConstantKind, FitFlagRules, FitMethod, HookSource, IdentifiabilityMode, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec,
+    OutlierHandling, ParameterRule, ParameterScope, PotencyRatioDirection, RelationalConstraint, RelationalConstraintOp, ReplicateFitMode, SheetId,
+    StudyIntent, TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
 };
 use curvebook_math::PValueFormat;
 
@@ -395,7 +395,8 @@ fn build_nonlinear_models_and_constraints_cases() -> Vec<SavedDialogCase> {
     {
         let mut nl = NonlinearFitSpec::new("custom_hyperbola");
         nl.custom_dsl = Some(String::from("Y = Top * X / (Kd + X)"));
-        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("michaelis_menten") });
+        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("michaelis_menten") });
+        nl.comparison_method = Some(ModelComparisonMethod::Aicc);
         nl.comparison_method = Some(ModelComparisonMethod::Aicc);
         nl.parameter_rules = vec![
             ParameterRule {
@@ -447,7 +448,9 @@ fn build_nonlinear_models_and_constraints_cases() -> Vec<SavedDialogCase> {
     // 4c. Legacy comparison/identifiability fields (`comparison` without `comparison_question`, `identify_unstable_parameters` without `identifiability_mode`).
     {
         let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-        nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
+        nl.comparison_question =
+            Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
+        nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
         nl.identify_unstable_parameters = true;
         nl.flag_r_squared_below = Some(0.876_543_21);
         nl.outlier_handling = OutlierHandling::Eliminate;

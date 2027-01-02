@@ -14,7 +14,6 @@ use super::shared::{
     PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move,
     resolve_fresh_data_sheet_or_upstream, solid_stroke,
 };
-use crate::markers::MarkerSizingMode;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId};
 use crate::xy::{SegmentedAxis, format_point_value};
@@ -100,23 +99,14 @@ pub(super) fn compile_survival(
 
     let show_nar = graph.spec.survival_number_at_risk && cohorts.iter().any(|c| c.n_total > 0 || !c.observations.is_empty());
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let extra_bottom = if show_nar { 20.0 + (cohorts.len() as f64) * 13.0 } else { 0.0 };
     let (extra_left_pt, min_left_pt) = if show_nar {
-        if legacy_v1 {
-            let max_w = cohorts
-                .iter()
-                .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), 8.0, typography, None).width_pt + 10.0)
-                .fold(0.0_f64, f64::max);
-            ((max_w - 36.0).max(0.0), 0.0)
-        } else {
-            let heading_w = measure_text_pt_with_typography(&parse_markup("<b>Number at risk</b>"), style.survival_nar_pt, typography, None).width_pt;
-            let max_w = cohorts
-                .iter()
-                .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt)
-                .fold(heading_w, f64::max);
-            (0.0, max_w + 24.0)
-        }
+        let heading_w = measure_text_pt_with_typography(&parse_markup("<b>Number at risk</b>"), style.dense_pt, typography, None).width_pt;
+        let max_w = cohorts
+            .iter()
+            .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.dense_pt, typography, None).width_pt)
+            .fold(heading_w, f64::max);
+        (0.0, max_w + 24.0)
     } else {
         (0.0, 0.0)
     };
@@ -156,10 +146,10 @@ pub(super) fn compile_survival(
     for (idx, cohort) in cohorts.iter().enumerate() {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
         let slot_idx = graph.spec.series.get(idx).and_then(|s| s.palette_slot).unwrap_or(idx);
-        let step_dash = crate::hatching::resolve_line_dash_style(LineDashStyle::Solid, graph.spec.palette, slot_idx, cohort_count, legacy_v1);
+        let step_dash = crate::hatching::resolve_line_dash_style(LineDashStyle::Solid, graph.spec.palette, slot_idx, cohort_count);
         let group_id = crate::cartesian::series_group_id(idx, &cohort.label);
         scene.with_group(group_id, |scene| {
-            draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, step_dash, legacy_v1);
+            draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, step_dash);
             if draw_excluded && !cohort.excluded_times.is_empty() {
                 for &t in &cohort.excluded_times {
                     if !t.is_finite() || t < 0.0 {
@@ -182,7 +172,7 @@ pub(super) fn compile_survival(
             });
         }
         let mut entry = LegendEntry::line(cohort.label.clone(), cohort.color, step_dash);
-        if !legacy_v1 && cohort_shows_ci_band(cohort) {
+        if cohort_shows_ci_band(cohort) {
             let dash = cohort.ci_dashed.then_some(LineDashStyle::Dashed);
             entry = entry.with_band(cohort.color.with_alpha(if cohort.ci_dashed { 28 } else { 52 }), dash);
         }
@@ -204,12 +194,7 @@ pub(super) fn compile_survival(
                 &legend_entries,
                 doc,
                 info_id,
-                LegendPlacement {
-                    outside_right: true,
-                    marker_sizing: MarkerSizingMode::from_profile(style.profile),
-                    style: Some(style),
-                    ..Default::default()
-                },
+                LegendPlacement { outside_right: true, style: Some(style), ..Default::default() },
                 scene,
                 typography,
             );
@@ -405,7 +390,7 @@ fn build_km_from_survival_table(
     } else {
         spec.series.iter().filter(|s| s.data_set_index < surv.cohorts.len()).map(|s| s.data_set_index).collect()
     };
-    let custom_coding = extract_km_status_coding(km_result);
+    let coding = resolve_km_status_coding(surv, km_result);
     if let Some(res) = km_result {
         forward_invalid_survival_time_warnings(res, warnings);
     }
@@ -413,10 +398,7 @@ fn build_km_from_survival_table(
     let mut out = Vec::with_capacity(indices.len());
     for (pos, &c_idx) in indices.iter().enumerate() {
         let Some(cohort_col) = surv.cohorts.get(c_idx) else { continue };
-        let raw_obs_res: Result<Vec<curvebook_doc::SurvivalObservation>, String> = match &custom_coding {
-            Some(coding) => cohort_observations_with_coding(surv, c_idx, coding),
-            None => surv.cohort_observations(c_idx).map_err(|err| err.to_string()),
-        };
+        let raw_obs_res = cohort_observations_with_coding(surv, c_idx, &coding);
         let raw_obs = match raw_obs_res {
             Ok(obs) => obs,
             Err(err) => {
@@ -822,8 +804,8 @@ fn build_km_from_result_sheet(spec: &GraphSpec, res: &ResultSheet) -> Vec<KmCurv
     out
 }
 
-fn km_stroke_clips(r: RectPt, stroke_width_pt: f64, legacy_v1: bool) -> (RectPt, RectPt) {
-    if legacy_v1 { (r, r) } else { (r.expand((0.5 * stroke_width_pt + 0.5).max(1.5)), r.expand(4.0)) }
+fn km_stroke_clips(r: RectPt, stroke_width_pt: f64) -> (RectPt, RectPt) {
+    (r.expand((0.5 * stroke_width_pt + 0.5).max(1.5)), r.expand(4.0))
 }
 
 /// Append the stroke `from -> to`, lifting the pen only when it is not already at `from`.
@@ -916,10 +898,9 @@ fn draw_single_km_cohort(
     y_axis: &SegmentedAxis,
     scale_pct: f64,
     step_dash: LineDashStyle,
-    legacy_v1: bool,
 ) {
     let r = scene.plot_rect_pt;
-    let (stroke_clip, censor_clip) = km_stroke_clips(r, cohort.stroke_width_pt, legacy_v1);
+    let (stroke_clip, censor_clip) = km_stroke_clips(r, cohort.stroke_width_pt);
     if cohort.steps.is_empty() {
         return;
     }
@@ -1041,6 +1022,6 @@ mod survival_nar;
 
 use survival_ci::draw_km_ci_band;
 use survival_nar::{
-    cohort_nar_rows, cohort_observations_with_coding, draw_number_at_risk_table, extract_censored_from_nar_rows, extract_km_status_coding,
-    find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
+    cohort_nar_rows, cohort_observations_with_coding, draw_number_at_risk_table, extract_censored_from_nar_rows, find_by_schedule_time,
+    greenwood_se_series_from_nar, nar_at_time, resolve_km_status_coding,
 };

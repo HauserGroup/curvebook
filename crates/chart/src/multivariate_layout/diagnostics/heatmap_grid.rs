@@ -2,8 +2,7 @@
 //! outer border, and colorbar helpers for [`super::heatmap`] and [`super::param_corr_heatmap`].
 
 use curvebook_doc::{
-    ColorChannelMapping, ColorScale, FigureStyleProfile, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
-    HeatmapRowLabelMode,
+    ColorChannelMapping, ColorScale, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
@@ -147,7 +146,7 @@ pub(super) fn resolve_heatmap_color_spec(
         }
         _ => {
             let (ramp, lo, hi) = default_ramp();
-            let center = (is_diverging_ramp(&ramp) && !matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1)).then_some(0.0);
+            let center = is_diverging_ramp(&ramp).then_some(0.0);
             let (lo, hi) = apply_diverging_center_domain(&ramp, ColorScale::Linear, center, lo, hi);
             ContinuousColorSpec::linear_default(ramp, lo, hi).with_center(center)
         }
@@ -239,8 +238,6 @@ pub(super) struct HeatmapGridSpec<'a> {
     pub(super) col_order: &'a [usize],
     pub(super) color: &'a ContinuousColorSpec,
     pub(super) lbl_spec: HeatmapLabelSpec,
-    /// Older figures keep every name, also where names run into each other.
-    pub(super) keep_all_names: bool,
     pub(super) max_gap_frac: f64,
     pub(super) cell_border_alpha: u8,
     pub(super) cell_text: HeatmapCellTextStyle,
@@ -283,9 +280,6 @@ fn fit_heatmap_names(
     cell_h: f64,
     typography: &curvebook_text::ExportTypography,
 ) -> (NameFit, NameFit) {
-    if spec.keep_all_names {
-        return (NameFit::ALL, NameFit::ALL);
-    }
     let rows = if spec.lbl_spec.row_labels == HeatmapRowLabelMode::None { NameFit::ALL } else { NameFit::lines(cell_h) };
     let widest = || spec.resolved_col_labels.iter().map(|l| text_metrics(l, HEATMAP_LABEL_PT, typography).width_pt).fold(0.0_f64, f64::max);
     let cols = match spec.lbl_spec.column_angle {

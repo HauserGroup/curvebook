@@ -26,6 +26,10 @@ pub struct DesktopPrefFingerprint {
     pub export_figure_default: Option<ExportFigureState>,
     /// Saved Import Wizard default preset (`R34.8`).
     pub import_wizard_preset: Option<ImportWizardSavedPreset>,
+    /// Number of `.prism`/`.pzfx` files opened in CurveBook (saturating).
+    pub external_scientific_open_count: u32,
+    /// Open count at which the default-handler tip may next appear (`None` = permanently dismissed).
+    pub external_default_handler_tip_at_open: Option<u32>,
 }
 
 /// Capture the current desktop preference fingerprint for `app`.
@@ -36,6 +40,20 @@ pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
         bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         export_figure_default: app.saved_export_figure_default().cloned(),
         import_wizard_preset: app.saved_import_wizard_preset().cloned(),
+        external_scientific_open_count: app.egui_views.center_stage.external_scientific_open_count,
+        external_default_handler_tip_at_open: app.egui_views.center_stage.external_default_handler_tip_at_open,
+    }
+}
+
+pub(super) fn sync_external_default_handler_prefs(dst: &mut UiApp, src: &UiApp) {
+    let src_cs = &src.egui_views.center_stage;
+    let dst_cs = &mut dst.egui_views.center_stage;
+    dst_cs.external_scientific_open_count = dst_cs.external_scientific_open_count.max(src_cs.external_scientific_open_count);
+    if dst_cs.external_default_handler_tip_at_open != src_cs.external_default_handler_tip_at_open {
+        dst_cs.external_default_handler_tip_at_open = src_cs.external_default_handler_tip_at_open;
+        if dst_cs.external_default_handler_tip_at_open.is_none_or(|n| dst_cs.external_scientific_open_count < n) {
+            dst_cs.external_default_handler_tip_armed = false;
+        }
     }
 }
 

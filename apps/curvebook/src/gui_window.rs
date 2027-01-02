@@ -418,6 +418,7 @@ impl CurveBookNativeApp {
         let mut target_window_id = self.active_window_id();
         let mut opened_project_in_batch = false;
         let mut open_errors: Vec<String> = Vec::new();
+        let mut first_remediation: Option<String> = None;
         let mut processed_any = false;
         let mut iter = paths.into_iter();
         while let Some(path) = iter.next() {
@@ -450,12 +451,14 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
+                    first_remediation = first_remediation.or_else(|| err.remediation());
                     open_errors.push(err.to_string());
                 }
             }
         }
         if !open_errors.is_empty() {
-            self.set_window_status_banner(target_window_id, open_errors.join("; "));
+            let key = Some(NoticeKey::Operation(String::from("project.open")));
+            self.set_window_notice(target_window_id, NoticeSeverity::Error, open_errors.join("; "), first_remediation, key);
         }
         if processed_any && let Some(ctx_ref) = ctx {
             ctx_ref.request_repaint();
@@ -588,6 +591,7 @@ impl CurveBookNativeApp {
                 }
             }
         }
+        self.drain_macos_apple_events(Some(ctx));
         let _ = self.drain_os_open_files(Some(ctx));
         let active_window_id = self.active_window_id();
         if self.frame.pending_workspace_layout_persist && !ctx.input(|i| i.pointer.any_down()) {

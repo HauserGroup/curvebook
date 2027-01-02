@@ -738,19 +738,39 @@ mod tests {
     }
 
     #[test]
-    fn column_source_is_categorical_reflects_source_flag_for_grid_and_single_col() {
-        let row_titles: Vec<String> = Vec::new();
-        let grid_cells: Vec<Vec<Cell>> = Vec::new();
-        let single_cells: Vec<Cell> = Vec::new();
+    fn default_column_selection_skips_categorical_and_label_mv_variables() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, MultipleVariablesTable, SheetId};
 
-        let grid_cat = ColumnSource::Grid { label: String::from("Group"), row_titles: &row_titles, cells: &grid_cells, is_categorical: true };
-        let grid_num = ColumnSource::Grid { label: String::from("P"), row_titles: &row_titles, cells: &grid_cells, is_categorical: false };
-        assert!(grid_cat.is_categorical());
-        assert!(!grid_num.is_categorical());
+        let mut mv = MultipleVariablesTable::new(3, 3).expect("mv table");
+        mv.variables[0].title = String::from("Gene");
+        mv.variables[0].role = VariableRole::Label;
+        mv.variables[0].cells = vec![Cell::text("G1"), Cell::text("G2"), Cell::text("G3")].into();
+        mv.variables[1].title = String::from("Arm");
+        mv.variables[1].role = VariableRole::Categorical;
+        mv.variables[1].cells = vec![Cell::text("A"), Cell::text("B"), Cell::text("A")].into();
+        mv.variables[2].title = String::from("Raw P");
+        mv.variables[2].role = VariableRole::Continuous;
+        mv.variables[2].cells = vec![Cell::number(0.01), Cell::number(0.04), Cell::number(0.20)].into();
 
-        let single_cat = ColumnSource::SingleCol { label: String::from("Arm"), row_titles: &row_titles, cells: &single_cells, is_categorical: true };
-        let single_num = ColumnSource::SingleCol { label: String::from("P2"), row_titles: &row_titles, cells: &single_cells, is_categorical: false };
-        assert!(single_cat.is_categorical());
-        assert!(!single_num.is_categorical());
+        let mv_sheet = DataSheet::new(SheetId::new("mv-p"), "MV P", TableArchetype::MultipleVariables(mv)).expect("mv sheet");
+        let ps = PValueStackSpec::default();
+        let spec = AnalysisSpec::new(SheetId::new("res-mv-p"), mv_sheet.id.clone(), AnalysisKind::PValueStack(ps)).expect("spec");
+
+        // Unselected default skips Label/Categorical variables and analyzes only the Continuous P column.
+        let res = run_pvalue_stack_analysis(&mv_sheet, &spec, &ps).expect("run pvalue stack on mv");
+        let detail = res.tabs.iter().find(|t| t.id == "pvalue-stack-adjusted").expect("detail tab");
+        assert_eq!(detail.rows.len(), 3, "expected 3 rows from the single Continuous column");
+
+        // ColumnTable (grid) sources are all numeric and all included by default.
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).expect("col table");
+        col.data_sets[0].cells[0][0] = Cell::number(0.01);
+        col.data_sets[0].cells[1][0] = Cell::number(0.05);
+        col.data_sets[1].cells[0][0] = Cell::number(0.02);
+        col.data_sets[1].cells[1][0] = Cell::number(0.10);
+        let col_sheet = DataSheet::new(SheetId::new("col-p"), "Col P", TableArchetype::Column(col)).expect("col sheet");
+        let col_sources = collect_column_sources(&col_sheet).expect("col sources");
+        let (col_indices, explicit) = resolve_target_columns(&col_sources, &ps, &[]).expect("col indices");
+        assert!(!explicit);
+        assert_eq!(col_indices, vec![0, 1]);
     }
 }

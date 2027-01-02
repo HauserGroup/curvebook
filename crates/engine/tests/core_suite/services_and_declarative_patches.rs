@@ -733,6 +733,8 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
         reason: String::from("imported test snapshot"),
     };
     imp_rs.status = ResultStatus::Imported;
+    imp_rs.producer_revision = None;
+    imp_rs.legacy_advisory_origin = None;
     imp_rs.analysis.kind = curvebook_doc::AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
         zero_anchor: NormalizeAnchor::Hooked(HookSource::InfoConstant {
             info_sheet_id: Some(SheetId::new("missing-inf-sec")),

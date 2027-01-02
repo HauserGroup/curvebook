@@ -188,7 +188,8 @@ fn build_dense_workspace_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "g-main",
             "data_sheet_id": "xy-11",
             "kind": "xy",
-            "title": "Beta2 Antagonist Curves"
+            "option_id": "xy.scatter",
+            "title": "Beta1 Antagonist Curves"
         }),
     )?;
     app.execute_command(
@@ -197,9 +198,33 @@ fn build_dense_workspace_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "g-main",
             "frame_preset": "open_l",
             "x_axis": { "title": "Log10 [Ligand] (M)" },
-            "y_axis": { "title": "Normalized Response (%)" }
+            "y_axis": { "title": "Response (%)" }
         }),
     )?;
+    app.execute_command(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g-main",
+            "spec": {
+                "title": "Beta1 Antagonist Curves (n = 4/dose; 95% CI)",
+                "canvas_size_pt": { "width": 440.0, "height": 320.0 },
+                "legend": { "visible": true, "bordered": true, "position_pt": [64.0, 44.0] }
+            }
+        }),
+    )?;
+    for series_idx in [0_usize, 1] {
+        app.execute_command(
+            "graph.setRegressionOverlay",
+            json!({
+                "sheet_id": "g-main",
+                "result_sheet_id": "fit-04",
+                "series_index": series_idx,
+                "sample_segments": 512,
+                "show_confidence_band": true,
+                "shaded_ribbon": true
+            }),
+        )?;
+    }
 
     app.sync_views();
     Ok(app)

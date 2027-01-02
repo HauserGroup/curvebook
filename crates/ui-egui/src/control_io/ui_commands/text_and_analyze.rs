@@ -1,6 +1,6 @@
 //! Result diagnostics/report commands, rich text annotation styling, and quick analysis dispatch.
 
-use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_engine::EngineError;
 use curvebook_text::edit::{StyleToggle, range_has_style, rich_len};
 use serde_json::{Value, json};
@@ -51,24 +51,42 @@ pub(super) fn dispatch_ui_result_copy_methods_report(app: &mut UiApp, params: &V
     }))
 }
 
-pub(super) fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    let _ = opt_non_empty_str_param(params, &["result_sheet_id"])?;
-    let _ = resolve_sheet_id_param(params)?;
-    let rs_id = resolve_target_result_sheet_id(app.document(), params).ok();
-    Err(EngineError::with_code(
-        ErrorCode::Conflict,
-        "automatic assumption remediation is disabled under QOL-7 diagnostics-only policy (diagnostics_only_policy); zero document mutation performed",
-    )
-    .with_details(json!({
-        "code": "diagnostics_only_policy",
-        "policy": "QOL-7",
-        "result_sheet_id": rs_id.as_ref().map(SheetId::as_str),
-        "mutated": false,
-    }))
-    .with_remediation("Use `ui.result.inspectDiagnostics` to inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.")
-    .into())
-}
+pub(super) fn dispatch_ui_result_copy_ai_bundle(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let rs_id = resolve_target_result_sheet_id(app.document(), params)?;
+    let skip_os_clipboard = opt_bool_param(params, &["skip_os_clipboard"])? == Some(true);
+    let outcome = app.execute_command(
+        "result.generateReport",
+        json!({
+            "result_sheet_id": rs_id.as_str(),
+            "format": "markdown",
+            "scope": "full",
+            "include_audit": true,
+        }),
+    )?;
+    let report = outcome.payload.get("report").and_then(Value::as_str).unwrap_or_default().to_owned();
 
+    let clipboard_status = if skip_os_clipboard {
+        Value::Null
+    } else {
+        let status = app.write_clipboard_text(&report).map_err(|err| ControlCallError::from(format!("clipboard write failed: {err}")))?;
+        serde_json::to_value(status).map_err(|err| ControlCallError::from(format!("failed to serialize clipboard status: {err}")))?
+    };
+    let notice_msg = app.tr("notice.copied_ai_bundle").to_owned();
+    app.canvas_dialogs.publish_notice(
+        crate::dialogs_canvas::NoticeSeverity::Info,
+        notice_msg,
+        None,
+        Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("result.copy_ai_bundle"))),
+    );
+    Ok(json!({
+        "sheet_id": rs_id.as_str(),
+        "format": "markdown",
+        "scope": "full",
+        "include_audit": true,
+        "report": report,
+        "clipboard_status": clipboard_status,
+    }))
+}
 pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, ControlCallError> {
     let requested_tab = opt_non_empty_str_param(params, &["tab_id"]).map_err(|m| bad_input_pointer_err("/tab_id", m))?;
     let requested_tab_index = opt_usize_param(params, &["tab_index"]).map_err(|m| bad_input_pointer_err("/tab_index", m))?;
@@ -626,7 +644,7 @@ mod tests {
         use curvebook_doc::OneWayMethod;
 
         for (hint, columns, expected) in [
-            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
+            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures),
             (ColumnDesignHint::UnpairedReplicates, 3, OneWayMethod::WelchAnova),
         ] {
             let mut doc = ProjectDocument::new("Quick").unwrap();

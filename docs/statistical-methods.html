@@ -18,7 +18,7 @@
   <meta property="og:description" content="Overview of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), and publication graphs in CurveBook, linking to the full analyses and curve-fitting manual.">
   <meta property="og:url" content="https://curvebook.org/statistical-methods.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
-  <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
+  <meta property="og:image:alt" content="CurveBook Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, group comparison plot, embedded summary table, and millimeter rulers.">
   <meta property="og:image:width" content="1440">
   <meta property="og:image:height" content="900">
   <meta name="twitter:card" content="summary_large_image">
@@ -93,17 +93,17 @@
                 </tr>
                 <tr>
                   <td><strong>Two-group &amp; equivalence</strong></td>
-                  <td>Unpaired, paired, Welch, ratio-paired, and lognormal <em>t</em>-tests; Mann–Whitney, Brunner–Munzel, Wilcoxon matched-pairs, and Kolmogorov–Smirnov tests; nested <em>t</em>-test; equivalence testing (TOST); JZS Bayes factors for <em>t</em>-tests</td>
+                  <td>Welch (default unpaired), Student unpaired, paired, ratio-paired, and lognormal <em>t</em>-tests; Mann–Whitney, Brunner–Munzel, Wilcoxon matched-pairs, and Kolmogorov–Smirnov tests; nested <em>t</em>-test; equivalence testing (TOST); JZS Bayes factors for <em>t</em>-tests</td>
                   <td><a href="manual/latest/workflows/two-group-comparisons.html">Two-group workflow</a></td>
                 </tr>
                 <tr>
                   <td><strong>ANOVA, ANCOVA &amp; mixed models</strong></td>
-                  <td>One-way, two-way, three-way, multifactor, and nested ANOVA; <em>k</em>-group ANCOVA; one-way MANOVA; Brown–Forsythe and Welch ANOVA; Kruskal–Wallis and Friedman tests; repeated-measures ANOVA (Greenhouse–Geisser and Huynh–Feldt); REML mixed-effects models (Kenward–Roger and Satterthwaite <em>df</em>)</td>
+                  <td>Welch’s ANOVA (default for unpaired one-way comparisons), ordinary one-way, two-way, three-way, multifactor, and nested ANOVA; Brown–Forsythe ANOVA; <em>k</em>-group ANCOVA; one-way MANOVA; Kruskal–Wallis and Friedman tests; repeated-measures ANOVA (Greenhouse–Geisser default, Huynh–Feldt, or spherical); REML mixed-effects models (Kenward–Roger default and Satterthwaite <em>df</em>)</td>
                   <td><a href="manual/latest/workflows/one-way-anova-tukey-export.html">One-way</a> · <a href="manual/latest/workflows/two-way-anova-interaction.html">Two-way</a></td>
                 </tr>
                 <tr>
                   <td><strong>Multiple comparisons</strong></td>
-                  <td>Tukey, Dunnett, Bonferroni, Šídák, Holm–Šídák, Holm–Bonferroni, Dunn, Fisher LSD, Duncan, Scheffé, Benjamini–Hochberg, Benjamini–Krieger–Yekutieli, Hochberg, and Hommel adjustments with multiplicity-adjusted <em>p</em>-values, CIs, and compact letter displays</td>
+                  <td>FWER defaults: Games–Howell (all pairs) and Holm-adjusted Welch (vs. control), plus Tukey, Dunnett, Bonferroni, Šídák, Holm–Šídák, Holm–Bonferroni, Hochberg, Hommel, Dunn, and Scheffé; FDR procedures: Benjamini–Hochberg, Benjamini–Yekutieli, and Benjamini–Krieger–Yekutieli; unadjusted and stepwise options: Fisher LSD and Duncan—with multiplicity-adjusted <em>P</em> values (FWER) or <em>q</em> values (FDR), simultaneous or marginal CIs where applicable, and opt-in compact letter displays</td>
                   <td><a href="manual/latest/analyses.html">Analyses reference</a></td>
                 </tr>
                 <tr>
@@ -145,7 +145,7 @@
                 </tr>
                 <tr>
                   <td><strong>Weighting &amp; robust fitting</strong></td>
-                  <td>Ordinary least squares, <code>1/Y</code>, <code>1/Y²</code>, <code>1/SD²</code>, and Poisson weighting; Cauchy/ROUT robust regression with automatic outlier flagging</td>
+                  <td>Ordinary least squares, <code>1/Y</code>, <code>1/Y²</code>, <code>1/SD²</code> (for larger replicate counts), and Poisson weighting; Cauchy/ROUT robust regression with candidate outlier flagging (no silent removal)</td>
                 </tr>
                 <tr>
                   <td><strong>Inference &amp; model comparison</strong></td>
@@ -163,7 +163,7 @@
           <h2 id="graphs-layouts-title">Publication graphs, tables, and automation</h2>
           <ul>
             <li><strong>Structured data tables:</strong> XY, Column, Grouped, Contingency, Survival, Parts of Whole, Multiple Variables, and Nested tables with replicate subcolumns, non-destructive exclusions, calculated variables (<code>=</code>), microplate reshaping, and tidy long-to-wide transforms (<a href="manual/latest/tables.html">tables reference</a>).</li>
-            <li><strong>Publication graph families:</strong> XY scatter/line with error bars and ribbons, bar/dot/box/violin plots, Gardner–Altman and Cumming bootstrap estimation plots, omics-scale volcano plots, grouped comparisons, Kaplan–Meier survival plots with number-at-risk tables, heatmaps, histograms, PCA biplots, dendrograms, and ROC curves with broken/log axes, live significance brackets, and the default colorblind-safe <strong>Curvebook</strong> palette (<a href="manual/latest/graphs.html">graphs reference</a>).</li>
+            <li><strong>Publication graph families:</strong> XY scatter/line with error bars and ribbons, dot/bar/box/violin plots, raincloud, Gardner–Altman, and Cumming bootstrap estimation plots, omics-scale volcano plots, grouped comparisons, Kaplan–Meier survival plots with number-at-risk tables, heatmaps, histograms, PCA biplots, dendrograms, and ROC curves with broken/log axes, live numeric <em>P</em>-value and opt-in significance brackets, and the default colorblind-safe <strong>Curvebook</strong> palette (<a href="manual/latest/graphs.html">graphs reference</a>).</li>
             <li><strong>Page Layout Composer:</strong> Arrange multi-panel figures at exact journal column widths in millimeters with aligned plot frames, embedded summary tables, vector SVG, PDF, and EMF export, high-DPI PNG, TIFF, and JPEG, and native <code>.pptx</code> slide decks and <code>.docx</code> reports (<a href="manual/latest/workflows/make-a-publication-figure.html">publication figure workflow</a>).</li>
             <li><strong>Pre-flight project audit:</strong> Run read-only checks for common statistical and data-hygiene pitfalls—such as unadjusted pairwise comparisons, undocumented exclusions, ambiguous curve fits, or stale results—using <code>curvebook-cli audit</code> or the MCP <code>audit_project</code> tool (<a href="verification.html#audit">verification overview</a>, <a href="manual/latest/automation/cli.html">CLI reference</a>).</li>
             <li><strong>Reproducible automation:</strong> Run headless batch workflows with <code>curvebook-cli</code> or connect local AI assistants via the built-in MCP server (<a href="manual/latest/automation/cli.html">CLI reference</a>, <a href="manual/latest/mcp-for-beginners.html">MCP guide</a>).</li>

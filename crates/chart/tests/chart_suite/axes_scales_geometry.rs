@@ -321,13 +321,6 @@ fn axis_end_scientific_multiplier_anchors_once_and_keeps_v13_compat() -> TestRes
     assert!(y_mult_prim.anchor_pt.y <= sc.plot_rect_pt.y, "Y multiplier must anchor above top of plot rect");
     assert_eq!(y_mult_prim.anchor, TextAnchor::Start);
 
-    // LegacyV1 keeps pre-refactor ScientificE labels with no axis-end multiplier (F2.11).
-    let mut gs_legacy = gs.clone();
-    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
-    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
-    let legacy_texts = scene_texts(&sc_legacy);
-    assert!(!legacy_texts.iter().any(|t| t.starts_with('\u{00D7}')), "LegacyV1 must not emit axis-end multipliers: {legacy_texts:?}");
-
     // Backward-compatible v13 JSON deserialization without aspect_mode or autolimit_margin.
     let mut json_val = serde_json::to_value(&gs.spec)?;
     let obj = json_val.as_object_mut().expect("GraphSpec JSON object");
@@ -514,12 +507,12 @@ fn frozen_stale_result_still_renders_graph_and_resolves_title_hook() -> TestResu
 }
 
 #[test]
-fn estimation_plot_legacy_v1_preserves_legacy_effect_axis_ticks() -> TestResult {
+fn estimation_plot_unified_v1_refines_effect_axis_ticks() -> TestResult {
     use curvebook_doc::{AxisSegment, ColumnDesignHint, ColumnTable, DiagnosticPlotKind, FigureStyle, GraphKind};
 
-    // 1. Two-group Gardner-Altman estimation plot: pin Y domain to [10, 15] with group A mean = 10
-    //    and group B mean = 14.5 so the floating effect axis spans exactly [0, 5]. Under UnifiedV1,
-    //    `prev_nice_linear_step` refines step 2 -> 1 to hit endpoint 5; LegacyV1 keeps step 2.
+    // Two-group Gardner-Altman estimation plot: pin Y domain to [10, 15] with group A mean = 10
+    // and group B mean = 14.5 so the floating effect axis spans exactly [0, 5]. Under UnifiedV1,
+    // `prev_nice_linear_step` refines step 2 -> 1 to hit endpoint 5.
     let mut two_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?;
     two_tbl.data_sets[0].title = String::from("Ctrl");
     two_tbl.data_sets[1].title = String::from("Drug");
@@ -534,11 +527,8 @@ fn estimation_plot_legacy_v1_preserves_legacy_effect_axis_ticks() -> TestResult 
     gs_unified.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_unified.spec.y_axis.segments = vec![AxisSegment { min: Some(10.0), max: Some(15.0), ..AxisSegment::default() }];
     gs_unified.spec.figure_style = FigureStyle::unified_v1();
-    let mut gs_legacy = gs_unified.clone();
-    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
 
     let sc_unified = compile_graph(&gs_unified, &doc)?;
-    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
     let diff_ticks_of = |sc: &ChartScene| -> Vec<String> {
         sc.primitives
             .iter()
@@ -553,36 +543,7 @@ fn estimation_plot_legacy_v1_preserves_legacy_effect_axis_ticks() -> TestResult 
             .collect()
     };
     let u_diff_ticks = diff_ticks_of(&sc_unified);
-    let l_diff_ticks = diff_ticks_of(&sc_legacy);
     assert_eq!(u_diff_ticks, vec!["0", "1", "2", "3", "4", "5"], "UnifiedV1 effect axis should refine step to hit 5");
-    assert_eq!(l_diff_ticks, vec!["0", "2", "4"], "LegacyV1 Gardner-Altman effect axis must preserve legacy tick stride");
-
-    // 2. Empty Column and Histogram fallback axes must also thread `LegacyV1` rather than hardcoding `false`.
-    let empty_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?;
-    let mut edoc = ProjectDocument::default();
-    let eds = DataSheet::new(SheetId::new("ds-empty"), "Empty", TableArchetype::Column(empty_col))?;
-    edoc.add_data_sheet(eds.clone())?;
-    for kind in [GraphKind::Column, GraphKind::Histogram] {
-        let mut g_u = GraphSheet::new_uninitialized_for_data(SheetId::new("g-empty"), &eds)?;
-        g_u.spec.kind = kind;
-        g_u.spec.y_axis.segments = vec![AxisSegment { min: Some(0.0), max: Some(5.0), ..AxisSegment::default() }];
-        g_u.spec.figure_style = FigureStyle::unified_v1();
-        let mut g_l = g_u.clone();
-        g_l.spec.figure_style = FigureStyle::legacy_v1();
-
-        let y_ticks = |sc: &ChartScene| -> Vec<String> {
-            sc.primitives
-                .iter()
-                .filter_map(|p| match p {
-                    ScenePrimitive::Text(t) if t.anchor == TextAnchor::End && t.rotation_deg.abs() < 1e-6 => Some(t.rich.plain_text()),
-                    _ => None,
-                })
-                .collect()
-        };
-        let ut = y_ticks(&compile_graph(&g_u, &edoc)?);
-        let lt = y_ticks(&compile_graph(&g_l, &edoc)?);
-        assert_ne!(ut, lt, "empty {kind:?} fallback axis must differentiate LegacyV1 from UnifiedV1: u={ut:?} l={lt:?}");
-    }
     Ok(())
 }
 

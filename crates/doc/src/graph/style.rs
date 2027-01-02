@@ -542,7 +542,6 @@ impl GraphSpec {
     }
 
     fn reset_element_overrides(&mut self, target_defaults: &crate::figure_style::FigureStyleDefaults) {
-        let is_legacy = self.figure_style.profile == crate::figure_style::FigureStyleProfile::LegacyV1;
         self.point_overrides.clear();
 
         for (idx, series) in self.series.iter_mut().enumerate() {
@@ -592,13 +591,13 @@ impl GraphSpec {
         }
 
         if let Some(cld) = &mut self.compact_letter_display {
-            cld.font_size_pt = if is_legacy { 9.5 } else { target_defaults.annotation_pt };
+            cld.font_size_pt = target_defaults.annotation_pt;
         }
 
         for ann in &mut self.annotations {
             match ann {
                 GraphAnnotation::ModelEquation { font_size_pt, .. } => {
-                    *font_size_pt = if is_legacy { 10.0 } else { target_defaults.annotation_pt };
+                    *font_size_pt = target_defaults.annotation_pt;
                 }
                 GraphAnnotation::EmbeddedResultTable { style, .. } => {
                     style.font_size_pt = target_defaults.dense_pt;
@@ -621,7 +620,6 @@ impl GraphSpec {
         target_role_defaults: (f64, f64, LineDashStyle),
     ) -> usize {
         const EPS: f64 = 1e-6;
-        let is_legacy = self.figure_style.profile == crate::figure_style::FigureStyleProfile::LegacyV1;
         let mut count = self.point_overrides.len();
 
         for (idx, series) in self.series.iter().enumerate() {
@@ -695,18 +693,16 @@ impl GraphSpec {
             }
         }
 
-        if let Some(cld) = &self.compact_letter_display {
-            let cld_default = if is_legacy { 9.5 } else { target_defaults.annotation_pt };
-            if (cld.font_size_pt - cld_default).abs() > EPS {
-                count = count.saturating_add(1);
-            }
+        if let Some(cld) = &self.compact_letter_display
+            && (cld.font_size_pt - target_defaults.annotation_pt).abs() > EPS
+        {
+            count = count.saturating_add(1);
         }
 
         for ann in &self.annotations {
             match ann {
                 GraphAnnotation::ModelEquation { font_size_pt, .. } => {
-                    let eq_default = if is_legacy { 10.0 } else { target_defaults.annotation_pt };
-                    if (*font_size_pt - eq_default).abs() > EPS {
+                    if (*font_size_pt - target_defaults.annotation_pt).abs() > EPS {
                         count = count.saturating_add(1);
                     }
                 }

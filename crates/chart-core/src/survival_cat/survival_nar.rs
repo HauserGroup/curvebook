@@ -1,11 +1,11 @@
 //! Kaplan-Meier number-at-risk table rendering beneath the plot frame.
 
 use curvebook_doc::{
-    AnalysisKind, ResultCell, ResultSheet, ResultTab, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus,
-    SurvivalStatusCode, SurvivalTable,
+    AnalysisKind, ResultCell, ResultSheet, ResultTab, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalTable,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
+use curvebook_stats::cox_ext::{ResolvedSurvivalStatusCoding, SurvivalCellStatus};
 use curvebook_text::{RichText, measure_text_pt_with_typography, parse_markup};
 
 use super::{KmCurveData, result_curve_label};
@@ -22,19 +22,18 @@ pub(super) fn draw_number_at_risk_table(
     typography: &curvebook_text::ExportTypography,
 ) {
     let paper = scene.background.unwrap_or(Rgba8::WHITE);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let label_right_x = if legacy_v1 { r.x - 6.0 } else { r.x - 12.0 };
+    let label_right_x = r.x - 12.0;
     let n_rows = cohorts.len();
     let avail_h = (scene.height_pt - 2.0 - r.bottom()).max(14.0);
     let default_rows_h = if n_rows > 0 { 13.0 + ((n_rows - 1) as f64) * 12.5 } else { 0.0 };
-    let default_total = 40.0 + default_rows_h + (style.survival_nar_pt * 0.28).max(2.0);
+    let default_total = 40.0 + default_rows_h + (style.dense_pt * 0.28).max(2.0);
     let (top_y, first_gap, row_step, font_pt) = if default_total <= avail_h {
-        (r.bottom() + 40.0, 13.0, 12.5, style.survival_nar_pt)
+        (r.bottom() + 40.0, 13.0, 12.5, style.dense_pt)
     } else {
         let top_y = r.bottom() + 40.0_f64.min((avail_h - (n_rows as f64 + 1.0) * 6.5).max(16.0)).min((avail_h - 6.0).max(6.0));
         let rem_h = (scene.height_pt - 2.0 - top_y).max(4.0);
-        let scale = (rem_h / (default_rows_h + (style.survival_nar_pt * 0.28).max(2.0)).max(1.0)).clamp_or_lo(0.35, 1.0);
-        let font_pt = (style.survival_nar_pt * scale).clamp_or_lo(4.5, style.survival_nar_pt);
+        let scale = (rem_h / (default_rows_h + (style.dense_pt * 0.28).max(2.0)).max(1.0)).clamp_or_lo(0.35, 1.0);
+        let font_pt = (style.dense_pt * scale).clamp_or_lo(4.5, style.dense_pt);
         let usable = (rem_h - (font_pt * 0.28).max(1.5)).max(1.0);
         let row_step = (12.5 * scale).min(usable / if n_rows > 0 { 1.04 + ((n_rows - 1) as f64) } else { 1.0 });
         (top_y, (13.0 * scale).min(row_step * 1.04), row_step, font_pt)
@@ -42,14 +41,12 @@ pub(super) fn draw_number_at_risk_table(
     let max_label_w = (label_right_x - 2.0).max(8.0);
     let mut heading_rich = parse_markup("<b>Number at risk</b>");
     let mut heading_font = font_pt;
-    if !legacy_v1 {
-        let hw = measure_text_pt_with_typography(&heading_rich, font_pt, typography, None).width_pt;
-        if hw > max_label_w && hw > 0.0 {
-            heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt);
-        }
-        if measure_text_pt_with_typography(&heading_rich, heading_font, typography, None).width_pt > max_label_w {
-            heading_rich = RichText::plain(truncate_plain_to_width_pt("Number at risk", max_label_w, heading_font, typography));
-        }
+    let hw = measure_text_pt_with_typography(&heading_rich, font_pt, typography, None).width_pt;
+    if hw > max_label_w && hw > 0.0 {
+        heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt);
+    }
+    if measure_text_pt_with_typography(&heading_rich, heading_font, typography, None).width_pt > max_label_w {
+        heading_rich = RichText::plain(truncate_plain_to_width_pt("Number at risk", max_label_w, heading_font, typography));
     }
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: heading_rich,
@@ -80,29 +77,27 @@ pub(super) fn draw_number_at_risk_table(
             cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before)
         }
     };
-    if !legacy_v1 {
-        // Keep the times whose column clears the one before it, also across an axis break.
-        let mut last_right = f64::NEG_INFINITY;
-        tick_points.retain(|&(t_val, x_pt)| {
-            let texts = std::iter::once(format_point_value(t_val)).chain(cohorts.iter().map(|c| format!("{}", at_risk(c, t_val))));
-            let half_w =
-                0.5 * texts.map(|t| measure_text_pt_with_typography(&RichText::plain(t), font_pt, typography, None).width_pt).fold(0.0, f64::max);
-            let clear = x_pt - half_w >= last_right + 2.0;
-            if clear {
-                last_right = x_pt + half_w;
-            }
-            clear
-        });
-        for &(t_val, x_pt) in &tick_points {
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(format_point_value(t_val)),
-                anchor_pt: PointPt::new(x_pt, top_y),
-                anchor: TextAnchor::Middle,
-                font_size_pt: font_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::rgb(70, 76, 84),
-            }));
+    // Keep the times whose column clears the one before it, also across an axis break.
+    let mut last_right = f64::NEG_INFINITY;
+    tick_points.retain(|&(t_val, x_pt)| {
+        let texts = std::iter::once(format_point_value(t_val)).chain(cohorts.iter().map(|c| format!("{}", at_risk(c, t_val))));
+        let half_w =
+            0.5 * texts.map(|t| measure_text_pt_with_typography(&RichText::plain(t), font_pt, typography, None).width_pt).fold(0.0, f64::max);
+        let clear = x_pt - half_w >= last_right + 2.0;
+        if clear {
+            last_right = x_pt + half_w;
         }
+        clear
+    });
+    for &(t_val, x_pt) in &tick_points {
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(format_point_value(t_val)),
+            anchor_pt: PointPt::new(x_pt, top_y),
+            anchor: TextAnchor::Middle,
+            font_size_pt: font_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(70, 76, 84),
+        }));
     }
     for (idx, cohort) in cohorts.iter().enumerate() {
         let row_y = top_y + first_gap + (idx as f64) * row_step;
@@ -113,7 +108,7 @@ pub(super) fn draw_number_at_risk_table(
             anchor: TextAnchor::End,
             font_size_pt: font_pt,
             rotation_deg: 0.0,
-            color: if legacy_v1 { cohort.color } else { cohort.color.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK) },
+            color: cohort.color.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK),
         }));
         for &(t_val, x_pt) in &tick_points {
             let n_risk = at_risk(cohort, t_val);
@@ -244,62 +239,24 @@ pub(super) fn greenwood_se_series_from_nar(nar_rows: &[NarRow]) -> Vec<(f64, f64
     out
 }
 
-pub(super) struct KmStatusCoding {
-    pub(super) event: SurvivalStatusCode,
-    pub(super) censored: SurvivalStatusCode,
-    pub(super) treat_other_as: SurvivalOtherValuePolicy,
-}
-
-pub(super) fn extract_km_status_coding(km_result: Option<&ResultSheet>) -> Option<KmStatusCoding> {
-    let res = km_result?;
-    match &res.analysis.kind {
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, treat_other_as, status_codes, .. })
-            if status_codes.is_some() || event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude =>
-        {
-            let event =
-                status_codes.as_ref().and_then(|sc| sc.event.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)));
-            let censored =
-                status_codes.as_ref().and_then(|sc| sc.censored.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)));
-            Some(KmStatusCoding { event, censored, treat_other_as: *treat_other_as })
-        }
-        _ => None,
+pub(super) fn resolve_km_status_coding(surv: &SurvivalTable, km_result: Option<&ResultSheet>) -> ResolvedSurvivalStatusCoding {
+    if let Some(res) = km_result
+        && let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { treat_other_as, status_codes, .. }) = &res.analysis.kind
+    {
+        return ResolvedSurvivalStatusCoding::for_survival_table(surv, status_codes.as_ref(), *treat_other_as);
     }
-}
-
-fn cell_matches_status_code(cell: &curvebook_doc::Cell, code: &SurvivalStatusCode) -> bool {
-    match code {
-        SurvivalStatusCode::Number(target) => {
-            let tol = 1e-12 * (1.0 + target.abs());
-            cell.active_number().is_some_and(|v| (v - *target).abs() <= tol)
-        }
-        SurvivalStatusCode::Text(target) => {
-            let want = target.trim();
-            match &cell.value {
-                curvebook_doc::CellValue::Text(s) => s.trim().eq_ignore_ascii_case(want),
-                _ => false,
-            }
-        }
-    }
+    ResolvedSurvivalStatusCoding::for_survival_table(surv, None, SurvivalOtherValuePolicy::Exclude)
 }
 
 pub(super) fn cohort_observations_with_coding(
     surv: &SurvivalTable,
     cohort_idx: usize,
-    coding: &KmStatusCoding,
+    coding: &ResolvedSurvivalStatusCoding,
 ) -> Result<Vec<SurvivalObservation>, String> {
     let Some(cohort) = surv.cohorts.get(cohort_idx) else {
         return Err(format!("cohort index {cohort_idx} out of bounds"));
     };
-    let codes_collide = match (&coding.event, &coding.censored) {
-        (SurvivalStatusCode::Number(ev), SurvivalStatusCode::Number(cens)) => !ev.is_finite() || !cens.is_finite() || (ev - cens).abs() <= 1e-12,
-        (SurvivalStatusCode::Text(ev), SurvivalStatusCode::Text(cens)) => {
-            ev.trim().is_empty() || cens.trim().is_empty() || ev.trim().eq_ignore_ascii_case(cens.trim())
-        }
-        _ => !coding.event.is_valid() || !coding.censored.is_valid(),
-    };
-    if codes_collide {
-        return Err(String::from("survival event and censored status codes must be valid and distinct"));
-    }
+    coding.validate().map_err(|err| err.to_string())?;
     let mut out = Vec::new();
     for (row, status_subs) in cohort.cells.iter().enumerate() {
         let Some(status_cell) = status_subs.first() else {
@@ -314,24 +271,17 @@ pub(super) fn cohort_observations_with_coding(
         if time_cell.excluded || time_cell.is_empty() {
             continue;
         }
-        let Some(t) = time_cell.active_number() else {
-            return Err(format!("row {}: elapsed survival time must be numeric", row + 1));
+        let Some(t_raw) = time_cell.active_number() else {
+            continue;
         };
-        if !t.is_finite() || t < 0.0 {
-            return Err(format!("row {}: elapsed survival time must be finite and >= 0", row + 1));
+        if !t_raw.is_finite() || t_raw < 0.0 {
+            continue;
         }
-        let status = if cell_matches_status_code(status_cell, &coding.event) {
-            SurvivalStatus::Event
-        } else if cell_matches_status_code(status_cell, &coding.censored) {
-            SurvivalStatus::Censored
-        } else {
-            match coding.treat_other_as {
-                SurvivalOtherValuePolicy::Exclude => continue,
-                SurvivalOtherValuePolicy::Censor => SurvivalStatus::Censored,
-                SurvivalOtherValuePolicy::Event => SurvivalStatus::Event,
-            }
-        };
-        out.push(SurvivalObservation { row, time: t, status });
+        let t = curvebook_math::normalize_zero(t_raw);
+        match coding.parse_cell(status_cell).map_err(|err| err.to_string())? {
+            SurvivalCellStatus::Status(status) => out.push(SurvivalObservation { row, time: t, status }),
+            SurvivalCellStatus::UnknownExcluded | SurvivalCellStatus::NonNumericIgnored | SurvivalCellStatus::Missing => continue,
+        }
     }
     Ok(out)
 }
@@ -448,10 +398,11 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: Some(2.0),
-            censored_code: Some(1.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+            }),
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -515,8 +466,6 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
             status_codes: Some(curvebook_doc::SurvivalStatusCodes {
                 event: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
@@ -536,16 +485,12 @@ mod tests {
             &km_rev,
         )
         .unwrap();
-        let coding_rev = super::extract_km_status_coding(Some(&res_rev)).expect("status_codes extracted");
-        let obs_rev = super::cohort_observations_with_coding(
-            match &ds_rev.archetype {
-                TableArchetype::Survival(t) => t,
-                _ => panic!(),
-            },
-            0,
-            &coding_rev,
-        )
-        .unwrap();
+        let surv_rev_ref = match &ds_rev.archetype {
+            TableArchetype::Survival(t) => t,
+            _ => panic!(),
+        };
+        let coding_rev = super::resolve_km_status_coding(surv_rev_ref, Some(&res_rev));
+        let obs_rev = super::cohort_observations_with_coding(surv_rev_ref, 0, &coding_rev).unwrap();
         let cens_times: Vec<f64> = obs_rev.iter().filter(|o| o.status == curvebook_doc::SurvivalStatus::Censored).map(|o| o.time).collect();
         assert_eq!(cens_times, vec![10.0, 20.0], "reversed 0/1 coding must censor only t=10,20");
 
@@ -555,11 +500,13 @@ mod tests {
             surv_txt.times[r] = Cell::number(t);
             surv_txt.cohorts[0].cells[r][0] = Cell::text(st);
         }
-        let coding_txt = super::KmStatusCoding {
-            event: curvebook_doc::SurvivalStatusCode::Text(String::from("dead")),
-            censored: curvebook_doc::SurvivalStatusCode::Text(String::from("alive")),
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-        };
+        let coding_txt = super::ResolvedSurvivalStatusCoding::from_spec(
+            Some(&curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Text(String::from("dead"))),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Text(String::from("alive"))),
+            }),
+            SurvivalOtherValuePolicy::Exclude,
+        );
         let obs_txt = super::cohort_observations_with_coding(&surv_txt, 0, &coding_txt).unwrap();
         assert_eq!(
             obs_txt.iter().map(|o| (o.time, o.status)).collect::<Vec<_>>(),
@@ -568,6 +515,121 @@ mod tests {
                 (4.0, curvebook_doc::SurvivalStatus::Censored),
                 (6.0, curvebook_doc::SurvivalStatus::Event)
             ]
+        );
+    }
+
+    #[test]
+    fn nonnumeric_status_in_numeric_coded_column_is_ignored_not_censored() {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, Cell, DataSheet, GraphKind, GraphSheet, MultiplicitySpec, ProjectDocument, SheetId, SurvivalAnalysisSpec,
+            SurvivalOtherValuePolicy, SurvivalStatus, SurvivalStatusCode, SurvivalStatusCodes, SurvivalTable, TableArchetype,
+        };
+        use curvebook_stats::survival::run_survival_analysis;
+
+        // F6 reproducer: times [1, 2, 10], statuses [1, 0, "miscoded"], numeric codes 1/0,
+        // treat_other_as = Censor. The estimator ignores nonnumeric text in numeric-coded columns;
+        // the chart's censor marks, plotted points, and number-at-risk table must match.
+        let mut surv = SurvivalTable::new(1, 3).expect("surv");
+        surv.cohorts[0].title = String::from("Arm A");
+        surv.times[0] = Cell::number(1.0);
+        surv.cohorts[0].cells[0][0] = Cell::number(1.0);
+        surv.times[1] = Cell::number(2.0);
+        surv.cohorts[0].cells[1][0] = Cell::number(0.0);
+        surv.times[2] = Cell::number(10.0);
+        surv.cohorts[0].cells[2][0] = Cell::text("miscoded");
+
+        let ds = DataSheet::new(SheetId::new("surv-f6"), "SurvF6", TableArchetype::Survival(surv.clone())).expect("ds");
+        let km_spec = SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: false,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            treat_other_as: SurvivalOtherValuePolicy::Censor,
+            status_codes: Some(SurvivalStatusCodes { event: Some(SurvivalStatusCode::Number(1.0)), censored: Some(SurvivalStatusCode::Number(0.0)) }),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group: None,
+            display_metric: None,
+        };
+        let an_spec = AnalysisSpec::new(SheetId::new("res-f6"), ds.id.clone(), AnalysisKind::Survival(km_spec.clone())).expect("an_spec");
+        let res = run_survival_analysis(&ds, &an_spec, &km_spec).expect("km f6");
+        let acc = res.observation_accounting().expect("accounting");
+        assert_eq!(acc.analyzed, 2, "estimator must analyze only the 2 numeric-status rows");
+        assert_eq!(acc.omitted_non_numeric, 1, "estimator must omit the nonnumeric status row");
+
+        // Direct observation helper must match the estimator: 2 observations, row 2 ignored.
+        let coding = super::resolve_km_status_coding(&surv, Some(&res));
+        let obs = super::cohort_observations_with_coding(&surv, 0, &coding).expect("obs");
+        assert_eq!(
+            obs.iter().map(|o| (o.row, o.time, o.status)).collect::<Vec<_>>(),
+            vec![(0, 1.0, SurvivalStatus::Event), (1, 2.0, SurvivalStatus::Censored)],
+            "nonnumeric text must not be mapped to Censored when status codes are purely numeric"
+        );
+
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        doc.add_result_sheet(res).expect("add res");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f6"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Survival;
+        gs.spec.survival_number_at_risk = true;
+        let scene = crate::compile_graph(&gs, &doc).expect("compile f6");
+
+        // No plotted point (event or censor mark) may bind to the ignored row 2.
+        assert!(
+            scene.plotted_points.iter().all(|p| p.source_cell.row != 2),
+            "ignored nonnumeric status row must not emit a plotted point or censor mark: {:?}",
+            scene.plotted_points
+        );
+        assert_eq!(scene.plotted_points.len(), 2, "expected exactly 2 plotted points (1 event, 1 censored)");
+
+        // Number-at-risk row for Arm A must start at 2 (never 3).
+        let nar_row_y = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                crate::ScenePrimitive::Text(t) if t.rich.plain_text() == "Arm A" && t.anchor_pt.y > scene.plot_rect_pt.bottom() => {
+                    Some(t.anchor_pt.y)
+                }
+                _ => None,
+            })
+            .expect("number-at-risk row for Arm A");
+        let nar_counts: Vec<String> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                crate::ScenePrimitive::Text(t) if (t.anchor_pt.y - nar_row_y).abs() < 1.0 && t.anchor_pt.x >= scene.plot_rect_pt.x - 2.0 => {
+                    Some(t.rich.plain_text())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nar_counts.first().map(String::as_str), Some("2"), "at-risk count at t=0 must be 2, not 3: {nar_counts:?}");
+        assert!(!nar_counts.iter().any(|c| c == "3"), "ignored row must never inflate number-at-risk to 3: {nar_counts:?}");
+
+        // Contrast: when a text status code IS configured, other text values follow treat_other_as.
+        let coding_text_censor = super::ResolvedSurvivalStatusCoding::from_spec(
+            Some(&SurvivalStatusCodes {
+                event: Some(SurvivalStatusCode::Text(String::from("dead"))),
+                censored: Some(SurvivalStatusCode::Text(String::from("alive"))),
+            }),
+            SurvivalOtherValuePolicy::Censor,
+        );
+        let mut surv_txt = SurvivalTable::new(1, 2).expect("surv_txt");
+        surv_txt.times[0] = Cell::number(1.0);
+        surv_txt.cohorts[0].cells[0][0] = Cell::text("dead");
+        surv_txt.times[1] = Cell::number(5.0);
+        surv_txt.cohorts[0].cells[1][0] = Cell::text("lost");
+        let obs_txt = super::cohort_observations_with_coding(&surv_txt, 0, &coding_text_censor).expect("obs_txt");
+        assert_eq!(
+            obs_txt.iter().map(|o| (o.row, o.time, o.status)).collect::<Vec<_>>(),
+            vec![(0, 1.0, SurvivalStatus::Event), (1, 5.0, SurvivalStatus::Censored)]
         );
     }
 }

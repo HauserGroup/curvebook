@@ -88,8 +88,7 @@ pub(in crate::egui_shell::trailing_studio) fn build_heatmap_encoding(
         ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None, None, false),
     };
     let is_div = matches!(&ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
-    let legacy = matches!(gs.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let center = if is_div && !was_div && !legacy { prev_center.or(Some(0.0)) } else { prev_center };
+    let center = if is_div && !was_div { prev_center.or(Some(0.0)) } else { prev_center };
     enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color, center };
     enc
 }

@@ -32,9 +32,8 @@ struct ParamCorrMatrix {
 }
 
 fn correlation_colorbar_title(res: &ResultSheet) -> &'static str {
-    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method, spearman_rank }) = &res.analysis.kind {
-        let eff = method.unwrap_or(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
-        match eff {
+    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) = &res.analysis.kind {
+        match method {
             CorrelationMethod::Pearson => "r",
             CorrelationMethod::Spearman => "\u{03C1}",
             CorrelationMethod::KendallTauB => "\u{03C4}-b",
@@ -147,7 +146,6 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         &mut scene.warnings,
     );
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut lbl_spec = graph.spec.heatmap_labels;
     let page_rect = scene.plot_rect_pt;
     let (label_metrics, grid) = loop {
@@ -181,7 +179,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         let grid = scene.plot_rect_pt;
         // Names that do not fit side by side are slanted, as on any other graph.
         let slant = slant_for_colliding_names(lbl_spec, &label_metrics.resolved_col_labels, grid.width / (n_cols as f64), typography);
-        match slant.filter(|_| !legacy_v1) {
+        match slant {
             Some(angle) => lbl_spec.column_angle = angle,
             None => break (label_metrics, grid),
         }
@@ -202,7 +200,6 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
             col_order: &col_order,
             color: &color_spec,
             lbl_spec,
-            keep_all_names: legacy_v1,
             max_gap_frac: 0.35,
             cell_border_alpha: 180,
             cell_text: HeatmapCellTextStyle {

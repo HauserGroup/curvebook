@@ -320,14 +320,14 @@ const UI_COMMANDS_PRIMARY: &[UiCommandSpec] = &[
         headless: HeadlessReach::Partial(&["result.generateReport"]),
     },
     UiCommandSpec {
-        id: "ui.result.applyRemediation",
-        label: "Diagnostic Remediation (Disabled)",
+        id: "ui.result.copyAiBundle",
+        label: "Copy for AI",
         shortcut: "",
-        params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
-        summary: "Deprecated under diagnostics-only policy; does not create sibling analyses or mutate the project.",
-        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.",
+        params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\",\"skip_os_clipboard\":\"optional bool\"}",
+        summary: "Copy a self-contained Markdown analysis summary (executed method, settings, results, exclusions, and audit notices) to the clipboard.",
+        beginner: "Copies a structured Markdown bundle of the executed method, settings, results, exclusions, and audit notices ready to paste into an AI assistant or collaborator message.",
         rank: ActionRank::Overflow,
-        headless: HeadlessReach::NeedsWindow,
+        headless: HeadlessReach::Engine(&["result.generateReport"]),
     },
     UiCommandSpec {
         id: "ui.result.inspectDiagnostics",
@@ -560,16 +560,6 @@ const UI_COMMANDS_PRIMARY: &[UiCommandSpec] = &[
         headless: HeadlessReach::Engine(&["graph.applyStyleFrom"]),
     },
     UiCommandSpec {
-        id: "ui.graph.updateFigureStyle",
-        label: "Update to Current Figure Style",
-        shortcut: "",
-        params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"all_graphs\":\"optional bool\"}",
-        summary: "Upgrade the active graph or layout (or all legacy graphs and layouts) to the current UnifiedV1 publication figure style.",
-        beginner: "Updates legacy saved figures and layouts to the current unified publication style while preserving custom overrides.",
-        rank: ActionRank::Overflow,
-        headless: HeadlessReach::Engine(&["graph.updateFigureStyle"]),
-    },
-    UiCommandSpec {
         id: "ui.layout.composer.open",
         label: "Page Layout Composer",
         shortcut: "",
@@ -651,7 +641,7 @@ const fn concat_ui_commands() -> [UiCommandSpec; ALL_UI_COMMANDS_LEN] {
     out
 }
 
-const ALL_UI_COMMANDS: [UiCommandSpec; ALL_UI_COMMANDS_LEN] = concat_ui_commands();
+static ALL_UI_COMMANDS: [UiCommandSpec; ALL_UI_COMMANDS_LEN] = concat_ui_commands();
 
 /// Every front-end command, in palette order.
-pub const UI_COMMANDS: &[UiCommandSpec] = &ALL_UI_COMMANDS;
+pub static UI_COMMANDS: &[UiCommandSpec] = &ALL_UI_COMMANDS;

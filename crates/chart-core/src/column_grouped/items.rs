@@ -18,7 +18,8 @@ use curvebook_stats::common::quartiles_hinge;
 use super::summary_bars::{
     MAX_REPLICATE_MARKERS, SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour,
     emit_segmented_box_and_whiskers, emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, omission_hides_bar,
-    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_center, warn_hidden_points, warn_hidden_summary,
+    render_floating_bar_item_oriented, resolve_adaptive_beeswarm_offsets, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_center,
+    warn_hidden_points, warn_hidden_summary,
 };
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::hatching::{HatchMetrics, emit_patterned_rect};
@@ -311,7 +312,6 @@ pub(super) fn render_before_after_connectors_oriented(
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ItemRenderFlags {
     pub(super) is_horizontal: bool,
-    pub(super) legacy_v1: bool,
     pub(super) declared_ratio: bool,
     pub(super) style: crate::ResolvedFigureStyle,
 }
@@ -353,14 +353,14 @@ fn render_bar_item_oriented(
     stacks: &mut StackAccum,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1, declared_ratio, style } = flags;
+    let ItemRenderFlags { is_horizontal, declared_ratio, style } = flags;
     let GraphicalDataObject::BarWithReplicates { summary, fill_color, border_color, border_width_pt, replicate_overlay } = item.gdo else {
         return None;
     };
     let cx = slot.cx;
     let bar_w_pt = item.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(slot.width_pt);
     let clip = scene.plot_rect_pt;
-    let (center, err_lo, err_hi, raw_obs, active_eb) = resolve_summary_and_eb(item, summary, legacy_v1, &mut scene.warnings)?;
+    let (center, err_lo, err_hi, raw_obs, active_eb) = resolve_summary_and_eb(item, summary, &mut scene.warnings)?;
 
     let (base_data, tip_data) = if let Some(sg) = item.stack_group {
         if stacks.pos.len() <= sg {
@@ -467,15 +467,14 @@ fn render_bar_item_oriented(
         && !raw_obs.is_empty()
         && item.stack_group.is_none()
     {
-        let (stroke_color, base_stroke_w) = if legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::BLACK, 0.5) };
         let dot_size_pt = 3.4 * (style.marker_diameter_pt / 5.0);
-        let stroke_width_pt = base_stroke_w * style.marker_outline_pt;
+        let stroke_width_pt = 0.5 * style.marker_outline_pt;
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: curvebook_palette::MarkerFillMode::Filled,
             size_pt: dot_size_pt,
             fill_color: border_color,
-            stroke_color,
+            stroke_color: Rgba8::BLACK,
             stroke_width_pt,
         };
         let ctx = ReplicateDotCtx {
@@ -505,7 +504,7 @@ fn render_aligned_dot_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1, style, .. } = flags;
+    let ItemRenderFlags { is_horizontal, style, .. } = flags;
     let (summary, raw_marker, show_crossbar) = match &item.gdo {
         GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar } => (*summary, *marker, *show_crossbar),
         GraphicalDataObject::ScatterAndLine { marker, .. } => {
@@ -526,7 +525,7 @@ fn render_aligned_dot_item_oriented(
         override_idx,
         override_series_index: item.override_series_index,
         cx,
-        max_half_w: slot_w_pt * 0.42,
+        max_half_w: slot_w_pt * 0.65,
         val_axis,
         style: ReplicateOverlayStyle::DeterministicBeeswarm,
         marker: &marker,
@@ -536,7 +535,7 @@ fn render_aligned_dot_item_oriented(
     let fallback_ext = if is_horizontal { clip.x } else { clip.bottom() };
     let mut extent_pt = emit_replicate_dots_oriented(scene, &raw_obs, &dot_ctx).unwrap_or(fallback_ext);
 
-    let (center, lo, hi, _, active_eb) = resolve_summary_and_eb(item, summary, legacy_v1, &mut scene.warnings)?;
+    let (center, lo, hi, _, active_eb) = resolve_summary_and_eb(item, summary, &mut scene.warnings)?;
     let show_mark = show_crossbar || (active_eb.is_none() && item.y_error_bars.is_some());
     if let Some((_, c_pv)) = val_axis.map_value(center) {
         extent_pt = if is_horizontal { extent_pt.max(c_pv) } else { extent_pt.min(c_pv) };
@@ -966,7 +965,6 @@ pub struct ViolinRenderCfg<'a> {
     pub val_axis: &'a SegmentedAxis,
     pub series_label: &'a str,
     pub is_horizontal: bool,
-    pub legacy_v1: bool,
     pub cached_unclipped_kde: Option<&'a [(f64, f64)]>,
 }
 
@@ -978,7 +976,7 @@ fn render_violin_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1, .. } = flags;
+    let ItemRenderFlags { is_horizontal, .. } = flags;
     let GraphicalDataObject::Violin { fill_color, stroke_color, clip_to_observed_range, show_median_and_quartiles, half_violin_with_points } =
         item.gdo
     else {
@@ -1005,7 +1003,6 @@ fn render_violin_item_oriented(
                     val_axis,
                     series_label: &item.match_label,
                     is_horizontal,
-                    legacy_v1,
                     cached_unclipped_kde: item.cached_unclipped_kde.as_deref(),
                 },
             )
@@ -1090,7 +1087,6 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
         right_scale: half_max_w,
         val_axis,
         is_horizontal,
-        legacy_v1: cfg.legacy_v1,
         clip,
     };
     let mut extent_pt = emit_segmented_violin_contours(scene, &contour_cfg, |scene, path, seg_clip| {
@@ -1115,14 +1111,13 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
     }
 
     if cfg.half_violin_with_points {
-        let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (stroke_color, 0.0) };
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: curvebook_palette::MarkerFillMode::Filled,
             size_pt: 3.4,
             fill_color: stroke_color,
-            stroke_color: dot_stroke_color,
-            stroke_width_pt: dot_stroke_width,
+            stroke_color,
+            stroke_width_pt: 0.0, // design-token-exempt: unstroked filled half-violin replicate dot
         };
         let half_center = cx - 0.52 * half_max_w;
         let dot_ctx = ReplicateDotCtx {
@@ -1142,14 +1137,13 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
     } else if cfg.show_all_points {
         // Superimpose all observations across the full symmetric violin (`FIG-A2`), leaving
         // median/quartile rules legible behind the deterministic beeswarm dots (`F4.2`, `F5.6`).
-        let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::WHITE, 0.45) };
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: curvebook_palette::MarkerFillMode::Filled,
             size_pt: 3.4,
             fill_color: stroke_color,
-            stroke_color: dot_stroke_color,
-            stroke_width_pt: dot_stroke_width,
+            stroke_color: Rgba8::WHITE,
+            stroke_width_pt: 0.45, // design-token-exempt: hairline white halo on violin replicate dots
         };
         let dot_ctx = ReplicateDotCtx {
             override_idx: cfg.override_idx,
@@ -1184,7 +1178,6 @@ pub struct HalfViolinSpec<'a> {
     pub fill: FillPaint,
     pub stroke: Option<StrokePaint>,
     pub clip: RectPt,
-    pub legacy_v1: bool,
 }
 
 #[doc(hidden)]
@@ -1196,7 +1189,6 @@ pub fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolinSpec<'_
         right_scale: spec.signed_max_width_pt,
         val_axis: spec.val_axis,
         is_horizontal: spec.is_horizontal,
-        legacy_v1: spec.legacy_v1,
         clip: spec.clip,
     };
     let _ = emit_segmented_violin_contours(scene, &contour_cfg, |scene, path, seg_clip| {
@@ -1335,18 +1327,16 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
     let mut mapped: Vec<(f64, &RawObs, MarkerStyle)> = Vec::with_capacity(obs.len());
     let mut pts_v: Vec<f64> = Vec::with_capacity(obs.len());
     let mut hidden: Vec<f64> = Vec::new();
-    let mut max_dot_r = (ctx.marker.size_pt * 0.5).max(1.2);
+    let mut max_dot_r = crate::markers::marker_outer_radius_pt(ctx.marker).max(1.2);
     for o in obs {
-        let resolved = if let Some(series_index) = ctx.override_series_index {
-            let Some(m) = ctx.override_idx.resolve_marker_for_cell(series_index, o.source.row, Some(o.source.subcol), *ctx.marker) else {
-                continue;
-            };
-            m
-        } else {
-            *ctx.marker
+        let Some(resolved) = ctx
+            .override_series_index
+            .map_or(Some(*ctx.marker), |si| ctx.override_idx.resolve_marker_for_cell(si, o.source.row, Some(o.source.subcol), *ctx.marker))
+        else {
+            continue;
         };
         if let Some((_, pv)) = ctx.val_axis.map_value(o.value) {
-            max_dot_r = max_dot_r.max(resolved.size_pt * 0.5);
+            max_dot_r = max_dot_r.max(crate::markers::marker_outer_radius_pt(&resolved));
             mapped.push((pv, o, resolved));
             pts_v.push(pv);
         } else {
@@ -1373,16 +1363,17 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
 
     let offsets = match ctx.style {
         ReplicateOverlayStyle::AlignedColumn => vec![0.0; mapped.len()],
-        ReplicateOverlayStyle::DeterministicBeeswarm => crate::scales::position::deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
+        ReplicateOverlayStyle::DeterministicBeeswarm => resolve_adaptive_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r, &mut mapped),
+        ReplicateOverlayStyle::DeterministicJitter => crate::scales::position::deterministic_jitter_offsets(&pts_v, ctx.max_half_w),
     };
     let mut extent_pt = if ctx.is_horizontal { clip.x } else { clip.bottom() };
     scene.primitives.reserve(mapped.len());
-    let hover_mode = crate::scene::active_hover_meta_mode();
-    if hover_mode != crate::scene::HoverMetaMode::Disabled {
+    if crate::scene::active_hover_meta_mode() != crate::scene::HoverMetaMode::Disabled {
         scene.plotted_points.reserve(mapped.len());
     }
     let mut last_val_fmt: Option<(u64, String)> = None;
     for (&(pv, raw, resolved), off) in mapped.iter().zip(offsets.iter()) {
+        let outer_r = crate::markers::marker_outer_radius_pt(&resolved);
         let dot_pt = oriented_pt(ctx.cx, ctx.is_horizontal, *off, pv);
         emit_marker(&mut scene.primitives, dot_pt, &resolved, Some(clip));
         scene.push_plotted_point(dot_pt, (resolved.size_pt * 0.5).max(3.0), || {
@@ -1397,7 +1388,7 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
             };
             (raw.source.clone(), ctx.series_label.to_owned(), value_summary)
         });
-        extent_pt = if ctx.is_horizontal { extent_pt.max(pv + resolved.size_pt * 0.5) } else { extent_pt.min(pv - max_dot_r) };
+        extent_pt = if ctx.is_horizontal { extent_pt.max(pv + outer_r) } else { extent_pt.min(pv - outer_r) };
     }
     Some(extent_pt)
 }

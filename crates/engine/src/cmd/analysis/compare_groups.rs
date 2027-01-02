@@ -382,7 +382,7 @@ pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, 
                         | "trim_proportion"
                 )
                 && desc_accepts(key))
-                || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+                || (matches!(spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures)
                     && matches!(key, "geisser_greenhouse" | "sphericity_correction" | "mixed_effects_reml" | "df_method" | "residual_covariance"))
                 || (matches!(spec.method, OneWayMethod::TrimmedMeansAnova) && key == "trim_proportion")
                 || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
@@ -424,7 +424,9 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "brown_forsythe" | "brown_forsythe_and_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
-            AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }))
+            let mut spec = default_one_way_anova(OneWayMethod::RepeatedMeasures);
+            spec.sphericity_correction = if gg { RmSphericityCorrection::GreenhouseGeisser } else { RmSphericityCorrection::None };
+            AnalysisKind::OneWayAnova(spec)
         }
         "kruskal_wallis" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::KruskalWallis)),
         "friedman" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::Friedman)),
@@ -433,7 +435,9 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "lognormal_welch_bf" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
         "lognormal_rm_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
-            AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }))
+            let mut spec = default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures);
+            spec.sphericity_correction = if gg { RmSphericityCorrection::GreenhouseGeisser } else { RmSphericityCorrection::None };
+            AnalysisKind::OneWayAnova(spec)
         }
         "trimmed_means_anova" | "trimmed_anova" | "yuen_anova" | "t1way" => {
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::TrimmedMeansAnova))
@@ -550,16 +554,15 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             apply_multiplicity_override(&mut spec.multiplicity, norm, false, false)?;
         }
         AnalysisKind::OneWayAnova(spec) => {
-            if let OneWayMethod::RepeatedMeasures { ref mut geisser_greenhouse }
-            | OneWayMethod::LognormalRepeatedMeasures { ref mut geisser_greenhouse } = spec.method
-            {
-                let has_gg = norm.get("geisser_greenhouse").is_some();
-                let has_sph = norm.get("sphericity_correction").is_some();
-                apply_bool_opt_checked(norm, "geisser_greenhouse", geisser_greenhouse)?;
-                if has_sph {
-                    apply_opt_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
-                } else if has_gg {
-                    spec.sphericity_correction = None;
+            if matches!(spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures) {
+                if let Some(sph_val) = norm.get("sphericity_correction") {
+                    if sph_val.is_null() {
+                        spec.sphericity_correction = RmSphericityCorrection::None;
+                    } else {
+                        apply_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
+                    }
+                } else if let Some(gg) = opt_bool_checked(norm, "geisser_greenhouse")? {
+                    spec.sphericity_correction = if gg { RmSphericityCorrection::GreenhouseGeisser } else { RmSphericityCorrection::None };
                 }
             }
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
@@ -822,7 +825,9 @@ fn two_group_kind(method: TwoGroupMethod) -> AnalysisKind {
 /// Analysis of a Column table when a command names none: matched columns get a matched test.
 pub(super) fn default_column_kind(col: &curvebook_doc::ColumnTable) -> AnalysisKind {
     AnalysisKind::OneWayAnova(if col.is_matched() {
-        default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+        let mut spec = default_one_way_anova(OneWayMethod::RepeatedMeasures);
+        spec.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
+        spec
     } else {
         OneWayAnovaSpec::default()
     })
@@ -841,7 +846,7 @@ pub(super) fn matched_table_warning(doc: &curvebook_doc::ProjectDocument, res: &
             }
             OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf => "lognormal_rm_anova",
             OneWayMethod::KruskalWallis => "friedman",
-            OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => return None,
+            OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman => return None,
         },
         AnalysisKind::TwoGroupComparison(spec) => match spec.method {
             TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => "paired_t",

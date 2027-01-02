@@ -23,7 +23,7 @@ pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
 pub use pairwise::PairwiseComparisonRecord;
-pub use provenance::ProducerRevision;
+pub use provenance::{LegacyAdvisoryOrigin, ProducerRevision};
 pub use residuals::{
     DiagnosticCoordinateRow, DiagnosticCoordinateSet, QqReferenceLineMode, ResidualDefinition, ResidualDiagnosticRow, ResidualKind,
     ResidualNormalityCalibration, ResidualScale,
@@ -377,17 +377,15 @@ impl RemediationKind {
 /// Severity status of an assumption check in [`ChecklistItem`] (`docs/implementation/statistics-implementation.md` §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ChecklistStatus {
-    /// Legacy status retained solely for deserializing reopened projects saved by earlier releases.
-    ///
-    /// Newly calculated results MUST emit [`ChecklistStatus::Info`] instead of `Pass` so non-rejecting
-    /// assumption checks are never presented as confirming an assumption (`docs/statistical-philosophy.md`
-    /// `SP7.3`, decision 17).
-    Pass,
     /// Mild departure, low sample size, or borderline diagnostic warranting inspection.
     Warn,
     /// Tested assumption was clearly violated (often paired with a [`ChecklistItem::remediation`] suggestion).
     Violated,
     /// Informational disclosure, including an assumption test that detected no violation.
+    ///
+    /// Legacy `"Pass"` statuses saved by pre-1.0 releases deserialize cleanly as `Info`
+    /// (`docs/statistical-philosophy.md` `SP7.3`, decision 17).
+    #[serde(alias = "Pass")]
     Info,
 }
 
@@ -396,7 +394,7 @@ pub enum ChecklistStatus {
 pub struct ChecklistItem {
     /// Short name of the assumption or data-hygiene check (for example `"Normality of residuals"` or `"Homogeneity of variances"`).
     pub assumption: String,
-    /// Informational/warning/violation severity badge (or legacy [`ChecklistStatus::Pass`] on reopened sheets).
+    /// Informational/warning/violation severity badge.
     pub status: ChecklistStatus,
     /// Formatted test statistic and *p*-value backing the check (for example `"Shapiro-Wilk W = 0.912, p = 0.018"`); `None` for non-quantitative informational notes.
     pub diagnostic_metric: Option<String>,
@@ -570,6 +568,9 @@ pub struct ResultSheet {
     /// Preserved verbatim across open/save when unknown (`None`), imported, or frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub producer_revision: Option<ProducerRevision>,
+    /// Preserved historical-default advisory origin carried across bare recalculations until settings are explicitly confirmed (`F7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_advisory_origin: Option<LegacyAdvisoryOrigin>,
     /// Model-specific residual definition, scale, identity, and normality-calibration regime (`SC-A5.1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub residual_definition: Option<ResidualDefinition>,
@@ -607,6 +608,7 @@ impl ResultSheet {
             observation_accounting: None,
             p_value_method: None,
             producer_revision: None,
+            legacy_advisory_origin: None,
             residual_definition: None,
             bootstrap_distributions: crate::SharedVec::new(),
             floating_notes: Vec::new(),
@@ -657,6 +659,7 @@ impl ResultSheet {
             observation_accounting,
             p_value_method,
             producer_revision,
+            legacy_advisory_origin,
             residual_definition,
             bootstrap_distributions,
             floating_notes: _,
@@ -677,6 +680,7 @@ impl ResultSheet {
         *observation_accounting = None;
         *p_value_method = None;
         *producer_revision = None;
+        *legacy_advisory_origin = None;
         *residual_definition = None;
         bootstrap_distributions.clear();
     }
@@ -782,12 +786,18 @@ impl ResultSheet {
         if let Some(rev) = &self.producer_revision {
             rev.validate()?;
         }
+        if let Some(origin) = &self.legacy_advisory_origin {
+            origin.validate()?;
+        }
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }
         if self.provenance.is_imported() {
             if self.producer_revision.is_some() {
                 return Err(DocError::InvalidResultSheet { reason: "imported result sheet cannot carry native producer_revision" });
+            }
+            if self.legacy_advisory_origin.is_some() {
+                return Err(DocError::InvalidResultSheet { reason: "imported result sheet cannot carry native legacy_advisory_origin" });
             }
             if self.analyzable_data.is_some() {
                 return Err(DocError::InvalidResultSheet { reason: "imported result sheet cannot populate analyzable_data" });
@@ -1068,6 +1078,8 @@ pub(crate) struct RawResultSheet {
     #[serde(default)]
     producer_revision: Option<ProducerRevision>,
     #[serde(default)]
+    legacy_advisory_origin: Option<LegacyAdvisoryOrigin>,
+    #[serde(default)]
     residual_definition: Option<ResidualDefinition>,
     #[serde(default)]
     bootstrap_distributions: Vec<ResultBootstrapDistribution>,
@@ -1099,6 +1111,7 @@ impl ResultSheet {
             observation_accounting: raw.observation_accounting,
             p_value_method: raw.p_value_method,
             producer_revision: raw.producer_revision,
+            legacy_advisory_origin: raw.legacy_advisory_origin,
             residual_definition: raw.residual_definition,
             bootstrap_distributions: raw.bootstrap_distributions.into(),
             floating_notes: raw.floating_notes,

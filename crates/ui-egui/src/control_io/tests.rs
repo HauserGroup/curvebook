@@ -1076,7 +1076,7 @@ fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> 
     dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "Escape" }))?;
     assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None);
 
-    // 4. R9.7 diagnostics-only banner & applyRemediation rejection (zero mutation).
+    // 4. R9.7 diagnostics-only banner (zero mutation).
     let snap = dispatch_gui_action(&mut app, "ui.inspect", json!({ "scope": "all", "include_bounds": true }))?;
     assert!(snap.get("result_diagnostic_banner").is_some_and(Value::is_object));
     let rs_sid = SheetId::try_new(&res_id)?;
@@ -1090,14 +1090,6 @@ fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> 
     let banner_click = dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "result.diagnostic_banner" }))?;
     assert_eq!(banner_click["mutated"], json!(false));
     assert_eq!(app.session().undo_depth(), undo_before);
-    let rem_err = dispatch_gui_action(
-        &mut app,
-        "ui.invoke_menu",
-        json!({ "command_id": "ui.result.applyRemediation", "params": { "result_sheet_id": res_id } }),
-    )
-    .err()
-    .ok_or("applyRemediation must fail under QOL-7 diagnostics-only policy")?;
-    assert!(rem_err.message().contains("diagnostics_only_policy"));
     assert_eq!(app.document().result_sheets.len(), count_before);
 
     // 5. ResultSheet -> Analyze... automatic sheet.extractResultTab chaining & ui.result.appendClusterColumn.

@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn layout_panel_names_match_letters_printed_on_the_figure() -> Result<(), curvebook_doc::DocError> {
-        use curvebook_doc::{FigureStyleProfile, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, SheetId};
+        use curvebook_doc::{JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, SheetId};
 
         let live = |id: &str, x: f64, y: f64| LayoutItem::LiveGraph {
             id: id.to_owned(),
@@ -664,11 +664,9 @@ mod tests {
         spec.items = vec![live("left", 10.0, 50.0), live("right", 220.0, 10.0)];
         assert_eq!(names(&spec)?, ["A", "B"]);
 
-        // Legacy pages keep stored order even when the stored first panel is drawn last.
+        // Panels read left-to-right regardless of stored order.
         spec.items = vec![live("right", 220.0, 10.0), live("left", 10.0, 10.0)];
         assert_eq!(names(&spec)?, ["B", "A"]);
-        spec.style_profile = FigureStyleProfile::LegacyV1;
-        assert_eq!(names(&spec)?, ["A", "B"]);
         Ok(())
     }
 

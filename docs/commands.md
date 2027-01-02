@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 155
+Registered commands: 154
 
 ## Project & Files (`project`)
 
@@ -189,7 +189,7 @@ Registered commands: 155
 
 ### `sheet.applyPipeline` — Apply Pipeline From
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Analyze/Apply Pipeline From`
 - **Summary:** Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.
 - **Beginner note:** Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.
@@ -205,7 +205,7 @@ Registered commands: 155
 
 ### `sheet.clonePipeline` — Clone Pipeline
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Insert/Clone Pipeline`
 - **Summary:** Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.
 - **Beginner note:** Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.
@@ -848,9 +848,9 @@ Registered commands: 155
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `File/Export/Methods Report`
-- **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.
-- **Beginner note:** Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.
-- **Parameters:** `figure_sheet_id` (string|null), `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
+- **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally appending pre-flight audit notices (`include_audit`) or saving to disk.
+- **Beginner note:** Creates a narrative methods paragraph or full analysis summary bundle (with optional pre-flight audit notices) describing the statistical test, sample sizes, and options used.
+- **Parameters:** `figure_sheet_id` (string|null), `format` (string|null), `include_audit` (boolean|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
 
 ### `stats.pvalueStack` — Multiple Testing p-Value Adjustment
 
@@ -1061,14 +1061,6 @@ Registered commands: 155
 - **Summary:** Remove a graph from its axis link group(s) or dissolve an axis link group (`F5.3`).
 - **Beginner note:** Unlinks a graph's axis from its shared range group so it scales independently again.
 - **Parameters:** `axis` (string|null), `group_id` (string|null), `sheet_id` (string|null)
-
-### `graph.updateFigureStyle` — Update to Current Figure Style
-
-- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Update to Current Figure Style`
-- **Summary:** Upgrade one or all LegacyV1 graph and layout sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
-- **Beginner note:** Updates legacy figures and layouts to the current unified publication style without discarding your custom overrides.
-- **Parameters:** `all_graphs` (boolean|null), `sheet_id` (string|null)
 
 ### `graph.updateImage` — Format Embedded Graph Image
 

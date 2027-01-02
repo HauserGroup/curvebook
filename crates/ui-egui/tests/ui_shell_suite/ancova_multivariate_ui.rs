@@ -128,7 +128,7 @@ fn ancova_kendall_biplot_and_dendrogram_modals_and_result_actions_work_end_to_en
     let corr_rs = driver.state().app.document().result_sheet(&corr_id).expect("corr rs");
     assert!(matches!(
         &corr_rs.analysis.kind,
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: Some(CorrelationMethod::KendallTauB), .. })
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::KendallTauB })
     ));
 
     // 3. PCA -> one-click PCA Biplot button in ResultsView header

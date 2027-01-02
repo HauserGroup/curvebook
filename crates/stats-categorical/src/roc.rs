@@ -1004,39 +1004,15 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
     }
     out.tabs.push(summary_tab);
     if let Some(ev) = prespecified_eval {
-        let pct = confidence.percent();
-        let mut pre_tab = build_tab(
-            "roc-prespecified-cutpoint",
-            "Pre-specified cutpoint performance",
-            ResultTabKind::MainSummary,
-            vec![
-                format!("Cutpoint ({} positive)", if lower_is_pos { "<=" } else { ">=" }),
-                String::from("Sensitivity"),
-                format!("Sensitivity {pct}% CI (Wilson)"),
-                String::from("Specificity"),
-                format!("Specificity {pct}% CI (Wilson)"),
-                String::from("Youden J"),
-                String::from("TP / Cases"),
-                String::from("TN / Controls"),
-            ],
-            vec![format!("{} vs. {}", cases.label, controls.label)],
-            vec![vec![
-                num_cell(ev.cutpoint),
-                num_cell(ev.sensitivity),
-                ci_cell(ev.sensitivity_ci.0, ev.sensitivity_ci.1),
-                num_cell(ev.specificity),
-                ci_cell(ev.specificity_ci.0, ev.specificity_ci.1),
-                num_cell(ev.youden_j),
-                text_cell(format!("{} / {}", ev.tp, n_cases)),
-                text_cell(format!("{} / {}", ev.tn, n_controls)),
-            ]],
-        );
-        pre_tab.footnotes.push(format!(
-            "Confirmatory classification at pre-specified cutpoint {} {}; sensitivity and specificity confidence intervals use Wilson (1927) score bounds.",
-            if lower_is_pos { "<=" } else { ">=" },
-            ev.cutpoint
+        out.tabs.push(roc_oriented::build_prespecified_cutpoint_tab(
+            &ev,
+            lower_is_pos,
+            confidence,
+            &cases.label,
+            &controls.label,
+            n_cases,
+            n_controls,
         ));
-        out.tabs.push(pre_tab);
     }
     out.p_value_method = infer.as_ref().map(|i| match i.p_method {
         RocPValueMethod::DeLongZTest => curvebook_doc::RuntimePValueMethod::DeLongZ,

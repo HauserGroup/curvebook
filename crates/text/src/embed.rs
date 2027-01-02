@@ -725,7 +725,7 @@ mod tests {
         use harfrust::{Direction, Feature, ShapeOptions, ShaperFont};
 
         // `A` and `V` are kerned; tabular figures replace `1` (glyph 3) with glyph 4, which has no character of its own.
-        let whole = with_triangle_outlines(&curvebook_testkit::sfnt::kern_and_tnum_sfnt());
+        let whole = curvebook_testkit::sfnt::outlined_kern_and_tnum_sfnt();
         let shape = |sfnt: &[u8], text: &str| -> Vec<(u32, i32)> {
             let font = harfrust::Font::new(std::sync::Arc::new(sfnt.to_vec()) as std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>, 0).expect("font");
             let mut buf = harfrust::Buffer::new();
@@ -778,7 +778,7 @@ mod tests {
 
     /// The kerning test font with `tables` replaced (`None` removes a table).
     fn with_tables(tables: &[(&[u8; 4], Option<Vec<u8>>)]) -> Vec<u8> {
-        let base = with_triangle_outlines(&curvebook_testkit::sfnt::kern_and_tnum_sfnt());
+        let base = curvebook_testkit::sfnt::outlined_kern_and_tnum_sfnt();
         let font = skrifa::FontRef::new(&base).expect("font");
         let mut all = super::collect_tables(&font);
         for (tag, data) in tables {
@@ -880,22 +880,6 @@ mod tests {
         // An unreadable table counts as needed.
         assert_eq!(glyphs(&kern(be16(&[0, 1, 0])), &text), kept, "truncated kern table");
         assert_eq!(glyphs(&with_tables(&[(b"GSUB", None), (b"GPOS", Some(be16(&[1, 0, 10, 30, 400])))]), &text), kept, "GPOS without lookups");
-    }
-
-    /// Give every glyph of a font without outlines the same triangle.
-    fn with_triangle_outlines(sfnt: &[u8]) -> Vec<u8> {
-        let font = skrifa::FontRef::new(sfnt).expect("font");
-        let mut outline: Vec<u8> = [1i16, 0, 0, 100, 100, 2, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
-        outline.extend([0x01; 3]); // three on-curve points with 16-bit deltas
-        outline.extend([0i16, 100, 0, 0, 0, 100].iter().flat_map(|v| v.to_be_bytes()));
-        outline.resize(outline.len().next_multiple_of(4), 0);
-        let count = usize::from(font.maxp().expect("maxp").num_glyphs());
-        let loca: Vec<u8> = (0..=count).flat_map(|i| u16::try_from(i * outline.len() / 2).expect("offset").to_be_bytes()).collect();
-        let mut tables = super::collect_tables(&font);
-        tables.retain(|(tag, _)| *tag != super::GLYF_TAG && *tag != super::LOCA_TAG);
-        tables.push((super::GLYF_TAG, outline.repeat(count).into()));
-        tables.push((super::LOCA_TAG, loca.into()));
-        super::assemble_sfnt(font.table_directory.sfnt_version(), tables).expect("assemble")
     }
 
     #[test]

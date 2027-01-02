@@ -81,8 +81,7 @@ fn push_bounded_dirty_command(dirty_commands: &mut Vec<String>, label: String) {
 /// Return `true` when `ui_command_id` is guaranteed to touch only UI shell state and never mutate
 /// `Session` (`CB-1208`).
 pub(crate) fn is_pure_ui_command(ui_command_id: &str) -> bool {
-    (is_read_only_ui_command(ui_command_id) && ui_command_id != "ui.result.applyRemediation")
-        || matches!(ui_command_id, "ui.print.open" | "file.print" | "ui.screenshot")
+    is_read_only_ui_command(ui_command_id) || matches!(ui_command_id, "ui.print.open" | "file.print" | "ui.screenshot")
 }
 
 pub(crate) fn command_may_mutate_for_background_guard(command_id: &str) -> bool {
@@ -525,6 +524,30 @@ impl DesktopWindowSession {
             return Err(DesktopHostError::InvalidInput(format!("target sheet `{}` is frozen for `{command_id}`", id.as_str())));
         }
         Ok(id)
+    }
+
+    /// Execute `graph.insertImage` or `layout.insertImage` for an already-resolved target sheet and file path.
+    pub(super) fn execute_insert_image_at_path(
+        &mut self,
+        command_id: &str,
+        target_sheet_id: &curvebook_doc::SheetId,
+        path: &Path,
+    ) -> Result<CommandOutcome, DesktopHostError> {
+        let path_str = path.to_string_lossy().into_owned();
+        let img_cmd = if command_id == "graph.insertImage" {
+            curvebook_engine::EngineCommand::GraphInsertImage(curvebook_engine::cmd::graph::GraphInsertImageParams {
+                sheet_id: target_sheet_id.as_str().to_owned(),
+                path: Some(path_str),
+                ..Default::default()
+            })
+        } else {
+            curvebook_engine::EngineCommand::LayoutInsertImage(curvebook_engine::cmd::layout::LayoutInsertImageParams {
+                sheet_id: target_sheet_id.as_str().to_owned(),
+                path: Some(path_str),
+                ..Default::default()
+            })
+        };
+        self.execute_typed_and_journal(img_cmd)
     }
 
     /// Whether any grid inline cell/title editor is currently open (legacy or primary/secondary egui).

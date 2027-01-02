@@ -4,7 +4,7 @@
 //! independently generated via R `stats` (`lm`, `nls`, `pf`) in
 //! `crates/fit/tests/reference/fit_edge_and_core_oracles.R` (§1).
 
-use curvebook_doc::{CiBound, ConfidenceLevel, FitMethod, ModelComparisonSpec, WeightingScheme};
+use curvebook_doc::{CiBound, ConfidenceLevel, FitMethod, ModelComparisonMethod, WeightingScheme};
 use curvebook_fit::diagnostics::{compare_models_aicc, compare_models_f_test};
 use curvebook_fit::error::{FitError, FitStatus, ParameterNote};
 use curvebook_fit::library::get_builtin_model;
@@ -259,27 +259,11 @@ fn edge_04b_end_to_end_compare_models_f_and_aicc_nested_discrimination() {
     let ds_q = [series_xy(0, "Quad", &x_q, &y_q)];
     let fit_line = fit_default(get_builtin_model("straight_line").unwrap().as_ref(), &ds_q);
     let poly2 = get_builtin_model("polynomial_2").unwrap();
-    let (_, cmp_fq) = compare_models(
-        &fit_line,
-        poly2.as_ref(),
-        &ds_q,
-        &hooks,
-        &cfg,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
-    )
-    .unwrap();
+    let (_, cmp_fq) = compare_models(&fit_line, poly2.as_ref(), &ds_q, &hooks, &cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert!(
         matches!(cmp_fq, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if (f.df_num, f.df_den) == (1, 7) && f.preferred_complex_model && f.p_value < 1e-8)
     );
-    let (_, cmp_aq) = compare_models(
-        &fit_line,
-        poly2.as_ref(),
-        &ds_q,
-        &hooks,
-        &cfg,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "polynomial_2".to_owned() },
-    )
-    .unwrap();
+    let (_, cmp_aq) = compare_models(&fit_line, poly2.as_ref(), &ds_q, &hooks, &cfg, ModelComparisonMethod::Aicc).unwrap();
     assert!(matches!(cmp_aq, ModelComparisonOutcome::Aicc(a) if a.preferred_index == 1));
 
     let x_m = [0.0_f64, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0];
@@ -291,25 +275,9 @@ fn edge_04b_end_to_end_compare_models_f_and_aicc_nested_discrimination() {
     let ds_m = [series_xy(0, "MonoExp", &x_m, &y_m)];
     let fit_d1 = fit_default(get_builtin_model("one_phase_decay").unwrap().as_ref(), &ds_m);
     let decay2 = get_builtin_model("two_phase_decay").unwrap();
-    let (_, cmp_fm) = compare_models(
-        &fit_d1,
-        decay2.as_ref(),
-        &ds_m,
-        &hooks,
-        &cfg,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "two_phase_decay".to_owned() },
-    )
-    .unwrap();
+    let (_, cmp_fm) = compare_models(&fit_d1, decay2.as_ref(), &ds_m, &hooks, &cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert!(matches!(cmp_fm, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if (f.df_num, f.df_den) == (2, 7) && !f.preferred_complex_model));
-    let (_, cmp_am) = compare_models(
-        &fit_d1,
-        decay2.as_ref(),
-        &ds_m,
-        &hooks,
-        &cfg,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "two_phase_decay".to_owned() },
-    )
-    .unwrap();
+    let (_, cmp_am) = compare_models(&fit_d1, decay2.as_ref(), &ds_m, &hooks, &cfg, ModelComparisonMethod::Aicc).unwrap();
     assert!(matches!(cmp_am, ModelComparisonOutcome::Aicc(a) if a.preferred_index == 0));
 }
 

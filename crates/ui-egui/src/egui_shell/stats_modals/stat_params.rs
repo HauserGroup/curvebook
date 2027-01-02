@@ -170,8 +170,8 @@ fn resolve_multivariate_banner(mv: &MultivariateSpec, alpha: f64) -> (String, St
             let outcome = pcr_outcome_column.map_or(String::new(), |col| format!(" | Outcome: col {}", col + 1));
             (title, format!("{matrix}{pa}{outcome}"))
         }
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            let label = match curvebook_doc::CorrelationMethod::resolve(*spearman_rank, *method) {
+        MultivariateSpec::CorrelationMatrix { method } => {
+            let label = match method {
                 curvebook_doc::CorrelationMethod::Pearson => "Pearson product-moment r",
                 curvebook_doc::CorrelationMethod::Spearman => "Spearman rank r_s",
                 curvebook_doc::CorrelationMethod::KendallTauB => "Kendall's tau-b rank correlation",

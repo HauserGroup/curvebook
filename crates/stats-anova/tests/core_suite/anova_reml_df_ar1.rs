@@ -42,7 +42,8 @@ fn r36_1a_one_way_rm_missing_cell_cs_and_un_kr_vs_satterthwaite() {
         ],
     );
     let base = OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        method: OneWayMethod::RepeatedMeasures,
+        sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
         mixed_effects_reml: false,
         df_method: MixedModelDfMethod::KenwardRoger,
         residual_covariance: ResidualCovariance::CompoundSymmetry,
@@ -114,7 +115,7 @@ fn r36_1b_one_way_rm_incomplete_blocks_without_complete_rows_and_dunnett_linear_
     let sheet = DataSheet::new("bib", "Incomplete Block RM", TableArchetype::Column(tab)).unwrap();
     for mult in [MultiplicityMethod::Dunnett { control_column: 0 }, MultiplicityMethod::LinearTrend, MultiplicityMethod::Sidak] {
         let ow = OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: MultiplicitySpec {
                 method: mult,
                 threshold: 0.05,
@@ -463,7 +464,7 @@ fn cb135_reml_full_and_constant_omitted_ll_consistent_with_aic() {
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
                 mixed_effects_reml: true,
                 residual_covariance: cov,
-                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
             }),
         )
         .unwrap();
@@ -874,7 +875,7 @@ fn rm_one_way_reml_small_sample_checklist_counts_all_fitted_subjects() {
         DataSheet::new("rm-reml-incomplete", "RM REML Incomplete", TableArchetype::Column(ct)).unwrap()
     };
 
-    let spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+    let spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
 
     // 6 subjects, every subject missing 1 timepoint (scan.blocks.len() == 0, n_subjects == 6) -> NO small-sample warning.
     let rs6 = run_kind(&build_all_incomplete(6), AnalysisKind::OneWayAnova(spec.clone())).unwrap();

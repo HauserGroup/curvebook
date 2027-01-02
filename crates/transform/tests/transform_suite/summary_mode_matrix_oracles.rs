@@ -81,9 +81,10 @@ fn representative_transform_kind(proc_id: SummaryModeProcedure, table_kind: Tabl
         SummaryModeProcedure::FitSplineLowess => {
             AnalysisKind::FitSplineLowess(SplineLowessSpec { method: SplineLowessMethod::NaturalCubicSpline, ..SplineLowessSpec::default() })
         }
-        SummaryModeProcedure::AreaUnderCurve => {
-            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() })
-        }
+        SummaryModeProcedure::AreaUnderCurve => AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec {
+            replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
+            ..AreaUnderCurveSpec::default()
+        }),
         SummaryModeProcedure::TransformMath => AnalysisKind::Transform(TransformAnalysisSpec::Math {
             x_transform: None,
             y_transform: Some(MathTransformPreset::LinearScale { slope: 2.0, intercept: 5.0 }),
@@ -294,7 +295,10 @@ fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
         let spec = AnalysisSpec::new(
             "auc-1",
             "xy-auc",
-            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() }),
+            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec {
+                replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
+                ..AreaUnderCurveSpec::default()
+            }),
         )
         .unwrap();
         let res = execute_analysis_transform(&sheet, &spec, &ctx).unwrap();

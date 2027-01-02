@@ -210,13 +210,13 @@ impl AnalysisKind {
                 OneWayMethod::OrdinaryAnova => String::from("Ordinary one-way ANOVA"),
                 OneWayMethod::WelchAnova => String::from("Welch's ANOVA"),
                 OneWayMethod::BrownForsytheAndWelch => String::from("Brown-Forsythe and Welch ANOVA"),
-                OneWayMethod::RepeatedMeasures { .. } => String::from("RM one-way ANOVA"),
+                OneWayMethod::RepeatedMeasures => String::from("RM one-way ANOVA"),
                 OneWayMethod::KruskalWallis => String::from("Kruskal-Wallis test"),
                 OneWayMethod::Friedman => String::from("Friedman test"),
                 OneWayMethod::LognormalOrdinary => String::from("Lognormal one-way ANOVA"),
                 OneWayMethod::LognormalWelch => String::from("Lognormal Welch's ANOVA"),
                 OneWayMethod::LognormalWelchBf => String::from("Lognormal Brown-Forsythe and Welch ANOVA"),
-                OneWayMethod::LognormalRepeatedMeasures { .. } => String::from("Lognormal RM one-way ANOVA"),
+                OneWayMethod::LognormalRepeatedMeasures => String::from("Lognormal RM one-way ANOVA"),
                 OneWayMethod::TrimmedMeansAnova => String::from("Trimmed-means one-way ANOVA"),
             },
             Self::FactorialAnova(s) => {
@@ -345,7 +345,7 @@ impl AnalysisKind {
             },
             Self::OneWayAnova(s) => match table_kind {
                 TableKind::Column | TableKind::MultipleVariables => true,
-                TableKind::Grouped => matches!(s.method, OneWayMethod::RepeatedMeasures { .. }),
+                TableKind::Grouped => matches!(s.method, OneWayMethod::RepeatedMeasures),
                 _ => false,
             },
             _ => true,
@@ -985,7 +985,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

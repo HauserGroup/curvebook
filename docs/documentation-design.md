@@ -72,6 +72,13 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
   - Every screenshot must earn its place by showing a concrete state the reader should recognize.
 
   *Check: gate `cargo xtask screenshots --check` (dimensions and integrity); review.*
+- **W13 Statistical and figure copy.** Published docs, tutorials, and release notes MUST follow [`statistical-philosophy.md`](statistical-philosophy.md) and [`visualisation-philosophy.md`](visualisation-philosophy.md):
+  - Lead with the estimate, its uncertainty (e.g., 95 % CI), and *n*; never use a bare `±` or "error" without naming SD, SEM, or CI (`SP1.1`, `SP1.2`, `VP4.1`).
+  - Report numeric *P* values without binary "significant / not significant" verdicts or `"small"`/`"medium"`/`"large"` effect-size labels (`SP1.3`, `SP1.5`, `SP7.2`).
+  - Never describe non-rejecting assumption checks as `"passing"` or confirming an assumption (`SP7.3`), and never recommend preliminary normality or variance pretest switching (`SP3.4`).
+  - Treat flagged outliers as candidates and require a recorded reason plus an all-data comparison whenever excluding data (`SP5.3`–`SP5.5`).
+
+  *Check: review.*
 
 ---
 
@@ -86,7 +93,7 @@ A tutorial is a lesson, not a tour: the reader learns by doing one real task and
 | **T3 One path only.** | Give one menu route per action and at most one shortcut, after the menu path. Leave alternatives, shortcut lists, and option catalogues to reference pages. | Chandler & Sweller 1991; Kalyuga et al. 2003; Carroll & Rosson 1987 |
 | **T4 Each step is action plus result.** | Write the goal (if not obvious), one action, then what the reader should now see. Add "If you see … instead" only for likely mistakes. | van der Meij & Gellevij 2004 |
 | **T5 Give checkable expected values.** | State the numbers the reader should see, rounded, taken from an engine run of the exact page dataset. | Merrill 2002 |
-| **T6 Plan one problem to notice and fix.** | Build a realistic snag into the data (an outlier, for example) and let the reader find and fix it with an ordinary feature. | van der Meij & Carroll 1995 |
+| **T6 Plan one problem to notice and address.** | Build a realistic snag into the data (for example, a documented pipetting or data-entry error that the reader inspects and excludes with a recorded reason while keeping the all-data comparison visible, or a missing unit/axis range) and let the reader resolve it with an ordinary feature (`SP5.3`–`SP5.5`, `SPA13`). | van der Meij & Carroll 1995 |
 | **T7 Explain only at the moment of need.** | One or two sentences of "why" beside the step that needs it; link to explanation pages for more. | Carroll 1990; Diátaxis *Tutorials* |
 | **T8 Show the real app at each key state.** | Follow W12; place a full-window app screenshot beside each step that benefits from a visual checkpoint, so the reader sees where controls live in the actual interface rather than isolated cutouts. | Chandler & Sweller 1991; Clark & Mayer 2016 |
 | **T9 Close the loop.** | End with a short "What you learned" list and "Where next" links to how-to and reference pages. | Merrill 2002 |
@@ -159,6 +166,7 @@ Before merging a change to `docs/reference/` or `docs/mcp-for-beginners.md`:
 - [ ] Troubleshooting entries follow Symptom → Cause → Fix (P6–P8).
 - [ ] No internals, competitor names, or hard-coded counts (W4, W8, W10).
 - [ ] Every new image has alt text and follows W12.
+- [ ] Statistical and figure copy satisfies W13 (estimates with CI and *n*, no bare `±`, no `"passing"` assumption checks, no pretest switching, and no `"small/medium/large"` effect-size labels).
 - [ ] `cargo xtask docs-site --check` passes.
 
 ---

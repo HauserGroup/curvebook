@@ -95,9 +95,9 @@ pub use analysis::{
     FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily,
     GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec, IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter,
     LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, ManovaSpec, MathTransformPreset, MixedModelDfMethod,
-    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec,
-    MonteCarloTrackedScalar, MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec,
-    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec,
+    ModelComparisonMethod, ModelComparisonQuestion, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar,
+    MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec,
+    NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec,
     PairedTrimmedEstimand, ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule, PharmacologyTransformPreset, PotencyRatioDirection,
     PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProportionCiMethod,
     QuantileEstimator, RegressionCiMethod, RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
@@ -124,7 +124,7 @@ pub use archetypes::{
     XColumnMode, XyTable, default_column_label, natural_case_insensitive_cmp,
 };
 pub use cell::{
-    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
+    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
     infer_number_separators, is_leading_zero_integer_token, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators,
     strip_asterisk_exclusion, strip_thousands_grouping,
 };
@@ -199,13 +199,13 @@ pub use remap::{
 pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, ComparisonCell, CountingUnit, CurveSamplePoint, DatasetFitPrecision, DiagnosticCoordinateRow,
     DiagnosticCoordinateSet, ErrorCategory, ErrorCode, ExtrapolatedMidpoint, FitBandKind, FitPrecisionClass, FittedCurveOverlay, FittedCurveSupport,
-    MAX_BOOTSTRAP_DENSITY_POINTS, MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, MembershipDiff, MembershipIdentityState, MembershipMismatch,
-    MembershipResultState, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord, ProducerRevision,
-    QqReferenceLineMode, RemediationKind, ResidualDefinition, ResidualDiagnosticRow, ResidualKind, ResidualNormalityCalibration, ResidualScale,
-    ResolvedMembership, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
-    format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places, resolve_result_excluded_cell_count,
-    se_decimal_places, table_is_summary_only,
+    LegacyAdvisoryOrigin, MAX_BOOTSTRAP_DENSITY_POINTS, MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, MembershipDiff, MembershipIdentityState,
+    MembershipMismatch, MembershipResultState, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting,
+    PairwiseComparisonRecord, ProducerRevision, QqReferenceLineMode, RemediationKind, ResidualDefinition, ResidualDiagnosticRow, ResidualKind,
+    ResidualNormalityCalibration, ResidualScale, ResolvedMembership, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x,
+    analyzed_column_indices, count_excluded_cells_scoped, format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits,
+    format_with_decimal_places, resolve_result_excluded_cell_count, se_decimal_places, table_is_summary_only,
 };
 pub use result_builder::{
     KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
@@ -612,7 +612,8 @@ mod tests {
 
         // In-place parameter update dynamically re-derives the default sheet title.
         spec.update_kind(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: super::RmSphericityCorrection::GreenhouseGeisser,
             ..OneWayAnovaSpec::default()
         }));
         assert_eq!(spec.effective_title(), "RM one-way ANOVA");

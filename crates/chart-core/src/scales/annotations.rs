@@ -140,7 +140,6 @@ impl LegendEntry {
 /// Extract default [`LegendEntry`] rows from [`GraphSpec`] series bindings and dataset titles.
 #[must_use]
 pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) -> Vec<LegendEntry> {
-    let legacy_v1 = matches!(graph.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_count = graph.series.len();
     let mut entries = Vec::with_capacity(series_count);
     for (idx, series) in graph.series.iter().enumerate() {
@@ -159,11 +158,11 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
         let slot_idx = series.palette_slot.unwrap_or(idx);
         let mut entry = entry_from_gdo(label, &series.gdo, graph.palette.color_at(slot_idx));
         if entry.is_box_swatch {
-            entry.fill_pattern = crate::hatching::resolve_fill_pattern(series.fill_pattern, graph.palette, slot_idx, series_count, legacy_v1);
+            entry.fill_pattern = crate::hatching::resolve_fill_pattern(series.fill_pattern, graph.palette, slot_idx, series_count);
         } else if let Some(dash) = entry.dash_style
             && !matches!(series.gdo, curvebook_doc::GraphicalDataObject::BeforeAfterLines { .. })
         {
-            entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.palette, slot_idx, series_count, legacy_v1));
+            entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.palette, slot_idx, series_count));
         }
         entries.push(entry);
     }
@@ -467,7 +466,6 @@ pub struct LegendPlacement {
     pub outside_right: bool,
     pub outside_right_offset_pt: f64,
     pub below_axis_offset_pt: f64,
-    pub marker_sizing: crate::markers::MarkerSizingMode,
     pub style: Option<crate::ResolvedFigureStyle>,
 }
 
@@ -645,7 +643,7 @@ pub fn render_legend_with_placement(
                 let Some(lines) = plan.wrapped_lines.get(idx) else { continue };
                 let sx0 = bx + bpad + (col_idx as f64) * (plan.col_w + col_gap);
                 let row_cy = cur_y + row_ht * 0.5;
-                emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
+                emit_legend_swatch(entry, sx0, row_cy, swatch_w, scene);
                 let line_block_top = row_cy - ((lines.len() as f64) * plan.row_line_h) * 0.5 + plan.font_size * 0.85;
                 for (li, line_rich) in lines.iter().enumerate() {
                     scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -727,7 +725,7 @@ pub fn render_legend_with_placement(
         }
         let row_cy = cur_y + row_h * 0.5;
         let sx0 = bx + pad;
-        emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
+        emit_legend_swatch(entry, sx0, row_cy, swatch_w, scene);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
             anchor_pt: PointPt::new(sx0 + swatch_w + metrics.swatch_text_gap_pt, row_cy + font_size * 0.34),
@@ -757,14 +755,7 @@ pub fn render_legend_with_placement(
     Some(box_rect)
 }
 
-pub(crate) fn emit_legend_swatch(
-    entry: &LegendEntry,
-    x0: f64,
-    cy: f64,
-    width: f64,
-    marker_sizing: crate::markers::MarkerSizingMode,
-    scene: &mut ChartScene,
-) {
+pub(crate) fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, scene: &mut ChartScene) {
     let has_line_or_marker = entry.dash_style.is_some() || entry.marker_shape.is_some();
 
     if let Some(band_col) = entry.band_color {
@@ -829,7 +820,7 @@ pub(crate) fn emit_legend_swatch(
             stroke_color: entry.stroke_color.unwrap_or(entry.swatch_color),
             stroke_width_pt: if entry.stroke_color.is_some() { 0.9 } else { 0.0 },
         };
-        crate::markers::emit_marker_with_mode(&mut scene.primitives, PointPt::new(cx, cy), &style, None, marker_sizing);
+        crate::markers::emit_marker(&mut scene.primitives, PointPt::new(cx, cy), &style, None);
     }
 }
 

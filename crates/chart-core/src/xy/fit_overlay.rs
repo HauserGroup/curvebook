@@ -133,7 +133,6 @@ pub(super) struct OverlayDrawTarget<'a> {
     pub(super) dx_data: f64,
     pub(super) dx_pt: f64,
     pub(super) dy_pt: f64,
-    pub(super) legacy_v1: bool,
     pub(super) fit_curve_pt: f64,
     pub(super) slot_idx: usize,
     pub(super) series_count: usize,
@@ -177,15 +176,8 @@ pub(super) fn render_fitted_curve_overlay(
         curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
         _ => LineDashStyle::Solid,
     };
-    // Saved LegacyV1 graphs keep non-ambiguous fitted curves solid instead of inheriting connecting-line dash (F2.11).
-    let interior_dash = if overlay.curve.ambiguous {
-        LineDashStyle::Dashed
-    } else if target.legacy_v1 {
-        LineDashStyle::Solid
-    } else {
-        base_dash
-    };
-    let resolved_dash = crate::hatching::resolve_line_dash_style(interior_dash, palette, target.slot_idx, target.series_count, target.legacy_v1);
+    let interior_dash = if overlay.curve.ambiguous { LineDashStyle::Dashed } else { base_dash };
+    let resolved_dash = crate::hatching::resolve_line_dash_style(interior_dash, palette, target.slot_idx, target.series_count);
     let support_bounds = overlay
         .support
         .as_ref()
@@ -220,7 +212,6 @@ pub(super) fn render_fitted_curve_overlay(
             clip: target.clip,
             dx_pt: target.dx_pt,
             dy_pt: target.dy_pt,
-            legacy_v1: target.legacy_v1,
             fit_curve_pt: target.fit_curve_pt,
         };
         let (has_extrap, drew_lo, drew_hi) = emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
@@ -418,7 +409,6 @@ struct OverlayRenderCtx<'a> {
     clip: RectPt,
     dx_pt: f64,
     dy_pt: f64,
-    legacy_v1: bool,
     fit_curve_pt: f64,
 }
 
@@ -500,7 +490,7 @@ fn emit_curve_stroke_run(primitives: &mut Vec<ScenePrimitive>, pts: &[PointPt], 
     if pts.len() < 2 {
         return;
     }
-    let fitted = if !ctx.legacy_v1 && pts.len() >= 4 {
+    let fitted = if pts.len() >= 4 {
         let p = fit_polyline_to_cubics(pts, DEFAULT_CURVE_FIT_TOLERANCE_PT);
         (!p.is_empty()).then_some(p)
     } else {

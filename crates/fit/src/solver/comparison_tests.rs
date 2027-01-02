@@ -379,7 +379,7 @@ fn zero_df_horizontal_comparison_is_not_testable_and_never_claims_significance()
 
 #[test]
 fn constant_response_model_comparisons_and_4pl_span_suppress_spurious_inference() {
-    use curvebook_doc::{CiBound, ModelComparisonSpec};
+    use curvebook_doc::{CiBound, ModelComparisonMethod};
     use curvebook_fit_models::error::FitError;
     use curvebook_fit_models::library::get_builtin_model;
     use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
@@ -410,39 +410,15 @@ fn constant_response_model_comparisons_and_4pl_span_suppress_spurious_inference(
             assert_eq!((p.ci_lower, p.ci_upper), (CiBound::Unavailable, CiBound::Unavailable), "val={val} param={}", p.name);
         }
 
-        let (_, f_out) = compare_models(
-            &fit_poly2,
-            line.as_ref(),
-            &ds,
-            &hooks,
-            &cfg,
-            &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "straight_line".to_owned() },
-        )
-        .unwrap();
+        let (_, f_out) = compare_models(&fit_poly2, line.as_ref(), &ds, &hooks, &cfg, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
         assert!(matches!(f_out, ModelComparisonOutcome::ExtraSumOfSquaresF(r) if r.f_stat == 0.0 && r.p_value == 1.0 && !r.preferred_complex_model));
 
-        let (_, lrt_out) = compare_models(
-            &fit_poly2,
-            line.as_ref(),
-            &ds,
-            &hooks,
-            &cfg,
-            &ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "straight_line".to_owned() },
-        )
-        .unwrap();
+        let (_, lrt_out) = compare_models(&fit_poly2, line.as_ref(), &ds, &hooks, &cfg, ModelComparisonMethod::LikelihoodRatioTest).unwrap();
         assert!(
             matches!(lrt_out, ModelComparisonOutcome::LikelihoodRatioTest(r) if r.lr_statistic == 0.0 && r.p_value == 1.0 && !r.preferred_complex_model)
         );
 
-        let aicc_err = compare_models(
-            &fit_poly2,
-            line.as_ref(),
-            &ds,
-            &hooks,
-            &cfg,
-            &ModelComparisonSpec::Aicc { alternative_equation_id: "straight_line".to_owned() },
-        )
-        .unwrap_err();
+        let aicc_err = compare_models(&fit_poly2, line.as_ref(), &ds, &hooks, &cfg, ModelComparisonMethod::Aicc).unwrap_err();
         assert!(matches!(aicc_err, FitError::InvalidParameter { name: "comparison", .. }));
 
         let horiz = compare_vs_horizontal_line(&fit_poly2, &ds, &hooks, &cfg).unwrap();
@@ -503,7 +479,7 @@ fn nonlinear_straight_line_is_scale_equivariant_at_1e_minus_160() {
 
 #[test]
 fn pass2_tiny_scale_lof_pooled_wls_comparisons_contrasts_and_poly_guards() {
-    use curvebook_doc::{CiBound, CurveParameterContrastSpec, ModelComparisonSpec, ParameterRule, ParameterScope, WeightingScheme};
+    use curvebook_doc::{CiBound, CurveParameterContrastSpec, ModelComparisonMethod, ParameterRule, ParameterScope, WeightingScheme};
     use curvebook_fit_models::error::{FitError, FitStatus};
     use curvebook_fit_models::library::get_builtin_model;
     use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
@@ -559,24 +535,8 @@ fn pass2_tiny_scale_lof_pooled_wls_comparisons_contrasts_and_poly_guards() {
     let f_line_1 = fit_nonlinear(line.as_ref(), &ds_1, &hooks, &cfg_fast).unwrap();
     let f_line_s = fit_nonlinear(line.as_ref(), &ds_s, &hooks, &cfg_fast).unwrap();
     assert!(!fit_is_zero_or_dust_ss(&f_line_s));
-    let (_, cmp_f_1) = compare_models(
-        &f_line_1,
-        poly2.as_ref(),
-        &ds_1,
-        &hooks,
-        &cfg_fast,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
-    )
-    .unwrap();
-    let (_, cmp_f_s) = compare_models(
-        &f_line_s,
-        poly2.as_ref(),
-        &ds_s,
-        &hooks,
-        &cfg_fast,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
-    )
-    .unwrap();
+    let (_, cmp_f_1) = compare_models(&f_line_1, poly2.as_ref(), &ds_1, &hooks, &cfg_fast, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
+    let (_, cmp_f_s) = compare_models(&f_line_s, poly2.as_ref(), &ds_s, &hooks, &cfg_fast, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     let (ModelComparisonOutcome::ExtraSumOfSquaresF(r1), ModelComparisonOutcome::ExtraSumOfSquaresF(rs)) = (cmp_f_1, cmp_f_s) else {
         panic!("expected F");
     };
@@ -640,25 +600,10 @@ fn pass2_tiny_scale_lof_pooled_wls_comparisons_contrasts_and_poly_guards() {
         column_title_value: None,
     }];
     let z_poly = fit_nonlinear(poly2.as_ref(), &zero_ds, &hooks, &cfg_fast).unwrap();
-    let (_, z_f) = compare_models(
-        &z_poly,
-        line.as_ref(),
-        &zero_ds,
-        &hooks,
-        &cfg_fast,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "straight_line".to_owned() },
-    )
-    .unwrap();
+    let (_, z_f) = compare_models(&z_poly, line.as_ref(), &zero_ds, &hooks, &cfg_fast, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert!(matches!(z_f, ModelComparisonOutcome::ExtraSumOfSquaresF(r) if r.f_stat == 0.0 && r.p_value == 1.0 && !r.preferred_complex_model));
     assert!(matches!(
-        compare_models(
-            &z_poly,
-            line.as_ref(),
-            &zero_ds,
-            &hooks,
-            &cfg_fast,
-            &ModelComparisonSpec::Aicc { alternative_equation_id: "straight_line".to_owned() },
-        ),
+        compare_models(&z_poly, line.as_ref(), &zero_ds, &hooks, &cfg_fast, ModelComparisonMethod::Aicc,),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 
@@ -764,7 +709,8 @@ fn pass2_tiny_scale_lof_pooled_wls_comparisons_contrasts_and_poly_guards() {
     let sheet = curvebook_doc::DataSheet::new("s-f28", "F28", curvebook_doc::TableArchetype::Xy(xy)).unwrap();
     let mut nl = curvebook_doc::NonlinearFitSpec::new("straight_line");
     nl.profile_likelihood_ci = false;
-    nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() });
+    nl.comparison_question = Some(curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "polynomial_2".to_owned() });
+    nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
     let spec = curvebook_doc::AnalysisSpec::new("a-f28", "s-f28", curvebook_doc::AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
     let rs = crate::execute_nonlinear_analysis(&spec, &nl, &sheet, &hooks).unwrap();
     let cmp_tab = rs.tabs.iter().find(|t| t.id == "model_comparison_f").expect("model_comparison_f tab");

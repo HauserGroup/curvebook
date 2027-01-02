@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, InfoSheet, LevelOrderKind, ProjectDocument, ReplicateStacking,
-    SheetId, TableArchetype, TableFormatMetadata, VariableRole, VariableSource, XColumnMode, XyTable,
+    Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, InfoSheet, LevelOrderKind, ProjectDocument, SheetId, TableArchetype,
+    TableFormatMetadata, VariableRole, VariableSource, XColumnMode, XyTable,
 };
 use curvebook_format_core::{MAX_XML_OPAQUE_DOM_BYTES, export_preflight as preflight_core};
 
@@ -195,9 +195,6 @@ fn collect_archetype_preflight_notes(
             }
         }
         TableArchetype::Grouped(grp) => {
-            if matches!(grp.replicate_stacking, ReplicateStacking::Stacked) {
-                unrep_items.push(format!("{label}: stacked replicate layout"));
-            }
             if grp.row_numeric_spacing.is_some() {
                 unrep_items.push(format!("{label}: numeric row spacing"));
             }

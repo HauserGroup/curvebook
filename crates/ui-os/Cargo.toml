@@ -25,6 +25,7 @@ curvebook-pdf = { workspace = true }
 curvebook-platform = { workspace = true }
 curvebook-render = { workspace = true }
 curvebook-svg = { workspace = true }
+curvebook-text = { workspace = true }
 serde = { workspace = true }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

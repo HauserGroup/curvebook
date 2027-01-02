@@ -497,10 +497,11 @@ proptest! {
                 nested_comparison: None,
                 emit_cox_snell_residuals: true,
                 ci_method: RegressionCiMethod::Wald,
-                event_code: Some(2.0),
-                censored_code: Some(3.0),
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
-                status_codes: None,
+                status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                    event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+                    censored: Some(curvebook_doc::SurvivalStatusCode::Number(3.0)),
+                }),
             }),
         )
         .unwrap();

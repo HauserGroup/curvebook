@@ -7,10 +7,9 @@ use curvebook_chart::advisory::{
 };
 use curvebook_chart::{ChartWarningSeverity, compile_graph};
 use curvebook_doc::{
-    AxisSegment, AxisSpec, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle, DataSheet, FigureStyleProfile, GraphSheet,
-    GraphicalDataObject, LegendMode, LineConnectionKind, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout,
-    PartsOfWholeTable, ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole,
-    WhiskerMethod, XyTable,
+    AxisSegment, AxisSpec, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle, DataSheet, GraphSheet, GraphicalDataObject,
+    LegendMode, LineConnectionKind, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout, PartsOfWholeTable,
+    ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, WhiskerMethod, XyTable,
 };
 use curvebook_math::AxisScale;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerFillMode, PaletteId, Rgba8};
@@ -66,16 +65,11 @@ fn direct_labels_nudge_vertically_when_endpoints_collide() {
 }
 
 #[test]
-fn direct_labels_fall_back_to_legend_when_canvas_too_short_or_legacy_or_out_of_range() {
+fn direct_labels_fall_back_to_legend_when_canvas_too_short_or_out_of_range() {
     let (doc, mut short_graph) = make_xy_line_doc(4, &[10.0, 10.0, 10.0, 10.0]);
     short_graph.spec.canvas_size_pt = SizePt::new(252.0, 60.0);
     let short_scene = compile_graph(&short_graph, &doc).expect("compile short");
     assert!(short_scene.direct_labels.is_empty(), "expected fallback to legend on tight vertical space");
-
-    let (doc_leg, mut leg_graph) = make_xy_line_doc(3, &[10.0, 20.0, 30.0]);
-    leg_graph.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let leg_scene = compile_graph(&leg_graph, &doc_leg).expect("compile legacy");
-    assert!(leg_scene.direct_labels.is_empty(), "LegacyV1 must keep legend-only per F2.11");
 
     let (doc_lo, mut lo_graph) = make_xy_line_doc(3, &[10.0, 20.0, 30.0]);
     lo_graph.spec.legend.mode = LegendMode::LegendOnly;
@@ -491,8 +485,7 @@ fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_
     let sc_dismissed = compile_graph(&gr_dismissed, &doc_amt).expect("compile dismissed");
     assert!(!sc_dismissed.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
 
-    // VP3.2 + F2.11: Linear-axis explicitly declared ratio anchors at 1; Denominator and % of control anchor at 0;
-    // LegacyV1 filled-area XY graph keeps its stored/data Y range instead of pulling down to 0 or 1.
+    // VP3.2: Linear-axis explicitly declared ratio anchors at 1; Denominator and % of control anchor at 0.
     let (doc_ratio, mut gr_ratio) = make_column_bar_doc(&[1.4, 2.0, 2.8], Some(ratio_study_declaration()));
     gr_ratio.spec.y_axis = AxisSpec::linear("Fold change");
     let sc_ratio = compile_graph(&gr_ratio, &doc_ratio).expect("compile linear ratio bar");
@@ -503,34 +496,6 @@ fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_
             .any(|p| matches!(p, curvebook_chart::ScenePrimitive::Text(t) if t.rich.plain_text() == "1" || t.rich.plain_text() == "1.0")),
         "linear-axis declared ratio bar should include baseline tick 1"
     );
-    let mut xy_area = curvebook_doc::XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
-    for (r, (x, y)) in [(1.0, 10.0), (2.0, 12.0), (3.0, 14.0)].into_iter().enumerate() {
-        xy_area.x_cells[r][0] = Cell::number(x);
-        xy_area.data_sets[0].cells[r][0] = Cell::number(y);
-    }
-    let mut doc_area = ProjectDocument::default();
-    let ds_area = DataSheet::new(SheetId::new("xy-area"), "Area", TableArchetype::Xy(xy_area)).expect("ds");
-    let mut gr_area = GraphSheet::new_uninitialized_for_data(SheetId::new("g-area"), &ds_area).expect("gr");
-    gr_area.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    gr_area.spec.series[0].gdo = curvebook_doc::GraphicalDataObject::ScatterAndLine {
-        marker: None,
-        line: Some(ConnectingLineStyle {
-            kind: LineConnectionKind::PointToPoint,
-            color: curvebook_palette::Rgba8::rgb(10, 20, 30),
-            stroke_width_pt: 1.0,
-            dash_style: LineDashStyle::Solid,
-        }),
-        area_fill: Some(curvebook_doc::AreaFillSpec { fill_color: curvebook_palette::Rgba8::rgba(10, 20, 30, 80), baseline_y: 0.0 }),
-        replicate_lines: curvebook_doc::ReplicateLineMode::default(),
-    };
-    doc_area.add_data_sheet(ds_area).expect("add");
-    doc_area.add_graph_sheet(gr_area.clone()).expect("add");
-    let sc_area = compile_graph(&gr_area, &doc_area).expect("compile legacy area");
-    let area_has_zero_tick = sc_area
-        .primitives
-        .iter()
-        .any(|p| matches!(p, curvebook_chart::ScenePrimitive::Text(t) if t.rich.plain_text() == "0" && t.anchor_pt.x < sc_area.plot_rect_pt.x));
-    assert!(!area_has_zero_tick, "LegacyV1 area graph must preserve its Y range instead of anchoring to 0");
 
     // 3. Declared ratio bars: manual 2-10 hides baseline 1; manual 0.5-4.0 shows baseline 1 cleanly.
     let (doc_ratio, mut gr_ratio) = make_column_bar_doc(&[1.5, 2.5, 3.0], Some(ratio_study_declaration()));
@@ -563,15 +528,14 @@ fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_
     let sc_log_ratio = compile_graph(&gr_log_ratio, &doc_log_ratio).expect("compile log with ratio");
     assert!(!sc_log_ratio.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
 
-    // 5. Direct resolver checks (including legacy negative range preservation).
-    let ax_10_60 = curvebook_chart::xy::SegmentedAxis::build_with_legacy_v1_mode(
+    // 5. Direct resolver checks (including negative range preservation).
+    let ax_10_60 = curvebook_chart::xy::SegmentedAxis::build(
         &gr_amt.spec.y_axis,
         curvebook_chart::scales::AxisOrientation::Vertical,
         (200.0, 20.0),
         &[20.0, 50.0],
         false,
         0.0,
-        false,
     );
     assert_eq!(resolve_bar_baseline(&ax_10_60), 10.0);
     assert_eq!(resolve_quantity_baseline(&ax_10_60, false), 10.0);
@@ -579,14 +543,13 @@ fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_
     let mut neg_spec = AxisSpec::linear("Neg");
     neg_spec.segments[0].min = Some(-100.0);
     neg_spec.segments[0].max = Some(-50.0);
-    let ax_neg = curvebook_chart::xy::SegmentedAxis::build_with_legacy_v1_mode(
+    let ax_neg = curvebook_chart::xy::SegmentedAxis::build(
         &neg_spec,
         curvebook_chart::scales::AxisOrientation::Vertical,
         (200.0, 20.0),
         &[-100.0, -50.0],
         false,
         0.0,
-        true,
     );
     assert_eq!(resolve_bar_baseline(&ax_neg), -50.0);
     assert_eq!(hidden_bar_baseline(&ax_neg, false), Some(0.0));
@@ -753,8 +716,6 @@ fn km_graph_supports_fraction_cumulative_event_orientation() -> crate::common::T
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         status_codes: None,
         treat_other_as: Default::default(),
         ratio_median_ci: false,

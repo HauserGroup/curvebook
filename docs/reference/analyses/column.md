@@ -20,9 +20,9 @@ Available test families include:
 
 Optional statistical modules:
 
-- **Effect sizes:** Cohen's $d$, Hedges' $g$, Glass's $\Delta$ (with noncentral-*t* CIs), and $R^2$ ($\eta^2$) for unpaired parametric tests; $d_z$ and $g_z$ for paired *t* tests; rank-biserial $r$ and Cliff's $\delta$ for Mann–Whitney; rank-biserial $r$ for Wilcoxon; and stochastic superiority $\hat{p} = P(A < B) + \frac{1}{2}P(A = B)$ with CI for Brunner–Munzel.
+- **Effect sizes:** Cohen's $d_s$ and Hedges' $g_s$ (pooled SD standardiser), Glass's $\Delta$ (control-group SD, with noncentral-*t* CIs), and $R^2$ ($\eta^2$) for unpaired parametric tests; $d_z$ and $g_z$ (SD of paired differences) for paired *t* tests; rank-biserial $r$ and Cliff's $\delta$ for Mann–Whitney; rank-biserial $r$ for Wilcoxon; and stochastic superiority $\hat{p} = P(A < B) + \frac{1}{2}P(A = B)$ with CI for Brunner–Munzel.
 - **TOST equivalence testing:** Two One-Sided Tests against raw or standardized equivalence bounds for unpaired, Welch, paired, and one-sample *t* tests.
-- **Bootstrap confidence intervals:** Deterministic BCa or percentile bootstrap CIs on raw two-group observations for mean difference, median difference, Hedges' $g$ / $g_z$, and (unpaired) Cliff's $\delta$.
+- **Bootstrap confidence intervals:** Deterministic BCa or percentile bootstrap CIs on raw two-group observations for mean difference, median difference, Hedges' $g_s$ / $g_z$, and (unpaired) Cliff's $\delta$.
 - **JZS Bayes factors:** Two-sided Jeffreys–Zellner–Siow Bayes factors ($\text{BF}_{10}$, $\text{BF}_{01}$, $\log_{10}(\text{BF}_{10})$) with Cauchy prior scale $r$ (default $\sqrt{2}/2$, presets $1$ and $\sqrt{2}$) and a robustness sweep across $r \in [0.1, 2.0]$ for one-sample, paired, and pooled unpaired Student *t* tests (including log-scale tests).
 
 ### Reported outputs & interpretation
@@ -64,7 +64,7 @@ See [Analysis Registry: `two-group-comparison`](../registry/tables.html#analysis
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `t_test` or `welch_t` (Welch's *t*, default), `unpaired_t` / `unpaired_t_test` / `student_t` (pooled Student's *t*), `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `yuen_t`, `paired_yuen_t`, `shift_function`, `mann_whitney`, `brunner_munzel`, `wilcoxon`, `wilcoxon_matched_pairs`, `kolmogorov_smirnov`, `ks`, `ks_two_sample`, `paired_sign_test`, `sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
-- **Key options:** `two_tailed` (default `true`), `alternative` (`two_sided`, `greater`, `less`), `permutation_p`, `permutation_count` (`100..=100_000`, default `10_000`), `permutation_seed`, `compute_effect_sizes` (default `true`), `multiplicity` (defaults to `holm_bonferroni` for new multi-column one-sample tests), `mv_group_column`, `mv_response_column`, `hypothetical`, `equivalence` (`{ "lower", "upper", "unit": "raw" | "standardized" }`), `bootstrap_ci`, and `bayes_factor` (`true` or `{ "prior_scale_r": 0.7071 }`).
+- **Key options:** `two_tailed` (default `true`), `alternative` (`two_sided`, `greater`, `less`), `permutation_p`, `permutation_count` (`100..=100_000`, default `10_000`), `permutation_seed`, `compute_effect_sizes` (default `true`), `multiplicity` (defaults to `holm_bonferroni` for new multi-column one-sample tests), `mv_group_column`, `mv_response_column`, `hypothetical`, `equivalence` (`{ "lower", "upper", "unit": "raw" | "standardized", "reason": "<optional>" }`), `bootstrap_ci`, and `bayes_factor` (`true` or `{ "prior_scale_r": 0.7071 }`).
 - **Full wire schema:** See [Analysis Registry: `two-group-comparison`](../registry/tables.html#analysis-kind-two-group-comparison) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
@@ -146,7 +146,7 @@ See [Analysis Registry: `nested-comparison`](../registry/tables.html#analysis-ki
 
 ### Assumptions, diagnostics & edge cases
 
-- **Clustering & boundaries:** The checklist reports the subcluster ICC (passing when $\text{ICC} > 0.05$) and flags REML variance components that hit a zero or search boundary.
+- **Clustering & boundaries:** The checklist reports the subcluster ICC (informational when $\text{ICC} > 0.05$, noting minimal clustering when $\text{ICC} \le 0.05$) and flags REML variance components that hit a zero or search boundary.
 - **Unbalanced designs:** REML models unequal technical replicate counts per subcluster and unequal subcluster counts per group directly without unweighted pooling. Non-numeric and excluded cells are ignored.
 
 ### Defaults {#nested-defaults}
@@ -220,13 +220,13 @@ See [Analysis Registry: `bland-altman`](../registry/tables.html#analysis-kind-bl
 
 ### Overview & when to use
 
-Use ROC curve analysis to evaluate the diagnostic discrimination of a continuous marker between negative controls and positive cases. Open it from **Analyze › Analyze…** under **Column**. It computes the empirical trapezoidal area under the curve (AUC), standard error, confidence interval, *P* value against $\text{AUC} = 0.5$, the optimal cutoff maximizing Youden's $J$, and a full threshold table. It works with **Column** and **Multiple Variables** tables.
+Use ROC curve analysis to evaluate the diagnostic discrimination of a continuous marker between negative controls and positive cases. Open it from **Analyze › Analyze…** under **Column**. It computes the empirical trapezoidal area under the curve (AUC), standard error, confidence interval, *P* value against $\text{AUC} = 0.5$, an optional pre-specified cutpoint evaluation, a data-driven exploratory cutpoint maximizing Youden's $J$ (subject to in-sample optimism bias; Ewald 2006), and a full threshold table. It works with **Column** and **Multiple Variables** tables.
 
 Choose DeLong's nonparametric structural-components variance (default), Hanley–McNeil's exponential approximation, or Newcombe's Method 5 score-type confidence interval and score test.
 
 ### Reported outputs & interpretation
 
-- **Summary:** AUC, SE, confidence interval, *P* value against $\text{AUC} = 0.5$, and optimal cutoff with sensitivity, specificity, and maximum Youden's $J = \text{Sens} + \text{Spec} - 1$.
+- **Summary:** AUC, SE, confidence interval, *P* value against $\text{AUC} = 0.5$, pre-specified cutpoint metrics (when supplied), and the data-driven exploratory Youden's $J$ cutpoint ($J = \text{Sens} + \text{Spec} - 1$) with sensitivity and specificity (labeled exploratory due to optimism bias).
 - **Curve Coordinates:** Threshold table (Cutoff, Sensitivity, Specificity, $1 - \text{Specificity}$, Youden's $J$, PPV, NPV, LR+) and ROC curve coordinates for plotting.
 
 See [Analysis Registry: `roc-curve`](../registry/tables.html#analysis-kind-roc-curve) for the complete table and scalar catalog.
@@ -245,14 +245,14 @@ See [Analysis Registry: `roc-curve`](../registry/tables.html#analysis-kind-roc-c
 
 ### References & verification
 
-- **References:** DeLong, DeLong & Clarke-Pearson (1988); Hanley & McNeil (1982); Newcombe (2006); Youden (1950).
+- **References:** DeLong, DeLong & Clarke-Pearson (1988); Hanley & McNeil (1982); Newcombe (2006); Youden (1950); Ewald (2006).
 - **Verification:** Verified against R and published DeLong, Hanley–McNeil, and Newcombe benchmarks ([verification overview](../../evidence/overview.md)).
 
 <details>
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `roc`.
-- **Key options:** `ci_method` (`de_long` default, `hanley_mc_neil`, or `newcombe`).
+- **Key options:** `ci_method` (`de_long` default, `hanley_mc_neil`, or `newcombe`) and optional `prespecified_cutpoint`.
 - **Full wire schema:** See [Analysis Registry: `roc-curve`](../registry/tables.html#analysis-kind-roc-curve) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
@@ -263,18 +263,18 @@ See [Analysis Registry: `roc-curve`](../registry/tables.html#analysis-kind-roc-c
 
 ### Overview & when to use
 
-Use this analysis to test whether two or more groups have equal population variances. Open it from **Analyze › Analyze…** under **Column**. Median centering (the Brown–Forsythe test, default) is robust to skewed distributions; mean centering runs Levene's original test. It works with **Column** (raw replicates) and **Multiple Variables** tables.
+Use this analysis to test whether two or more groups have equal population variances. Open it from **Analyze › Analyze…** under **Column**. Median centering (the Brown–Forsythe test, default) is robust to skewed distributions; mean centering runs Levene's original test. It works with **Column** (raw replicates) and **Multiple Variables** tables. A non-rejecting variance test does not confirm equal variances and should not be used as a preliminary pretest to choose between Student's *t* and Welch's *t* (Welch's *t* and Welch's ANOVA are CurveBook's unpaired defaults).
 
 ### Reported outputs & interpretation
 
-- **Summary:** Method, center type, group count $k$, total $N$, $F$, numerator and denominator df ($k - 1$, $N - k$), *P* value, and decision at $\alpha$.
+- **Summary:** Method, center type, group count $k$, total $N$, $F$, numerator and denominator df ($k - 1$, $N - k$), and numeric *P* value.
 - **Descriptive Summary:** Per-group $n$, center, mean absolute deviation, and SD.
 
 See [Analysis Registry: `levene-test`](../registry/tables.html#analysis-kind-levene-test) for linkable scalar keys.
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics:** Reports the equal-variance decision, warns when any group has fewer than 5 values, notes skewness sensitivity under mean centering, and lists excluded or ignored cells.
+- **Checklist diagnostics:** Reports the variance-test result without confirming equal variances, warns when any group has fewer than 5 values, notes skewness sensitivity under mean centering, and lists excluded or ignored cells.
 - **Sample-size & variance limits:** Requires at least 2 groups, $n \ge 2$ per group, and raw (not pre-summarized) replicates. If absolute deviations have zero within-group spread (such as constant groups or all groups of size 2), the analysis returns a zero-variance error instead of an undefined $F$.
 
 ### Defaults {#levene-defaults}
@@ -346,13 +346,13 @@ See [Analysis Registry: `p-value-stack`](../registry/tables.html#analysis-kind-p
 
 ### Overview & when to use
 
-Use power analysis to plan sample sizes ($n_1, n_2, N$) before a study, calculate achieved statistical power ($1 - \beta$) for a fixed design, or determine the minimum detectable effect size. Open it from **Analyze › Analyze…** under **Column**. It works with every [table archetype](../tables.md#table-archetypes) and can link scalar inputs from an info sheet.
+Use power analysis prospectively to plan sample sizes ($n_1, n_2, N$) before a study, calculate design power ($1 - \beta$) for a fixed planned design, or determine the minimum detectable effect size. Power analysis is strictly for prospective planning—never for post-hoc power on an observed effect from a finished study; interpret completed studies with confidence intervals or TOST equivalence tests instead. Open it from **Analyze › Analyze…** under **Column**. It works with every [table archetype](../tables.md#table-archetypes) and can link scalar inputs from an info sheet.
 
 Supported design families are unpaired two-sample *t*, paired *t*, one-sample *t*, one-way ANOVA ($k \ge 2$ groups), two proportions (pooled-null/unpooled-alternative, unpooled, or Cohen's $h$, with optional continuity correction), correlation (Fisher *z*, Fisher *z* with *t* critical value, exact *t* transform, or conditional-slope *t*), chi-square ($\text{df}$), simple linear regression, and log-rank survival (Schoenfeld 1983 and Freedman 1982). Effects can be entered as standardized values ($d, d_z, f, h, w, r, R^2, f^2$, or hazard ratio) or raw inputs (means and SD, proportions $p_1, p_2$, or slope with $\sigma_x, \sigma_\varepsilon$). The interactive Power & Sample Size wizard starts with a blank effect size (preserving methodological defaults $\alpha = 0.05$ and $80\%$ power), prompts for an expected effect size before calculating, and clears the effect whenever switching to a family with a different effect measure.
 
 ### Reported outputs & interpretation
 
-- **Summary:** Design family, solve target, tail mode, $\alpha$, target and achieved power, standardized and raw effects, integer sample sizes ($n_1, n_2, N_{\text{total}}$), continuous sample size and power, denominator df, critical value, noncentrality $\lambda$, implied quantities ($p_2$, Cohen's $h$, $R^2$), and—for log-rank survival—the method, required events $D$, and pooled event probability.
+- **Summary:** Design family, solve target, tail mode, $\alpha$, target power and design power at rounded $n$, standardized and raw effects, integer sample sizes ($n_1, n_2, N_{\text{total}}$), continuous sample size and power, denominator df, critical value, noncentrality $\lambda$, implied quantities ($p_2$, Cohen's $h$, $R^2$), and—for log-rank survival—the method, required events $D$, and pooled event probability.
 - **Multiple Comparisons:** Sensitivity grid over $(\alpha, 1 - \beta, \text{effect})$.
 - **Curve Coordinates:** Power-versus-$N$ curve coordinates and an analyzable XY table for plotting.
 
@@ -360,7 +360,7 @@ See [Analysis Registry: `power-analysis`](../registry/tables.html#analysis-kind-
 
 ### Assumptions, diagnostics & edge cases
 
-- **Rounding & exactness:** Sample sizes are rounded up to whole subjects, so achieved power is usually slightly above the target. The summary reports both values and the continuous $n$. The checklist states which distribution or approximation was used.
+- **Rounding & exactness:** Sample sizes are rounded up to whole subjects, so power at rounded $n$ is usually slightly above the target. The summary reports both values and the continuous $n$. The checklist states which distribution or approximation was used.
 - **Numerical & input limits:** Uses tail-accurate noncentral $t$, $F$, and $\chi^2$ distributions with Brent–Dekker root finding. One-sided tests are disallowed for one-way ANOVA and chi-square. Solving for sample size fails when the effect is zero or $p_1 = p_2$. $R^2$ must lie in $[0, 1)$ and proportions in $[0, 1]$.
 
 ### Defaults {#power-defaults}

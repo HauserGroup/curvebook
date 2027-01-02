@@ -7,7 +7,7 @@
 //! 1. **No silent option drops or unknown nested keys (`Pitfall #37`, `DP1`):**
 //!    - Figure exports reject `crop_margin_pt` when `crop_to_content` is `false`/omitted.
 //!    - `export.docx` rejects `crop_to_content` / `crop_margin_pt` when `figure_sheet_ids` is empty.
-//!    - `table.exportCsv` on `ResultSheet` rejects unsupported `excluded_mode` / `include_column_titles: false`.
+//!    - `table.exportCsv` on `ResultSheet` rejects unsupported `excluded_mode` and honors `include_column_titles: false` by omitting the header row.
 //!    - `table.setStudyDesign` rejects unknown nested keys inside `study_design`.
 //!    - `analysis.run` rejects unknown nested keys inside `status_codes` and contradictory `status_codes` + `event_code`/`censored_code`.
 //!    - `graph.editCaption` rejects inapplicable parameters per `action` and does not push undo steps on no-op calls (`Pitfall #28`).
@@ -159,13 +159,16 @@ fn dp_guard_export_csv_on_result_sheet_rejects_inapplicable_datasheet_policies()
         }
     }
 
-    let res_titles = session.execute("table.exportCsv", json!({ "sheet_id": rs_id, "include_column_titles": false, "return_bytes": true }));
-    match res_titles {
-        Ok(_) => failures.push(format!("table.exportCsv silently accepted include_column_titles=false on ResultSheet `{rs_id}`")),
-        Err(e) if e.code != ErrorCode::BadInput => {
-            failures.push(format!("table.exportCsv returned {:?} instead of BadInput for include_column_titles=false", e.code));
-        }
-        Err(_) => {}
+    let with_titles = ok_cmd(&mut session, "table.exportCsv", json!({ "sheet_id": rs_id, "include_column_titles": true, "return_bytes": true }));
+    let without_titles = ok_cmd(&mut session, "table.exportCsv", json!({ "sheet_id": rs_id, "include_column_titles": false, "return_bytes": true }));
+    let csv_with = with_titles.payload["csv"].as_str().unwrap_or_default();
+    let csv_without = without_titles.payload["csv"].as_str().unwrap_or_default();
+    match csv_with.split_once('\n') {
+        Some((header, body)) if header.starts_with("result_id") && csv_without == body => {}
+        _ => failures.push(format!(
+            "table.exportCsv did not honor include_column_titles=false on ResultSheet `{rs_id}` (first line: {:?})",
+            csv_without.lines().next()
+        )),
     }
 
     assert!(failures.is_empty(), "CSV export design-principle failures:\n{}", failures.join("\n"));

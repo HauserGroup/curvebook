@@ -166,13 +166,13 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA (equal variances)",
             OneWayMethod::WelchAnova => "Welch's ANOVA",
             OneWayMethod::BrownForsytheAndWelch => "Brown\u{2013}Forsythe and Welch ANOVA",
-            OneWayMethod::RepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
+            OneWayMethod::RepeatedMeasures if reml_active => match (a.residual_covariance, a.df_method) {
                 (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
                 (ResidualCovariance::Ar1, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (AR(1), Satterthwaite)",
                 (_, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::RepeatedMeasures { .. } => match a.effective_sphericity_correction() {
+            OneWayMethod::RepeatedMeasures => match a.effective_sphericity_correction() {
                 curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => "Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser",
                 curvebook_doc::RmSphericityCorrection::HuynhFeldt => "Repeated-measures one-way ANOVA + Huynh\u{2013}Feldt",
                 curvebook_doc::RmSphericityCorrection::None => "Repeated-measures one-way ANOVA (Sphericity assumed)",
@@ -182,20 +182,20 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA (equal variances)",
             OneWayMethod::LognormalWelch => "Lognormal Welch's ANOVA",
             OneWayMethod::LognormalWelchBf => "Lognormal Brown\u{2013}Forsythe and Welch ANOVA",
-            OneWayMethod::LognormalRepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
+            OneWayMethod::LognormalRepeatedMeasures if reml_active => match (a.residual_covariance, a.df_method) {
                 (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
                 (ResidualCovariance::Ar1, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (AR(1), Satterthwaite)",
                 (_, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::LognormalRepeatedMeasures { .. } => match a.effective_sphericity_correction() {
+            OneWayMethod::LognormalRepeatedMeasures => match a.effective_sphericity_correction() {
                 curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
                 curvebook_doc::RmSphericityCorrection::HuynhFeldt => "Lognormal RM one-way ANOVA + Huynh\u{2013}Feldt",
                 curvebook_doc::RmSphericityCorrection::None => "Lognormal RM one-way ANOVA (Sphericity assumed)",
             },
             OneWayMethod::TrimmedMeansAnova => "Trimmed-means one-way ANOVA",
         };
-        if matches!(a.method, OneWayMethod::RepeatedMeasures { .. })
+        if matches!(a.method, OneWayMethod::RepeatedMeasures)
             && a.effective_sphericity_correction() == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
             && !reml_active
             && a.multiplicity.method == MultiplicityMethod::TukeyHsd
@@ -531,7 +531,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
         OneWayMethod::BrownForsytheAndWelch => {
             "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD."
         }
-        OneWayMethod::RepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures => {
             "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
         }
         OneWayMethod::KruskalWallis => {
@@ -547,7 +547,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
         OneWayMethod::LognormalWelchBf => {
             "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances."
         }
-        OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::LognormalRepeatedMeasures => {
             "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
         }
         OneWayMethod::TrimmedMeansAnova => {
