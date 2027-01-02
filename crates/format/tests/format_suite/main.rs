@@ -19,6 +19,7 @@ mod pzfx_interop_defects;
 mod recovery_and_interop_parity;
 mod recovery_and_unpacked;
 mod release_compat;
+mod save_and_reopen_guard;
 mod schema_and_migrations;
 mod schemas_doc_parity;
 mod unpacked_and_pzfx_budget;
