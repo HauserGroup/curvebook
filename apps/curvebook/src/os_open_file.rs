@@ -265,16 +265,9 @@ pub fn clear_os_open_file_repaint_ctx() {
     }
 }
 
-/// Canonical entry point for macOS `NSApplicationDelegate` open-document callbacks
-/// (`application:openURLs:`, `application:openFile:`, `application:openFiles:`) (`R30.4` / `CB-183`).
-///
-/// # Native macOS Delegate Binding Note (`#![forbid(unsafe_code)]`)
-/// `winit 0.30.13` and `eframe 0.37` do not install an `NSApplicationDelegate` for open-document
-/// AppleEvents, and registering an `objc2` `NSApplicationDelegate` subclass (`define_class!` +
-/// `unsafe impl NSApplicationDelegate`) requires `unsafe`, which is forbidden workspace-wide by
-/// `AGENTS.md` (`#![forbid(unsafe_code)]`). Until an upstream safe crate/winit hook is available
-/// or an explicit maintainer FFI exception is approved for macOS, this function provides the
-/// complete, tested intake seam into the cold-launch startup queue and warm-launch window router.
+/// Canonical entry point for macOS open-document callbacks (`kAEOpenDocuments` / `'odoc'` via
+/// [`crate::macos_apple_events::MacOsAppleEventBridge`], or future `NSApplicationDelegate`
+/// `application:openURLs:` / `application:openFile:` hooks) (`R30.4` / `R30.9` / `CB-183`).
 pub fn handle_macos_delegate_open_urls<'a, I: IntoIterator<Item = &'a str>>(urls: I) -> usize {
     enqueue_os_open_file_urls(urls)
 }

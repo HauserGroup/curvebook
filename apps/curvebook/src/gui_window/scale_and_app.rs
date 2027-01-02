@@ -961,6 +961,7 @@ pub fn run_native_desktop_with_control_and_presentation(
 /// `eframe::run_native` fails before constructing the app (before any blocking error dialog).
 struct PendingLaunchGuards {
     single_instance: Option<crate::single_instance::PrimaryInstanceGuard>,
+    macos_apple_events: Option<crate::macos_apple_events::MacOsAppleEventBridge>,
     first_frame_guard: Option<super::gpu_startup::FirstFrameHangGuard>,
     live_control_server: Option<Box<dyn std::any::Any + Send>>,
 }
@@ -1077,8 +1078,13 @@ pub fn run_native_desktop_with_guards(
     let window_hidden = Arc::new(AtomicBool::new(false));
     let first_frame_guard =
         super::gpu_startup::FirstFrameHangGuard::spawn(Arc::clone(&gpu_sentinel), Arc::clone(&first_frame_seq), Arc::clone(&window_hidden));
-    let pending_guards =
-        PendingLaunchGuards { single_instance: guards.single_instance, first_frame_guard, live_control_server: guards.live_control_server };
+    let macos_apple_events = crate::macos_apple_events::MacOsAppleEventBridge::install();
+    let pending_guards = PendingLaunchGuards {
+        single_instance: guards.single_instance,
+        macos_apple_events,
+        first_frame_guard,
+        live_control_server: guards.live_control_server,
+    };
     let device_lost_recovered_flag = Arc::new(AtomicBool::new(false));
     let app_device_lost_flag = Arc::clone(&device_lost_recovered_flag);
     let app_sentinel = Arc::clone(&gpu_sentinel);
@@ -1089,7 +1095,7 @@ pub fn run_native_desktop_with_guards(
         "CurveBook",
         native_options,
         Box::new(move |cc| {
-            let PendingLaunchGuards { single_instance, first_frame_guard, live_control_server } = pending_guards;
+            let PendingLaunchGuards { single_instance, macos_apple_events, first_frame_guard, live_control_server } = pending_guards;
             if let Ok(mut guard) = surface_repaint_ctx.lock() {
                 *guard = Some(cc.egui_ctx.clone());
             }
@@ -1120,6 +1126,7 @@ pub fn run_native_desktop_with_guards(
                 .with_gpu_startup_sentinel(app_sentinel)
                 .with_first_frame_trackers(app_first_frame_seq, app_window_hidden)
                 .with_single_instance_guard(single_instance)
+                .with_macos_apple_events(macos_apple_events)
                 .with_first_frame_guard(first_frame_guard)
                 .with_live_control_guards(live_control_server)
                 .with_hang_watchdog(hang_watchdog, prior_hang_notice)

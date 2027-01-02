@@ -685,7 +685,6 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     }
 
     for ds in &mut out.data_sheets {
-        let was_frozen = ds.frozen;
         let notes = ds.floating_notes.clone();
         let mut linked = ds.linked_regions.clone();
         // Strip external file links so shared `.cbtemplate` archives never leak host paths.
@@ -703,7 +702,8 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
             override_subcolumn_mode: None,
         };
         let mut clean = ds.clone_structure(ds.id.clone(), &opts)?;
-        clean.frozen = was_frozen;
+        // Never leak a donor's frozen lock into empty template data tables.
+        clean.frozen = false;
         clean.floating_notes = notes;
         clean.linked_regions = linked;
         clean.exclusion_notes.clear();

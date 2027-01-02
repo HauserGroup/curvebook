@@ -526,6 +526,30 @@ impl DesktopWindowSession {
         Ok(id)
     }
 
+    /// Execute `graph.insertImage` or `layout.insertImage` for an already-resolved target sheet and file path.
+    pub(super) fn execute_insert_image_at_path(
+        &mut self,
+        command_id: &str,
+        target_sheet_id: &curvebook_doc::SheetId,
+        path: &Path,
+    ) -> Result<CommandOutcome, DesktopHostError> {
+        let path_str = path.to_string_lossy().into_owned();
+        let img_cmd = if command_id == "graph.insertImage" {
+            curvebook_engine::EngineCommand::GraphInsertImage(curvebook_engine::cmd::graph::GraphInsertImageParams {
+                sheet_id: target_sheet_id.as_str().to_owned(),
+                path: Some(path_str),
+                ..Default::default()
+            })
+        } else {
+            curvebook_engine::EngineCommand::LayoutInsertImage(curvebook_engine::cmd::layout::LayoutInsertImageParams {
+                sheet_id: target_sheet_id.as_str().to_owned(),
+                path: Some(path_str),
+                ..Default::default()
+            })
+        };
+        self.execute_typed_and_journal(img_cmd)
+    }
+
     /// Whether any grid inline cell/title editor is currently open (legacy or primary/secondary egui).
     #[must_use]
     pub(crate) fn has_open_grid_inline_edit(&self) -> bool {

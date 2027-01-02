@@ -165,6 +165,20 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
                 cols.push(c);
             }
         }
+        AnalysisKind::Multivariate(mv) if !matches!(ds.archetype, TableArchetype::Xy(_)) => match mv {
+            MultivariateSpec::Pca { pcr_outcome_column: Some(c), .. } => {
+                if *c < total {
+                    cols.push(*c);
+                }
+            }
+            MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. } => {
+                if let Some(c) = response_column.filter(|&i| i < total) {
+                    cols.push(c);
+                }
+                cols.extend(predictor_columns.iter().copied().filter(|&i| i < total));
+            }
+            _ => {}
+        },
         // On FactorialAnova and Ancova, `multiplicity.effective_control_column()` indexes a factor/group
         // level rather than a table column; their MV table columns are already collected above.
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. })

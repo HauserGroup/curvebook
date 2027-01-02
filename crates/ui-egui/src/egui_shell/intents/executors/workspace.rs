@@ -209,6 +209,15 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::DismissReopenRollup => {
             app.egui_views.center_stage.reopen_rollup_dismissed = true;
         }
+        UiIntent::SnoozeExternalDefaultHandlerTip => {
+            app.egui_views.center_stage.external_default_handler_tip_armed = false;
+            app.egui_views.center_stage.external_default_handler_tip_at_open =
+                Some(app.egui_views.center_stage.external_scientific_open_count.saturating_add(5));
+        }
+        UiIntent::DismissExternalDefaultHandlerTip => {
+            app.egui_views.center_stage.external_default_handler_tip_armed = false;
+            app.egui_views.center_stage.external_default_handler_tip_at_open = None;
+        }
         UiIntent::DismissExternalFileChanged => {
             app.dismiss_external_file_changed_banner();
         }
@@ -231,6 +240,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         }
         UiIntent::OpenRepositoryUrl => {
             app.open_repository_url().map_err(EngineError::new)?;
+        }
+        UiIntent::OpenWindowsDefaultApps => {
+            app.open_windows_default_apps_settings().map_err(EngineError::new)?;
         }
         UiIntent::OpenHelpEmail => {
             app.open_help_email().map_err(EngineError::new)?;

@@ -117,6 +117,8 @@ pub(crate) fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Resul
         || app.saved_import_wizard_preset().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
+        || app.egui_views.center_stage.external_scientific_open_count > 0
+        || app.egui_views.center_stage.external_default_handler_tip_at_open != Some(2)
         || BOOL_PREF_SPECS.iter().any(|spec| (spec.get)(app) != spec.default)
     {
         return Ok(true);
@@ -276,6 +278,8 @@ struct PreferenceBaseline {
     import_wizard_preset_json: Option<serde_json::Value>,
     workspace_layout: WorkspaceLayoutPreferences,
     recent_items: curvebook_ui_egui::RecentItemsPreferences,
+    external_scientific_open_count: u32,
+    external_default_handler_tip_at_open: Option<u32>,
     bool_prefs: BTreeMap<&'static str, bool>,
 }
 
@@ -298,6 +302,8 @@ impl PreferenceBaseline {
             import_wizard_preset_json: app.saved_import_wizard_preset().and_then(|v| serde_json::to_value(v).ok()),
             workspace_layout: app.workspace_layout_preferences(),
             recent_items: app.recent_items().clone(),
+            external_scientific_open_count: app.egui_views.center_stage.external_scientific_open_count,
+            external_default_handler_tip_at_open: app.egui_views.center_stage.external_default_handler_tip_at_open,
             bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         }
     }
@@ -314,6 +320,8 @@ impl PreferenceBaseline {
             import_wizard_preset_json: None,
             workspace_layout: WorkspaceLayoutPreferences::default(),
             recent_items: curvebook_ui_egui::RecentItemsPreferences::default(),
+            external_scientific_open_count: 0,
+            external_default_handler_tip_at_open: Some(2),
             bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, spec.default)).collect(),
         }
     }
@@ -471,6 +479,8 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
         for (key, err) in load_bool_pref_specs(app, &prefs.extra) {
             eprintln!("curvebook preferences warning: ignoring invalid {key} in `{}`: {err}", paths.preferences_file.display());
         }
+        app.egui_views.center_stage.external_scientific_open_count = prefs.external_scientific_open_count;
+        app.egui_views.center_stage.external_default_handler_tip_at_open = prefs.external_default_handler_tip_at_open;
         if !prefs.shortcuts.is_empty() {
             let text = serde_json::to_string(&prefs.shortcuts).map_err(|err| err.to_string())?;
             return app.shortcuts.import_overrides_json(&text);
@@ -554,6 +564,14 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
     };
     write_recent_items_to_preferences_extra(&mut prefs.extra, &merged_recent);
     write_changed_bool_pref_specs(app, &baseline.bool_prefs, &mut prefs.extra);
+    let cur_open_count = app.egui_views.center_stage.external_scientific_open_count;
+    if cur_open_count != baseline.external_scientific_open_count {
+        prefs.external_scientific_open_count = prefs.external_scientific_open_count.max(cur_open_count);
+    }
+    let cur_tip_at = app.egui_views.center_stage.external_default_handler_tip_at_open;
+    if cur_tip_at != baseline.external_default_handler_tip_at_open {
+        prefs.external_default_handler_tip_at_open = cur_tip_at;
+    }
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
     record_preference_baseline(key, app, paths);
