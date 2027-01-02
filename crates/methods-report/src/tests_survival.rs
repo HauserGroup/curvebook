@@ -70,8 +70,6 @@ fn km_reference_sentence_needs_a_hazard_ratio_it_directs() -> Result<(), Box<dyn
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             status_codes: None,
             treat_other_as: Default::default(),
             ratio_median_ci: false,
