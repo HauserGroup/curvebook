@@ -1039,7 +1039,7 @@ fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(&str, &SimpleL
     }
 
     let multi_ds = fits.len() > 1;
-    let mut headers = vec!["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile"];
+    let mut headers = vec!["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile", "X"];
     if multi_ds {
         headers.push("Data Set");
     }
@@ -1052,7 +1052,15 @@ fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(&str, &SimpleL
             let row_lbl = if multi_ds { format!("{lbl} #{obs}") } else { format!("Obs {obs}") };
             let abs_res = if r.residual.is_finite() { r.residual.abs() } else { f64::NAN };
             let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
-            let mut cells = vec![num_cell(r.y), num_cell(r.predicted), num_cell(r.residual), num_cell(abs_res), count_cell(table_row), num_cell(qq)];
+            let mut cells = vec![
+                num_cell(r.y),
+                num_cell(r.predicted),
+                num_cell(r.residual),
+                num_cell(abs_res),
+                count_cell(table_row),
+                num_cell(qq),
+                num_cell(r.x),
+            ];
             if multi_ds {
                 cells.push(text_cell(*lbl));
             }

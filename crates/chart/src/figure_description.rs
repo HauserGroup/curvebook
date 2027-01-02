@@ -709,4 +709,32 @@ mod tests {
         assert_eq!(grp_vals.len(), 1, "must not emit SEM/N subcolumns: {grp_vals:?}");
         assert_eq!(grp_vals[0].y, Some(20.0));
     }
+
+    /// CB-2154: SD and N of a summary table are not Y observations.
+    #[test]
+    fn exact_values_of_a_summary_table_list_only_its_means() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, ContingencyTable};
+        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 1).expect("table");
+        table.subcolumn_mode = SubcolumnMode::MeanSdN;
+        table.data_sets[0].cells[0] = [10.0, 2.0, 6.0].map(Cell::number).to_vec();
+        table.data_sets[1].cells[0] = [14.0, 3.0, 7.0].map(Cell::number).to_vec();
+        let ds = DataSheet::new(SheetId::new("sum"), "Sum", TableArchetype::Column(table)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add");
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g"), &ds).expect("gs");
+        let listed: Vec<_> = collect_exact_values(&gs, &doc).iter().map(|v| v.y).collect();
+        assert_eq!(listed, [Some(10.0), Some(14.0)]);
+
+        // CB-2155: a table type without an exact-value list is not an empty figure.
+        let mut table = ContingencyTable::new(2, 2).expect("2x2");
+        for (i, cell) in table.data_sets.iter_mut().flat_map(|d| d.cells.iter_mut().flatten()).enumerate() {
+            *cell = Cell::number(5.0 + i as f64);
+        }
+        let counts = DataSheet::new(SheetId::new("counts"), "Counts", TableArchetype::Contingency(table)).expect("ds");
+        doc.add_data_sheet(counts.clone()).expect("add");
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g2"), &counts).expect("gs");
+        let scene = crate::compile_graph(&gs, &doc).expect("scene");
+        let description = FigureDescription::from_graph(&gs, &scene, &doc);
+        assert_eq!(description.empty_view_reason, None);
+    }
 }

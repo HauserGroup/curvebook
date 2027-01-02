@@ -622,3 +622,70 @@ fn contrast_forest_prefers_adjusted_p_over_preceding_unadjusted_p_for_labels_and
     assert!(!t_raw.iter().any(|t| t.contains("adj. P") && !t.contains("unadj. P")), "Raw P must not be mislabeled adj. P: {t_raw:?}");
     Ok(())
 }
+
+/// X position of each vertical line that runs the height of the plot: the "no effect" line.
+fn full_height_line_x(scene: &ChartScene) -> Vec<f64> {
+    use curvebook_chart::scene::PathCmd;
+    let plot = scene.plot_rect_pt;
+    let mut xs = Vec::new();
+    for p in &scene.primitives {
+        let ScenePrimitive::Path { path, stroke: Some(_), .. } = p else { continue };
+        if let [PathCmd::MoveTo(a), PathCmd::LineTo(b)] = path.commands.as_slice()
+            && (a.x - b.x).abs() < 1e-9
+            && (a.y - b.y).abs() > 0.9 * plot.height
+            && a.x > plot.x + 1.0
+            && a.x < plot.x + plot.width - 1.0
+        {
+            xs.push(a.x);
+        }
+    }
+    xs
+}
+
+#[test]
+fn a_ratio_forest_with_a_zero_estimate_keeps_its_no_effect_line_at_one() -> TestResult {
+    let (mut doc, mut gs) = forest_table_doc(&["A", "B", "No events"])?;
+    gs.spec.forest_show_pooled_diamond = false;
+    gs.spec.x_axis.title = String::from("Odds ratio");
+    let TableArchetype::Grouped(grp) = &mut doc.data_sheets[0].archetype else { panic!("grouped table") };
+    grp.data_sets[0].cells[2] = [0.0, 0.0, 3.0].map(Cell::number).to_vec();
+    let scene = compile_graph(&gs, &doc)?;
+    let (lo, hi) = scene.resolved_x_domain.expect("x domain");
+    let plot = scene.plot_rect_pt;
+    let values: Vec<f64> = full_height_line_x(&scene).iter().map(|x| lo + (x - plot.x) / plot.width * (hi - lo)).collect();
+    assert!(values.iter().any(|v| (v - 1.0).abs() < 0.01), "no line at 1: {values:?}");
+    assert!(values.iter().all(|v| v.abs() > 0.01), "a ratio has no null value at 0: {values:?}");
+    Ok(())
+}
+
+#[test]
+fn a_lognormal_contrast_forest_names_its_scale_and_draws_ratios_when_asked() -> TestResult {
+    use curvebook_doc::{CiBound, MultiplicityMethod};
+    let ln2 = std::f64::consts::LN_2;
+    let (mut doc, mut gs, _) = contrast_family_doc(
+        MultiplicityMethod::TukeyHsd,
+        "Log Mean Diff.",
+        Some("95% Simultaneous CI of Diff."),
+        "Adjusted P",
+        vec![("B vs. A", Some(ln2), Some((0.1, 1.3)), Some(0.01), true), ("C vs. A", Some(-ln2), Some((-1.3, -0.1)), Some(0.02), true)],
+        false,
+    )?;
+    let mut tabs = doc.result_sheets[0].tabs.to_vec();
+    let tab = &mut tabs[0];
+    tab.column_headers.extend([String::from("Geometric Mean Ratio (A / B)"), String::from("95% Simultaneous CI of Ratio")]);
+    for (row, (ratio, lower, upper)) in tab.rows.iter_mut().zip([(2.0, 1.105, 3.669), (0.5, 0.2725, 0.905)]) {
+        row.push(ResultCell::Number { value: ratio, prefix: None, units: None });
+        row.push(ResultCell::ConfidenceInterval { lower: CiBound::Finite(lower), upper: CiBound::Finite(upper) });
+    }
+    doc.result_sheets[0].tabs = tabs.into();
+    let scene = compile_graph(&gs, &doc)?;
+    let texts = plain_texts(&scene);
+    assert!(texts.iter().any(|t| t.starts_with("Difference of ln Means")), "the ln scale is not named: {texts:?}");
+    assert!(scene.resolved_x_domain.expect("x domain").0 < 0.0);
+
+    gs.spec.forest_ratio_scale = Some(true);
+    let scene = compile_graph(&gs, &doc)?;
+    let (lo, hi) = scene.resolved_x_domain.expect("x domain");
+    assert!(lo > 0.0 && lo <= 0.2725 && hi >= 3.669, "the ratios must be drawn, not their logarithms: ({lo}, {hi})");
+    Ok(())
+}
