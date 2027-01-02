@@ -23,9 +23,9 @@ use serde_json::{Value, json};
 use super::DesktopHostError;
 
 use super::file_ops::{
-    IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, LoadedPathPayload, OPEN_BLOCKED_BY_DIALOG_MESSAGE, classify_and_load_path,
-    drop_import_mode_command_for_path, interchange_import_command_for_extension, is_unpacked_project_target, open_import_mode_prompt_if_needed,
-    session_from_loaded_project,
+    IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, LoadedPathPayload, NATIVE_IMAGE_FILE_EXTENSIONS, OPEN_BLOCKED_BY_DIALOG_MESSAGE,
+    classify_and_load_path, drop_import_mode_command_for_path, interchange_import_command_for_extension, is_unpacked_project_target,
+    open_import_mode_prompt_if_needed, session_from_loaded_project,
 };
 use super::kept_recovery::{dir_snapshot_holds_work, remove_kept_recovery_metadata_best_effort};
 use super::recovery::{
@@ -925,6 +925,14 @@ impl DesktopHostRuntime {
         if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
             return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "file.focused_existing_window");
         }
+        if !is_unpacked_project_target(&resolved_path)
+            && resolved_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| NATIVE_IMAGE_FILE_EXTENSIONS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+        {
+            return self.handle_image_file_dropped(window_id, &resolved_path);
+        }
         if !is_unpacked_project_target(&resolved_path) && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some() {
             return self.handle_spreadsheet_import_request(
                 window_id,
@@ -952,6 +960,24 @@ impl DesktopHostRuntime {
             }
         }
         self.open_path_in_window(window_id, resolved_path)
+    }
+
+    fn handle_image_file_dropped(&mut self, window_id: DesktopWindowId, resolved_path: &Path) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let command_id = {
+            let win = self.window(window_id)?;
+            if win.stage_is_blocked_by_modal_or_overlay() {
+                return Err(DesktopHostError::InvalidInput(String::from("Switch to a Graph or Page Layout to drop an image.")));
+            }
+            let doc = win.app().document();
+            match win.focused_visible_sheet_id() {
+                Some(id) if doc.graph_sheet(&id).is_some() => "graph.insertImage",
+                Some(id) if doc.layout_sheet(&id).is_some() => "layout.insertImage",
+                _ => return Err(DesktopHostError::InvalidInput(String::from("Switch to a Graph or Page Layout to drop an image."))),
+            }
+        };
+        let target_sheet_id = self.window(window_id)?.resolve_insert_image_target(command_id, None)?;
+        let outcome = self.window_mut(window_id)?.execute_insert_image_at_path(command_id, &target_sheet_id, resolved_path)?;
+        Ok(DesktopEventOutcome::command(window_id, format!("file.dropped_inserted_image:{command_id}"), command_id, Some(outcome.payload)))
     }
 
     /// Open `path` into `window_id`, opening directly in a new window when `--new-instance` is set

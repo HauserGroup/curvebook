@@ -973,3 +973,137 @@ fn issue_647_reopen_prompt_open_in_new_window_opens_second_window() -> Result<()
     assert_eq!(h.ui_app(w1)?.canvas_dialogs.active_dialog, ActiveDialog::None, "reopen prompt must close on original window");
     Ok(())
 }
+
+fn write_tiny_png_fixture(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = curvebook_render::png::encode_png(&curvebook_render::RasterImage {
+        width_px: 8,
+        height_px: 6,
+        dpi: 96,
+        rgba: [32, 110, 210, 255].repeat(8 * 6),
+    })?;
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
+fn seed_data_graph_layout_window(rt: &mut DesktopHostRuntime) -> Result<DesktopWindowId, Box<dyn std::error::Error>> {
+    let wid = rt.open_window(None, ViewportMetrics::new(1120.0, 720.0, 1.0))?;
+    for (cmd_id, params) in [
+        ("sheet.createData", json!({ "sheet_id": "d-img", "title": "Drop Data", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false })),
+        ("graph.create", json!({ "sheet_id": "g-img", "data_sheet_id": "d-img", "kind": "xy" })),
+        ("layout.create", json!({ "sheet_id": "l-img", "title": "Drop Layout" })),
+    ] {
+        rt.window_mut(wid)?.execute_and_journal(cmd_id, params)?;
+    }
+    Ok(wid)
+}
+
+#[test]
+fn desktop_drop_image_on_graph_sheet_inserts_image_and_supports_undo() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb-dnd-img-graph")?;
+    let png_path = tmp.child("panel.png");
+    write_tiny_png_fixture(&png_path)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = seed_data_graph_layout_window(&mut rt)?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "g-img" }))?;
+
+    let out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: png_path })?;
+    assert!(out.handled);
+    assert_eq!(out.command_id.as_deref(), Some("graph.insertImage"));
+    assert_eq!(out.action, "file.dropped_inserted_image:graph.insertImage");
+    let graph = rt.window(wid)?.app().document().graph_sheet(&SheetId::new("g-img")).ok_or("missing g-img")?;
+    assert!(
+        graph.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })),
+        "dropping a PNG onto an active GraphSheet must insert an EmbeddedImage annotation"
+    );
+
+    rt.window_mut(wid)?.execute_and_journal("edit.undo", json!({}))?;
+    let graph_after_undo = rt.window(wid)?.app().document().graph_sheet(&SheetId::new("g-img")).ok_or("missing g-img")?;
+    assert!(
+        !graph_after_undo.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })),
+        "undoing a dropped image must remove the EmbeddedImage annotation"
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_drop_image_on_layout_sheet_inserts_image() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb-dnd-img-layout")?;
+    let png_path = tmp.child("FIGURE.PNG");
+    write_tiny_png_fixture(&png_path)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = seed_data_graph_layout_window(&mut rt)?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "l-img" }))?;
+
+    let out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: png_path })?;
+    assert!(out.handled);
+    assert_eq!(out.command_id.as_deref(), Some("layout.insertImage"));
+    assert_eq!(out.action, "file.dropped_inserted_image:layout.insertImage");
+    let layout = rt.window(wid)?.app().document().layout_sheet(&SheetId::new("l-img")).ok_or("missing l-img")?;
+    assert!(
+        layout.spec.items.iter().any(|it| matches!(it, curvebook_doc::LayoutItem::EmbeddedImage { .. })),
+        "dropping an uppercase .PNG onto an active LayoutSheet must insert an EmbeddedImage item"
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_drop_image_on_data_sheet_shows_clear_notice() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb-dnd-img-data")?;
+    let png_path = tmp.child("blot.png");
+    write_tiny_png_fixture(&png_path)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = seed_data_graph_layout_window(&mut rt)?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "d-img" }))?;
+
+    let err = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: png_path.clone() }).unwrap_err().to_string();
+    assert_eq!(err, "Switch to a Graph or Page Layout to drop an image.");
+
+    // Also verify the native app surfaces the exact notice banner without touching the background GraphSheet.
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, wid, None), egui::vec2(1120.0, 720.0));
+    h.settle(2);
+    h.drop_files(&[png_path.as_path()]);
+    let notice = h.app.window_notice(wid).ok_or("expected error notice after dropping image on DataSheet")?;
+    assert_eq!(notice.message, "Switch to a Graph or Page Layout to drop an image.");
+    let graph = h.ui_app(wid)?.document().graph_sheet(&SheetId::new("g-img")).ok_or("missing g-img")?;
+    assert!(
+        !graph.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })),
+        "dropping an image on a DataSheet must not silently insert onto a background GraphSheet"
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_drop_image_refuses_frozen_sheet_overlays_and_modals() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb-dnd-img-refuse")?;
+    let png_path = tmp.child("gel.png");
+    write_tiny_png_fixture(&png_path)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = seed_data_graph_layout_window(&mut rt)?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.freeze", json!({ "sheet_id": "d-img" }))?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "d-img" }))?;
+    let frozen_err = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: png_path.clone() }).unwrap_err().to_string();
+    assert_eq!(frozen_err, "Switch to a Graph or Page Layout to drop an image.");
+
+    // Stage-hiding overlay (Gallery) and blocking modal (Preferences) must both refuse image drops on an active GraphSheet.
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "g-img" }))?;
+    rt.window_mut(wid)?.app_mut().nav.gallery.open = true;
+    let overlay_err = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: png_path.clone() }).unwrap_err().to_string();
+    assert_eq!(overlay_err, "Switch to a Graph or Page Layout to drop an image.");
+    rt.window_mut(wid)?.app_mut().nav.gallery.open = false;
+
+    rt.window_mut(wid)?.app_mut().egui_views.app_modals.preferences_open = true;
+    let modal_err = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: png_path }).unwrap_err().to_string();
+    assert!(modal_err.contains("dialog is open"), "expected modal block error, got: {modal_err}");
+    rt.window_mut(wid)?.app_mut().egui_views.app_modals.preferences_open = false;
+
+    let graph = rt.window(wid)?.app().document().graph_sheet(&SheetId::new("g-img")).ok_or("missing g-img")?;
+    assert!(
+        !graph.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })),
+        "refused drops must leave GraphSheet annotations untouched"
+    );
+    Ok(())
+}
