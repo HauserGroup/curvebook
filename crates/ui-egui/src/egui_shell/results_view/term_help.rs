@@ -6,7 +6,7 @@
 //! definition popover with a localized explanation, canonical literature citation, and an allowlisted
 //! `"Read full guide ↗"` online manual link.
 
-use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::ManualTopic;
 use crate::egui_shell::Tokens;
