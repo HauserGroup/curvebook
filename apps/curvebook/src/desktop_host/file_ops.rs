@@ -731,6 +731,7 @@ pub fn execute_native_import_at_path_with_params(
     }
     let source_label = path.file_name().and_then(|n| n.to_str()).unwrap_or(&path_str);
     win.app_mut().record_import_warnings(command, source_label, &outcome);
+    let _ = super::types::record_external_scientific_open_if_applicable(win.app_mut(), command);
     Ok(())
 }
 

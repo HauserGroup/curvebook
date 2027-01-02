@@ -26,6 +26,10 @@ pub struct DesktopPrefFingerprint {
     pub export_figure_default: Option<ExportFigureState>,
     /// Saved Import Wizard default preset (`R34.8`).
     pub import_wizard_preset: Option<ImportWizardSavedPreset>,
+    /// Number of `.prism`/`.pzfx` files opened in CurveBook (saturating).
+    pub external_scientific_open_count: u32,
+    /// Open count at which the default-handler tip may next appear (`None` = permanently dismissed).
+    pub external_default_handler_tip_at_open: Option<u32>,
 }
 
 /// Capture the current desktop preference fingerprint for `app`.
@@ -36,6 +40,40 @@ pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
         bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         export_figure_default: app.saved_export_figure_default().cloned(),
         import_wizard_preset: app.saved_import_wizard_preset().cloned(),
+        external_scientific_open_count: app.egui_views.center_stage.external_scientific_open_count,
+        external_default_handler_tip_at_open: app.egui_views.center_stage.external_default_handler_tip_at_open,
+    }
+}
+
+/// Record a `.prism`/`.pzfx` open in CurveBook (saturating counter) and arm the default-handler
+/// tip banner on macOS and Windows once `external_scientific_open_count` reaches the configured
+/// threshold (`Some(2)` initially, `+5` after "Remind me later", `None` after "Don't ask again").
+pub(crate) fn record_external_scientific_open_for_platform(app: &mut UiApp, command: &str, is_macos_or_windows: bool) -> bool {
+    if !matches!(command, "table.importPrism" | "table.importPzfx") {
+        return false;
+    }
+    let cs = &mut app.egui_views.center_stage;
+    cs.external_scientific_open_count = cs.external_scientific_open_count.saturating_add(1);
+    let count = cs.external_scientific_open_count;
+    if is_macos_or_windows && cs.external_default_handler_tip_at_open.is_some_and(|n| count >= n) {
+        cs.external_default_handler_tip_armed = true;
+    }
+    true
+}
+
+pub(crate) fn record_external_scientific_open_if_applicable(app: &mut UiApp, command: &str) -> bool {
+    record_external_scientific_open_for_platform(app, command, cfg!(any(target_os = "macos", target_os = "windows")))
+}
+
+pub(super) fn sync_external_default_handler_prefs(dst: &mut UiApp, src: &UiApp) {
+    let src_cs = &src.egui_views.center_stage;
+    let dst_cs = &mut dst.egui_views.center_stage;
+    dst_cs.external_scientific_open_count = dst_cs.external_scientific_open_count.max(src_cs.external_scientific_open_count);
+    if dst_cs.external_default_handler_tip_at_open != src_cs.external_default_handler_tip_at_open {
+        dst_cs.external_default_handler_tip_at_open = src_cs.external_default_handler_tip_at_open;
+        if dst_cs.external_default_handler_tip_at_open.is_none_or(|n| dst_cs.external_scientific_open_count < n) {
+            dst_cs.external_default_handler_tip_armed = false;
+        }
     }
 }
 

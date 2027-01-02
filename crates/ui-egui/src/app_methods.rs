@@ -297,21 +297,36 @@ impl UiApp {
         self.open_allowlisted_url(crate::os_integration::GITHUB_ISSUES_URL)
     }
 
+    /// Open Windows Settings → Apps → Default apps (`ms-settings:defaultapps`, exact-match allowlisted).
+    ///
+    /// # Errors
+    /// Returns [`UiError`] if the OS launcher fails.
+    pub fn open_windows_default_apps_settings(&mut self) -> Result<OsAdapterStatus, UiError> {
+        self.open_allowlisted_url_with_fallback(
+            crate::os_integration::WINDOWS_DEFAULT_APPS_URL,
+            "Could not open Windows Default Apps. Open Windows Settings → Apps → Default apps and choose CurveBook.",
+        )
+    }
+
     fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, UiError> {
+        let fallback = format!("Could not open browser. Visit {url}");
+        self.open_allowlisted_url_with_fallback(url, &fallback)
+    }
+
+    fn open_allowlisted_url_with_fallback(&mut self, url: &str, fallback: &str) -> Result<OsAdapterStatus, UiError> {
         let status = if !self.url_opener.is_custom && self.is_human_path_only() {
             validate_external_url(url).map_err(UiError::InvalidParam)?;
             OsAdapterStatus::unavailable("os-browser", "browser launch disabled under human_path_only without custom URL opener")
         } else {
             self.url_opener.opener.open_external_url(url).map_err(UiError::InvalidParam)?
         };
-        let fallback = format!("Could not open browser. Visit {url}");
         let url_key = NoticeKey::ExternalUrl(url.to_owned());
         if status.available {
-            if !self.canvas_dialogs.clear_notice_if_key(&url_key) && self.canvas_dialogs.status_banner.as_deref() == Some(fallback.as_str()) {
+            if !self.canvas_dialogs.clear_notice_if_key(&url_key) && self.canvas_dialogs.status_banner.as_deref() == Some(fallback) {
                 self.canvas_dialogs.clear_notice();
             }
         } else {
-            self.canvas_dialogs.publish_notice(NoticeSeverity::Error, fallback, None, Some(url_key));
+            self.canvas_dialogs.publish_notice(NoticeSeverity::Error, fallback.to_owned(), None, Some(url_key));
         }
         Ok(status)
     }
