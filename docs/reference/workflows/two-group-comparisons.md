@@ -47,19 +47,19 @@ Synthetic biomarker measurements (ng/mL, *n* = 8 per cohort). Notice the wider s
 
 <!-- Verified GUI path (step 2): human_wf_07_12::wf07_human_unpaired_student_and_welch_t_test_with_predicates -->
 
-Because **Treated** has wider variance than **Control**, Welch's *t*-test avoids assuming equal population variances. CurveBook selects it by default.
+CurveBook defaults to Welch's *t*-test for unpaired comparisons so you never have to assume equal population variances or gate test choice on a preliminary variance check.
 
 1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Two-Group and One-Sample Tests**, and click **OK**.
 2. CurveBook runs **Welch's t** with **Effect sizes (Cohen's d)** enabled automatically.
 3. *(Optional)* Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`) to inspect the active settings or switch to **Unpaired Student t (equal variances)**.
 
-**You should see:** Welch *t* = −6.90, two-tailed *P* < 0.0001, mean difference −7.15 ng/mL, Cohen's *d* = −3.45, and Hedges' *g* = −3.26.
+**You should see:** (*n* = 8 per cohort) **Mean difference** (Control minus Treated) = −7.15 ng/mL (95% CI: −9.50 to −4.80), **Hedges' $g_s$** = −3.26, **Cohen's $d_s$** = −3.45 (pooled-SD standardizer), Welch *t* = −6.90 (*df* ≈ 8.83), and two-tailed *P* < 0.0001.
 
 ### 3. Test outlier sensitivity with Mann–Whitney U {#tg-outlier}
 
 <!-- Verified GUI path (step 3): human_wf_07_12::wf09_human_mann_whitney_and_wilcoxon_rank_invariance -->
 
-A single extreme value can pull a mean-based *t*-test while leaving a rank test unchanged.
+A single extreme value can pull a mean-based *t*-test while leaving a rank test unchanged. Note that switching from Welch's *t*-test to Mann–Whitney *U* **changes the estimand** (from a difference in means to stochastic ordering / Hodges–Lehmann shift), and in a real study choosing a rank test *after* seeing an outlier is an exploratory sensitivity check rather than confirmatory inference.
 
 1. Open **Biomarker Two-Group Assay** and change the largest **Treated** value (24.5) to `60.0`. Notice the Welch *t*-test *P* value shifts immediately.
 2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), select **Mann–Whitney U**, and click **OK**.
@@ -83,12 +83,12 @@ A single extreme value can pull a mean-based *t*-test while leaving a rank test 
 ## Reading the results & exporting {#reading-results}
 
 - **Welch vs. Student's *t*:** Welch's *t*-test adjusts degrees of freedom for unequal variances and performs reliably even when variances happen to match.
-- **Effect sizes:** Report Hedges' *g* alongside the mean difference and 95% confidence interval, especially when sample sizes are small.
+- **Effect sizes:** Lead with the raw-unit mean difference and 95% confidence interval (with *n* per group), followed by bias-corrected **Hedges' $g_s$** (especially when *n* < 20) with its explicit pooled-SD subscript.
 - **Exporting:** From the results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the graph, choose **File › Export › Figure…**.
 
 ---
 
 ## What you learned & where next {#next}
 
-- You ran Welch's *t*-test with Hedges' *g* effect sizes, verified rank invariance under outliers with Mann–Whitney *U*, and plotted individual points alongside group summaries.
-- Next: compare three or more treatment arms in [One-way ANOVA with Tukey](one-way-anova-tukey-export.md), or review test assumptions in [Statistical analyses reference](../analyses.md).
+- You ran Welch's *t*-test with Hedges' $g_s$ effect sizes, explored rank invariance under outliers with Mann–Whitney *U*, and plotted individual points alongside group summaries.
+- Next: compare three or more treatment arms in [One-way and Welch ANOVA with multiple comparisons](one-way-anova-tukey-export.md), or review test assumptions in [Statistical analyses reference](../analyses.md).

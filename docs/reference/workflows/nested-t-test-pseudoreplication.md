@@ -46,7 +46,7 @@ Synthetic hierarchical study with two treatment groups, three biological subject
 1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), choose **Nested t-Test / Nested One-Way ANOVA**, and click **OK**.
 2. Keep **Kenward–Roger** denominator degrees of freedom and click **OK**.
 
-**You should see:** **Group denominator df** = 4.0 (six biological subjects minus two groups, not 22 technical reads), **Nested t** ≈ −6.84, *P* ≈ 0.0024, **Mean difference** ≈ −4.86, **Subcluster variance** ≈ 0.74, **Residual variance** ≈ 0.055, and **ICC (subcluster)** ≈ 0.931.
+**You should see:** (*n* = 3 biological subjects per group; 4 technical reads per subject) **Mean difference** (Control minus Treated) ≈ −4.86 units (95% CI: −6.83 to −2.89), **Group denominator df** = 4.0 (six biological subjects minus two groups, not 22 technical reads), **Nested t** ≈ −6.84, *P* ≈ 0.0024, **Subcluster variance** ≈ 0.74, **Residual variance** ≈ 0.055, and **ICC (subcluster)** ≈ 0.931.
 
 ### 3. See why biological replication drives power {#nested-snag}
 
@@ -64,8 +64,8 @@ Try changing a single technical read versus shifting a whole biological subject.
 
 ## Reading the results & exporting {#reading-results}
 
-- **Variance partitioning:** An intraclass correlation (ICC) near 0.93 shows that almost all variability sits between biological subjects rather than across technical reads.
-- **No pseudoreplication:** Kenward–Roger denominator degrees of freedom tie inference to the six independent animals, not the 24 pooled reads.
+- **Variance partitioning:** An intraclass correlation (ICC) near 0.93 shows that almost all variability sits between biological subjects rather than across technical reads. If a variance component hits zero on another dataset, CurveBook flags the singular fit so you can decide whether to simplify the model.
+- **No pseudoreplication & small-sample precision:** Kenward–Roger denominator degrees of freedom tie inference to the six independent animals, not the 24 pooled reads. Because *n* = 3 independent biological units per group (*n* ≤ 5), variance and uncertainty remain imprecisely estimated, and new descriptive graphs omit default error bars at *n* ≤ 3.
 - **Exporting:** From the results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the graph, choose **File › Export › Figure…**.
 
 ---
