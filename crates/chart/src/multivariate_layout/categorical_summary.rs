@@ -277,7 +277,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
             }
         }
         GraphicalDataObject::AlignedDotPlot { show_crossbar, marker, .. } => {
-            emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.325, ReplicateOverlayStyle::DeterministicBeeswarm, marker);
+            emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.42, ReplicateOverlayStyle::DeterministicBeeswarm, marker);
             if let Some(max_v) = max_obs_val {
                 top_data_val = top_data_val.max(max_v);
             }
@@ -295,7 +295,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
         }
         GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
             if let Some(m) = marker.or_else(|| line.is_none().then_some(default_dot)) {
-                emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.325, ReplicateOverlayStyle::DeterministicBeeswarm, &m);
+                emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.42, ReplicateOverlayStyle::DeterministicBeeswarm, &m);
             }
             if let Some(max_v) = max_obs_val {
                 top_data_val = top_data_val.max(max_v);
@@ -303,14 +303,14 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
         }
         GraphicalDataObject::BeforeAfterLines { marker, .. } => {
             if let Some(m) = marker {
-                emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.325, ReplicateOverlayStyle::DeterministicBeeswarm, m);
+                emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.42, ReplicateOverlayStyle::DeterministicBeeswarm, m);
             }
             if let Some(max_v) = max_obs_val {
                 top_data_val = top_data_val.max(max_v);
             }
         }
         _ => {
-            emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.325, ReplicateOverlayStyle::DeterministicBeeswarm, &default_dot);
+            emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.42, ReplicateOverlayStyle::DeterministicBeeswarm, &default_dot);
             if let Some(max_v) = max_obs_val {
                 top_data_val = top_data_val.max(max_v);
             }

@@ -47,6 +47,34 @@ pub fn marker_effective_radius(r: f64, shape: MarkerShape) -> f64 {
     }
 }
 
+/// Outer bounding radius (in points) of `style`, accounting for equal-area shape scaling (`F2.5`),
+/// square corner circumradius, `Open` optical stroke compensation (`R41.3`), and stroke half-width.
+#[must_use]
+pub fn marker_outer_radius_pt(style: &MarkerStyle) -> f64 {
+    let base_r = if style.size_pt.is_finite() { (style.size_pt * 0.5).max(0.5) } else { 0.5 };
+    let eff_r = marker_effective_radius(base_r, style.shape);
+    let safe_stroke_w = if style.stroke_width_pt.is_finite() && style.stroke_width_pt > 0.0 { style.stroke_width_pt } else { 0.0 };
+
+    if is_open_stroke_shape(style.shape) {
+        return eff_r + 0.5 * safe_stroke_w.max(1.0);
+    }
+
+    let outer = match style.fill_mode {
+        MarkerFillMode::Filled => eff_r + 0.5 * safe_stroke_w,
+        MarkerFillMode::Open => {
+            let raw_sw = if safe_stroke_w > 0.0 { safe_stroke_w } else { 1.0 };
+            let (open_eff_r, adj_sw) = open_marker_compensation(style.size_pt, eff_r, raw_sw);
+            open_eff_r + 0.5 * adj_sw
+        }
+        MarkerFillMode::SemiFilledTop | MarkerFillMode::SemiFilledBottom | MarkerFillMode::SemiFilledLeft | MarkerFillMode::SemiFilledRight => {
+            let sw = if safe_stroke_w > 0.0 { safe_stroke_w } else { 1.0 };
+            eff_r + 0.5 * sw
+        }
+    };
+
+    if matches!(style.shape, MarkerShape::Square) { outer * std::f64::consts::SQRT_2 } else { outer }
+}
+
 /// Construct a smooth closed cubic-Bezier ellipse inside `r`.
 #[must_use]
 pub fn ellipse_path(r: RectPt) -> Path2D {
@@ -254,7 +282,7 @@ fn semi_fill_rect(center: PointPt, r: f64, mode: MarkerFillMode) -> RectPt {
 mod tests {
     use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 
-    use super::{build_marker_path, emit_marker, marker_effective_radius};
+    use super::{build_marker_path, emit_marker, marker_effective_radius, marker_outer_radius_pt};
     use crate::scene::{Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 
     const CLOSED_SHAPES: [MarkerShape; 7] = [
@@ -601,5 +629,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn marker_outer_radius_accounts_for_shape_stroke_and_fill_mode() {
+        let base = |shape: MarkerShape, fill_mode: MarkerFillMode, size_pt: f64, stroke_width_pt: f64| MarkerStyle {
+            shape,
+            size_pt,
+            fill_mode,
+            fill_color: Rgba8::BLACK,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt,
+        };
+
+        let circle_filled = marker_outer_radius_pt(&base(MarkerShape::Circle, MarkerFillMode::Filled, 6.0, 0.8));
+        assert!((circle_filled - 3.4).abs() < 1e-12, "circle filled outer radius: {circle_filled}");
+
+        // Open marker insets its stroke centerline so outer envelope matches eff_r (3.0 pt at size=6.0).
+        let circle_open = marker_outer_radius_pt(&base(MarkerShape::Circle, MarkerFillMode::Open, 6.0, 0.8));
+        assert!((circle_open - 3.0).abs() < 1e-12, "circle open outer radius: {circle_open}");
+
+        let tri = marker_outer_radius_pt(&base(MarkerShape::TriangleUp, MarkerFillMode::Filled, 6.0, 0.8));
+        assert!((tri - (marker_effective_radius(3.0, MarkerShape::TriangleUp) + 0.4)).abs() < 1e-12);
+
+        let diamond = marker_outer_radius_pt(&base(MarkerShape::Diamond, MarkerFillMode::Filled, 6.0, 0.8));
+        assert!((diamond - (marker_effective_radius(3.0, MarkerShape::Diamond) + 0.4)).abs() < 1e-12);
+
+        // Square circumradius covers diagonal corners (half-side + 0.5*sw) * sqrt(2).
+        let sq = marker_outer_radius_pt(&base(MarkerShape::Square, MarkerFillMode::Filled, 6.0, 0.8));
+        let expected_sq = (marker_effective_radius(3.0, MarkerShape::Square) + 0.4) * std::f64::consts::SQRT_2;
+        assert!((sq - expected_sq).abs() < 1e-12, "square outer radius: {sq} vs {expected_sq}");
+
+        // Semi-filled falls back to 1.0 pt stroke when stroke_width_pt == 0.0.
+        let semi = marker_outer_radius_pt(&base(MarkerShape::Circle, MarkerFillMode::SemiFilledTop, 6.0, 0.0));
+        assert!((semi - 3.5).abs() < 1e-12, "semi-filled fallback stroke: {semi}");
+
+        // Open-stroke shapes use min 1.0 pt stroke.
+        let cross = marker_outer_radius_pt(&base(MarkerShape::Cross, MarkerFillMode::Filled, 6.0, 0.0));
+        assert!((cross - 3.5).abs() < 1e-12, "cross outer radius: {cross}");
+
+        // Non-finite inputs stay finite and positive.
+        let bad = marker_outer_radius_pt(&base(MarkerShape::TriangleDown, MarkerFillMode::Open, f64::NAN, f64::INFINITY));
+        assert!(bad.is_finite() && bad > 0.0, "non-finite inputs must yield finite positive radius: {bad}");
     }
 }

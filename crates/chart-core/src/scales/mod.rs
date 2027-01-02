@@ -40,7 +40,10 @@ pub use dispersion::{
 };
 pub use legend_merge::merge_and_dedupe_legend_entries;
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
-pub use position::{DodgedSlot, deterministic_beeswarm_offsets, dodge_cluster_slots, dodge_contingency_bars, dodge_span_interval, stack_intervals};
+pub use position::{
+    DodgedSlot, deterministic_beeswarm_offsets, deterministic_jitter_offsets, dodge_cluster_slots, dodge_contingency_bars, dodge_span_interval,
+    stack_intervals,
+};
 #[doc(hidden)]
 pub use segments::sanitize_linear_range;
 pub use segments::{
