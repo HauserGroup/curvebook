@@ -444,7 +444,7 @@ pub(super) fn is_fdr_or_bky_result_cell(rs: &ResultSheet, col_hdr: &str, row_lbl
 ///
 /// Returns `None` for non-`PValue` cells, out-of-range/non-finite probabilities, or FDR *q*-value
 /// columns (a *q*-value is an estimated false discovery rate rather than a tail probability).
-pub(super) fn pvalue_s_value_note(cell: &ResultCell, col_hdr: &str, row_lbl: &str, locale: &str) -> Option<String> {
+pub(super) fn pvalue_s_value_note_with_decimal(cell: &ResultCell, col_hdr: &str, row_lbl: &str, dec: char) -> Option<String> {
     let ResultCell::PValue { raw, .. } = cell else {
         return None;
     };
@@ -455,9 +455,13 @@ pub(super) fn pvalue_s_value_note(cell: &ResultCell, col_hdr: &str, row_lbl: &st
         return Some(String::from("S = ∞ bits"));
     }
     let s = (-raw.log2()).max(0.0);
-    let dec = crate::i18n::LocalePreset::for_locale(locale).decimal_separator;
     let formatted = if dec == ',' { format!("{s:.1}").replace('.', ",") } else { format!("{s:.1}") };
     Some(format!("S = {formatted} bits"))
+}
+
+#[cfg(test)]
+pub(super) fn pvalue_s_value_note(cell: &ResultCell, col_hdr: &str, row_lbl: &str, locale: &str) -> Option<String> {
+    pvalue_s_value_note_with_decimal(cell, col_hdr, row_lbl, crate::i18n::LocalePreset::for_locale(locale).decimal_separator)
 }
 
 /// Format the accessible AccessKit label for a results table cell combining column header,

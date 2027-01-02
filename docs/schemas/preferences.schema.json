@@ -139,6 +139,14 @@
         "null"
       ]
     },
+    "number_format": {
+      "default": "follow_ui_language",
+      "description": "Decoupled number and CSV decimal separator preference (`follow_ui_language`, `dot_decimal`, or `comma_decimal`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "recent_items": {
       "anyOf": [
         {

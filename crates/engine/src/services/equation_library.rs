@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 
 use curvebook_doc::ErrorCode;
 use curvebook_fit::{CompiledDslModel, EquationCategory, ParametricModel, get_builtin_model};
-use curvebook_platform::fs::{read_regular_file_bytes_no_symlink_if_exists, write_atomic_guarded};
-use curvebook_platform::{AtomicWriteGuard, FileFingerprint, PlatformError};
+use curvebook_platform::{AtomicWriteGuard, ConfinedDir, FileFingerprint, PlatformError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -283,17 +282,15 @@ impl UserEquationLibrary {
         let bytes_opt = match guard_opt {
             Some(guard) => {
                 let rel = guard.relative_path(raw)?;
-                if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
-                    && meta.is_symlink
-                {
-                    return Err(EngineError::with_code(
-                        ErrorCode::PathEscape,
-                        format!("user equation library store `{}` must not be a symbolic link", path.display()),
-                    ));
-                }
-                guard.read_regular_file_bytes_if_exists(raw, MAX_USER_EQUATION_LIBRARY_BYTES)?
+                read_confined_store_bytes(guard.root_dir(), &rel, &path)?
             }
-            None => read_regular_file_bytes_no_symlink_if_exists(&path, MAX_USER_EQUATION_LIBRARY_BYTES)?,
+            None => {
+                let (parent, file_name) = split_store_parent_and_name(&path)?;
+                match open_ambient_store_parent(parent, false)? {
+                    Some(confined) => read_confined_store_bytes(&confined, file_name, &path)?,
+                    None => None,
+                }
+            }
         };
         let Some(bytes) = bytes_opt else {
             return Ok((UserEquationStoreFile::default(), FileFingerprint::absent_sentinel()));
@@ -339,32 +336,14 @@ impl UserEquationLibrary {
         match self.path_policy.guard_for_write(raw)? {
             Some(guard) => {
                 let rel = guard.relative_path(raw)?;
-                if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
-                    && meta.is_symlink
-                {
-                    return Err(EngineError::with_code(
-                        ErrorCode::PathEscape,
-                        format!("user equation library store `{}` must not be a symbolic link", path.display()),
-                    ));
-                }
-                match guard.write_atomic_guarded(raw, &bytes, &write_guard) {
-                    Ok(_) => Ok(true),
-                    Err(PlatformError::ModifiedExternally { .. }) => Ok(false),
-                    Err(err) => Err(EngineError::from(err)),
-                }
+                write_confined_store_bytes(guard.root_dir(), &rel, &path, &bytes, &write_guard)
             }
             None => {
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    std::fs::create_dir_all(parent).map_err(|err| {
-                        EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", parent.display()))
-                    })?;
-                }
-                let path = self.resolve_store_path_with_direction(Some(true))?;
-                match write_atomic_guarded(&path, &bytes, &write_guard) {
-                    Ok(_) => Ok(true),
-                    Err(PlatformError::ModifiedExternally { .. }) => Ok(false),
-                    Err(err) => Err(EngineError::from(err)),
-                }
+                let (parent, file_name) = split_store_parent_and_name(&path)?;
+                let Some(confined) = open_ambient_store_parent(parent, true)? else {
+                    return Err(EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`", parent.display())));
+                };
+                write_confined_store_bytes(&confined, file_name, &path, &bytes, &write_guard)
             }
         }
     }
@@ -532,6 +511,65 @@ impl UserEquationLibrary {
     }
 }
 
+fn split_store_parent_and_name(path: &Path) -> Result<(&Path, &Path), EngineError> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("user equation library path `{}` has no file name", path.display())))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    Ok((parent, Path::new(file_name)))
+}
+
+fn open_ambient_store_parent(parent: &Path, create: bool) -> Result<Option<ConfinedDir>, EngineError> {
+    let escape = || {
+        EngineError::with_code(
+            ErrorCode::PathEscape,
+            format!("user equation library directory `{}` must be a non-symlink directory", parent.display()),
+        )
+    };
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => Err(escape()),
+        Ok(_) => Ok(Some(ConfinedDir::open_ambient(parent)?)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(create.then(|| ConfinedDir::create_ambient_dir_all_and_open(parent)).transpose()?),
+        Err(err) if err.kind() == ErrorKind::NotADirectory => Err(escape()),
+        Err(err) => Err(EngineError::with_code(
+            ErrorCode::IoError,
+            format!("failed inspecting user equation library directory `{}`: {err}", parent.display()),
+        )),
+    }
+}
+
+fn reject_confined_symlink(dir: &ConfinedDir, rel: &Path, display_path: &Path) -> Result<(), EngineError> {
+    if let Some(meta) = dir.symlink_metadata_if_exists(rel)?
+        && meta.is_symlink
+    {
+        return Err(EngineError::with_code(
+            ErrorCode::PathEscape,
+            format!("user equation library store `{}` must not be a symbolic link", display_path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn read_confined_store_bytes(dir: &ConfinedDir, rel: &Path, display_path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    reject_confined_symlink(dir, rel, display_path)?;
+    Ok(dir.read_regular_file_bytes_if_exists(rel, MAX_USER_EQUATION_LIBRARY_BYTES)?)
+}
+
+fn write_confined_store_bytes(
+    dir: &ConfinedDir,
+    rel: &Path,
+    display_path: &Path,
+    bytes: &[u8],
+    write_guard: &AtomicWriteGuard,
+) -> Result<bool, EngineError> {
+    reject_confined_symlink(dir, rel, display_path)?;
+    match dir.write_atomic_guarded(rel, bytes, write_guard) {
+        Ok(_) => Ok(true),
+        Err(PlatformError::ModifiedExternally { .. }) => Ok(false),
+        Err(err) => Err(EngineError::from(err)),
+    }
+}
+
 fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -539,7 +577,7 @@ fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
                 .with_remediation("Replace the symlink with a regular `user_equations.json` file inside the allowed directory."))
         }
         Ok(_) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(()),
         Err(err) => Err(EngineError::with_code(ErrorCode::IoError, format!("failed inspecting user equation library `{}`: {err}", path.display()))),
     }
 }
@@ -992,6 +1030,8 @@ Ratio = \\
     fn read_store_bytes_no_symlink_delegates_to_platform_o_nofollow() {
         use std::os::unix::fs::symlink;
 
+        use curvebook_platform::fs::read_regular_file_bytes_no_symlink_if_exists;
+
         let root = std::env::temp_dir().join(format!("curvebook-eqlib-nofollow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("mkdir root");
@@ -1006,6 +1046,65 @@ Ratio = \\
         let err: EngineError =
             read_regular_file_bytes_no_symlink_if_exists(&link, MAX_USER_EQUATION_LIBRARY_BYTES).expect_err("O_NOFOLLOW must reject symlink").into();
         assert_eq!(err.code, ErrorCode::PathEscape);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambient_symlinked_store_file_and_parent_dir_are_rejected_without_clobbering_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("curvebook-eqlib-ambient-confined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (real_dir, outside) = (root.join("real"), root.join("outside"));
+        std::fs::create_dir_all(&real_dir).expect("mkdir real");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let sentinel = r#"{"schema_version":1,"equations":[]}"#;
+        let (outside_file, outside_store) = (outside.join("secret.json"), outside.join(USER_EQUATION_LIBRARY_FILE_NAME));
+        std::fs::write(&outside_file, sentinel).expect("write outside secret");
+        std::fs::write(&outside_store, sentinel).expect("write outside store");
+
+        let assert_path_escape = |lib: &UserEquationLibrary, label: &str| {
+            assert_eq!(lib.list().expect_err(&format!("list {label}")).code, ErrorCode::PathEscape);
+            assert_eq!(
+                lib.save(SaveUserEquationRequest {
+                    id: String::from("amb_esc"),
+                    name: String::from("Ambient Escape"),
+                    category: None,
+                    description: None,
+                    dsl_source: String::from("Y = A * X + B"),
+                    cloned_from_builtin: None,
+                    overwrite: true,
+                })
+                .expect_err(&format!("save {label}"))
+                .code,
+                ErrorCode::PathEscape
+            );
+            let mut store = UserEquationStoreFile::default();
+            assert_eq!(
+                lib.persist_store_if_unchanged(&mut store, FileFingerprint::absent_sentinel()).expect_err(&format!("persist {label}")).code,
+                ErrorCode::PathEscape
+            );
+        };
+
+        // 1. Ambient symlinked store file inside real directory.
+        symlink(&outside_file, real_dir.join(USER_EQUATION_LIBRARY_FILE_NAME)).expect("symlink file");
+        assert_path_escape(&UserEquationLibrary::new(&real_dir), "symlinked file");
+        assert_eq!(std::fs::read_to_string(&outside_file).expect("read outside secret"), sentinel);
+
+        // 2. Ambient symlinked parent directory.
+        let link_dir = root.join("link_dir");
+        symlink(&outside, &link_dir).expect("symlink parent dir");
+        assert_path_escape(&UserEquationLibrary::new(&link_dir), "symlinked parent");
+        assert_eq!(std::fs::read_to_string(&outside_store).expect("read outside store"), sentinel);
+
+        // 3. Ambient non-directory parent (regular file).
+        let not_a_dir = root.join("not_a_dir");
+        std::fs::write(&not_a_dir, "plain").expect("write regular file");
+        assert_path_escape(&UserEquationLibrary::new(&not_a_dir), "non-dir parent");
+        assert_eq!(std::fs::read_to_string(&not_a_dir).expect("read non-dir file"), "plain");
 
         let _ = std::fs::remove_dir_all(&root);
     }

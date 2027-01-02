@@ -436,6 +436,7 @@ pub fn batch_v1_schema() -> serde_json::Value {
 pub const PREFERENCES_SCHEMA_KEYS: &[&str] = &[
     "version",
     "locale",
+    "number_format",
     "theme",
     "shortcuts",
     "shortcuts_reset",
@@ -463,6 +464,11 @@ fn preferences_property_schema(key: &str) -> Option<SchemaNode> {
             nullable_schema(string_schema())
                 .with_default_str("en")
                 .with_description("BCP-47 UI locale code override (for example `en`, `de`, `pt-BR`, `ja`)."),
+        ),
+        "number_format" => Some(
+            nullable_schema(string_schema())
+                .with_default_str("follow_ui_language")
+                .with_description("Decoupled number and CSV decimal separator preference (`follow_ui_language`, `dot_decimal`, or `comma_decimal`)."),
         ),
         "theme" => Some(
             nullable_schema(string_schema())
@@ -716,7 +722,7 @@ mod tests {
         let props = schema["properties"].as_object().unwrap();
         let actual: BTreeSet<&str> = props.keys().map(String::as_str).collect();
         assert_eq!(actual, PREFERENCES_SCHEMA_KEYS.iter().copied().collect());
-        assert_eq!(PREFERENCES_SCHEMA_KEYS.len(), 14);
+        assert_eq!(PREFERENCES_SCHEMA_KEYS.len(), 15);
 
         assert_eq!(props["version"]["default"], json!(1));
         assert_eq!(props["locale"]["default"], json!("en"));

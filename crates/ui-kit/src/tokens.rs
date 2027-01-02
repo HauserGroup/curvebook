@@ -103,6 +103,8 @@ pub struct Tokens {
     pub mode: UiThemeMode,
     pub dark: bool,
     pub locale: &'static str,
+    /// Optional explicit decimal separator override decoupled from `locale` (`None` follows `LocalePreset::for_locale(self.locale)`).
+    pub decimal_separator_override: Option<char>,
     pub ui_scale: f32,
     /// Whether the OS reduced-motion preference is active (`docs/design-language.md` V9.2).
     pub reduced_motion: bool,
@@ -186,6 +188,29 @@ impl Default for Tokens {
 }
 
 impl Tokens {
+    /// Override the decimal separator used by numeric UI controls (`None` follows `self.locale`).
+    #[must_use]
+    pub const fn with_decimal_separator_override(mut self, sep: Option<char>) -> Self {
+        self.decimal_separator_override = sep;
+        self
+    }
+
+    /// Resolve the active [`i18n::LocalePreset`] for numeric formatting, respecting `decimal_separator_override`.
+    #[must_use]
+    pub fn number_preset(&self) -> i18n::LocalePreset {
+        match self.decimal_separator_override {
+            Some('.') => i18n::LocalePreset::period_comma(self.locale),
+            Some(',') => i18n::LocalePreset::comma_semicolon(self.locale),
+            _ => i18n::LocalePreset::for_locale(self.locale),
+        }
+    }
+
+    /// Resolve the active decimal separator character for numeric UI controls.
+    #[must_use]
+    pub fn decimal_separator(&self) -> char {
+        self.decimal_separator_override.unwrap_or_else(|| i18n::LocalePreset::for_locale(self.locale).decimal_separator)
+    }
+
     /// Construct canonical [`Tokens`] for `mode` at `1.0x` scale and `"en"` locale.
     #[must_use]
     pub fn for_mode(mode: UiThemeMode) -> Self {
@@ -246,6 +271,7 @@ impl Tokens {
             mode: spec.mode,
             dark,
             locale: canonical_locale,
+            decimal_separator_override: None,
             ui_scale,
             reduced_motion: curvebook_platform::os_reduced_motion(),
             metrics: LayoutMetrics::CANONICAL,

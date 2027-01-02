@@ -128,6 +128,7 @@ pub enum UiIntent {
     },
     SetTheme(UiThemeMode),
     SetLocale(String),
+    SetNumberFormat(crate::NumberFormatPreference),
     SetUiScale(f32),
     SelectGridCell {
         sheet_id: Option<SheetId>,
@@ -1053,6 +1054,7 @@ impl UiIntent {
             Self::DialogButtonAction { action } => !action.trim().eq_ignore_ascii_case("cancel"),
             Self::SetTheme(_)
             | Self::SetLocale(_)
+            | Self::SetNumberFormat(_)
             | Self::SetUiScale(_)
             | Self::SelectGridCell { .. }
             | Self::SelectXCell { .. }
@@ -1219,6 +1221,7 @@ impl UiIntent {
                 self,
                 Self::OpenProjectFile { .. }
                     | Self::SetLocale(_)
+                    | Self::SetNumberFormat(_)
                     | Self::ToggleNavigatorSection { .. }
                     | Self::SetNavigatorSectionCollapsed { .. }
                     | Self::SetNavigatorNestedParentCollapsed { .. }

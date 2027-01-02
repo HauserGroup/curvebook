@@ -4,6 +4,7 @@
 //! OS chrome/menu dispatch, IME text composition, trackpad gesture inertia, file drop routing,
 //! clipboard pasteboard integration, isolated crash-recovery journals, and JSONL playback.
 
+mod dialog_dirs;
 mod error;
 mod file_names;
 mod file_ops;
@@ -25,6 +26,10 @@ pub use curvebook_ui_egui::control_io::host_routing::{
 pub use curvebook_ui_egui::os_integration::{
     NativeFileDialogKind, NativeFileDialogRequest, PlatformClipboardAdapter as OsClipboardAdapter,
     PlatformFileDialogAdapter as NativeFileDialogAdapter, StubPlatformFileDialogAdapter as StubNativeFileDialogAdapter,
+};
+pub use dialog_dirs::{
+    DIALOG_DIRECTORIES_PREF_KEY, DialogDirRole, DialogDirectoryPreferences, MAX_DIALOG_DIR_PATH_BYTES, classify_dialog_dir_role,
+    extract_dialog_directories_from_preferences_extra, resolve_existing_non_symlink_dir, write_dialog_directories_to_preferences_extra,
 };
 pub use error::DesktopHostError;
 pub use file_ops::{

@@ -46,6 +46,29 @@ pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, WindowsAclError
     Ok(sid.to_ascii_uppercase())
 }
 
+/// Return `true` when `sid` is a syntactically valid Windows SID (`S-1-<authority>-<subauthority>...`).
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn is_valid_user_sid(sid: &str) -> bool {
+    is_valid_windows_sid(sid)
+}
+
+/// Build a protected Windows DACL SDDL string granting full control exclusively to `sid`.
+///
+/// - Directories (`is_dir = true`): `D:P(A;OICI;FA;;;{sid})`
+/// - Files (`is_dir = false`): `D:P(A;;FA;;;{sid})`
+///
+/// # Errors
+/// Returns [`WindowsAclError::InvalidSid`] when `sid` is not a valid Windows SID (`S-1-...`).
+#[cfg(any(windows, test))]
+pub(crate) fn build_windows_private_dacl_sddl(sid: &str, is_dir: bool) -> Result<String, WindowsAclError> {
+    if !is_valid_user_sid(sid) {
+        return Err(WindowsAclError::InvalidSid { detail: format!("invalid Windows user SID `{sid}`") });
+    }
+    let sid_upper = sid.to_ascii_uppercase();
+    if is_dir { Ok(format!("D:P(A;OICI;FA;;;{sid_upper})")) } else { Ok(format!("D:P(A;;FA;;;{sid_upper})")) }
+}
+
 /// Validate a Windows SDDL security descriptor string for a private directory or token file.
 ///
 /// Enforces:

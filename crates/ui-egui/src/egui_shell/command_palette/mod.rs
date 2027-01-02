@@ -168,6 +168,7 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
 pub struct CommandPaletteEguiState {
     pub hovered_index: Option<usize>,
     pub just_opened: bool,
+    last_rendered_frame: Option<u64>,
     scope_pill_ids: Vec<Id>,
     query_cache: UnifiedQueryCache,
 }
@@ -336,6 +337,12 @@ pub fn render_command_palette(
         intents.push(UiIntent::SetPaletteOpen { open: false });
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
+
+    let frame_nr = ctx.cumulative_frame_nr();
+    if state.last_rendered_frame.is_none_or(|prev| frame_nr.saturating_sub(prev) > 1) {
+        state.just_opened = true;
+    }
+    state.last_rendered_frame = Some(frame_nr);
 
     let mut query = app.canvas_dialogs.command_palette.query.clone();
     let mut selected_index = app.canvas_dialogs.command_palette.selected_index;
@@ -534,6 +541,10 @@ pub fn render_command_palette(
         if cur_focused.is_some() && !focus_inside {
             ctx.memory_mut(|m| m.request_focus(query_widget_id));
         }
+    }
+
+    if intents.intents().iter().any(|it| matches!(it, UiIntent::SetPaletteOpen { open: false })) {
+        state.last_rendered_frame = None;
     }
 
     report

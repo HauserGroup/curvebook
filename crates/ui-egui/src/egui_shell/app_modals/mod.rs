@@ -152,6 +152,7 @@ pub struct WriteConflictPrompt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreferencesSnapshot {
     pub locale: String,
+    pub number_format: crate::NumberFormatPreference,
     pub theme_mode: UiThemeMode,
     pub ui_scale: f32,
     pub nesting_mode: NavigatorNestingMode,

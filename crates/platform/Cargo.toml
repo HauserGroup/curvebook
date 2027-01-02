@@ -21,12 +21,15 @@ test-support = []
 cap-std = { version = "4", optional = true }
 getrandom = { version = "0.4", default-features = false }
 serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true }
 subtle = { workspace = true, optional = true }
 
-# Safe wrappers over the Win32 security API, used to read control-token ACLs in-process instead of
-# starting PowerShell (`private_fs::query_windows_sddl`).
+# Safe wrappers over the Win32 security API, used for in-process SID lookup, protected DACL
+# enforcement, and SDDL inspection (`private_fs::windows`) without spawning `whoami.exe`,
+# `icacls.exe`, or PowerShell.
 [target.'cfg(windows)'.dependencies]
 windows-permissions = "0.2.4"
+winsafe = { workspace = true, default-features = false, features = ["advapi"] }
 
 # macOS `F_FULLFSYNC` fallback to plain `fsync(2)` on SMB/network/virtual filesystems where
 # `File::sync_all()` fails with `ENOTSUP`/`EINVAL`/`ENOTTY`.

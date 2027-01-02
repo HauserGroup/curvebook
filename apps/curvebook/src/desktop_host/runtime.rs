@@ -13,7 +13,7 @@ use curvebook_format::is_unpacked_project_dir;
 use curvebook_format::recovery::ActiveJournalLease;
 use curvebook_platform::FileIdentity;
 use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::{ClipboardBundle, SystemPlatformClipboardAdapter, UiApp, normalize_beta_gui_locale, tr};
+use curvebook_ui_egui::{ClipboardBundle, SystemPlatformClipboardAdapter, UiApp, tr};
 use serde_json::{Value, json};
 
 use super::file_ops::{
@@ -45,6 +45,7 @@ define_debug_hook!(PreferencesInitHook, Box<dyn FnMut(&mut UiApp)>);
 define_debug_hook!(WindowPreferencesPersistHook, Box<dyn FnMut(u64, &UiApp)>);
 define_debug_hook!(WindowPreferencesInitHook, Box<dyn FnMut(u64, &mut UiApp)>);
 define_debug_hook!(OpenFileDialogHook, Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
+define_debug_hook!(DialogDirectoriesPersistHook, Box<dyn FnMut(&super::DialogDirectoryPreferences)>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DirStamp {
@@ -97,6 +98,8 @@ pub struct DesktopHostRuntime {
     pub(super) window_preferences_drop_hook: Option<PreferenceBaselineDropHook>,
     pub(super) open_file_dialog_hook: Option<OpenFileDialogHook>,
     pub(super) file_dialog_adapter: Option<Arc<dyn NativeFileDialogAdapter>>,
+    pub(super) dialog_directories: super::DialogDirectoryPreferences,
+    pub(super) dialog_directories_persist_hook: Option<DialogDirectoriesPersistHook>,
     pub(super) url_opener: Option<Arc<dyn curvebook_ui_egui::PlatformUrlOpener>>,
     pub(super) allow_live_os_print_dialog: bool,
     pub(super) concurrent_lease_scan_cache: Option<CachedConcurrentLeaseScan>,
@@ -128,6 +131,8 @@ impl DesktopHostRuntime {
             window_preferences_drop_hook: None,
             open_file_dialog_hook: None,
             file_dialog_adapter: None,
+            dialog_directories: super::DialogDirectoryPreferences::default(),
+            dialog_directories_persist_hook: None,
             url_opener: None,
             allow_live_os_print_dialog: false,
             concurrent_lease_scan_cache: None,
@@ -315,7 +320,8 @@ impl DesktopHostRuntime {
         }
 
         let resolved_request = if request.needs_file() {
-            if let Some(adapter) = self.file_dialog_adapter.as_ref().map(Arc::clone) {
+            if let Some(adapter_arc) = self.file_dialog_adapter.as_ref().map(Arc::clone) {
+                let adapter = adapter_arc.as_ref();
                 let req = file_dialog_req(
                     "ui.import.data.open",
                     NativeFileDialogKind::OpenFile,
@@ -323,7 +329,7 @@ impl DesktopHostRuntime {
                     &["xlsx", "csv", "tsv"],
                     None,
                 );
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+                match self.pick_file_dialog(adapter, req)? {
                     Some(chosen) => {
                         let validated = self.validate_host_path_for_window(Some(window_id), &chosen)?;
                         curvebook_ui_egui::SpreadsheetImportRequest::for_path(validated.to_string_lossy().into_owned(), request.trigger)
@@ -512,7 +518,7 @@ impl DesktopHostRuntime {
                     None,
                 );
                 req.initial_directory = initial_dir;
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+                match self.pick_file_dialog(adapter, req)? {
                     Some(path) => self.open_or_prompt_interchange_in_window(window_id, path),
                     None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
                 }
@@ -528,7 +534,7 @@ impl DesktopHostRuntime {
                     &["curvebook", "cbtemplate"],
                     None,
                 );
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+                match self.pick_file_dialog(adapter, req)? {
                     Some(path) => {
                         let win = self.window_mut(window_id)?;
                         execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
@@ -542,7 +548,7 @@ impl DesktopHostRuntime {
                     return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 let req = file_dialog_req(command_id, NativeFileDialogKind::PickFolder, "CurveBook Unpacked Project", &[], None);
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+                match self.pick_file_dialog(adapter, req)? {
                     Some(path) => self.open_path_in_window(window_id, path),
                     None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
                 }
@@ -563,7 +569,7 @@ impl DesktopHostRuntime {
             NATIVE_TEMPLATE_FILE_EXTENSIONS,
             Some(String::from(DEFAULT_TEMPLATE_FILE_NAME)),
         );
-        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+        match self.pick_file_dialog(adapter, req)? {
             Some(path) => {
                 let path_str = path.to_string_lossy().into_owned();
                 self.window_mut(window_id)?.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSaveTemplate(
@@ -597,7 +603,7 @@ impl DesktopHostRuntime {
             _ => ("w6.view.shell.filter_xml_project", &["pzfx"]),
         };
         let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, tr(win_locale, filter_key), extensions, None);
-        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+        match self.pick_file_dialog(adapter, req)? {
             Some(path) => {
                 let win = self.window_mut(window_id)?;
                 if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") && merge_param.is_none() {
@@ -635,7 +641,7 @@ impl DesktopHostRuntime {
             return Err(DesktopHostError::InvalidInput(String::from("no data tables available to export")));
         }
         let req = file_dialog_req("ui.export.allTablesCsv", NativeFileDialogKind::PickFolder, "Export All Data Tables", &[], None);
-        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+        match self.pick_file_dialog(adapter, req)? {
             Some(dir) => {
                 let default_decimal =
                     self.window(window_id).map(|w| w.app().locale_preset.decimal_separator.to_string()).unwrap_or_else(|_| String::from("."));
@@ -656,7 +662,7 @@ impl DesktopHostRuntime {
         let sheet_hint = Self::extract_native_export_sheet_hint(params, false)?;
         let target_sheet_id = self.window(window_id)?.resolve_insert_image_target(command_id, sheet_hint)?;
         let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
-        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+        match self.pick_file_dialog(adapter, req)? {
             Some(path) => {
                 let path_str = path.to_string_lossy().into_owned();
                 let img_cmd = if command_id == "graph.insertImage" {
@@ -700,7 +706,7 @@ impl DesktopHostRuntime {
             super::file_names::suggest_export_file_name(win.app().document(), spec, target_sheet_id.as_ref(), params)
         };
         let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
-        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+        match self.pick_file_dialog(adapter, req)? {
             Some(path) => {
                 let path_str = path.to_string_lossy().into_owned();
                 let export_params = Self::build_native_export_params(spec, target_sheet_id.as_ref(), &path, &path_str, params);
@@ -819,7 +825,7 @@ impl DesktopHostRuntime {
         } else {
             let suggested = super::file_names::suggest_save_as_file_name(existing_path.as_deref(), &doc_title);
             let req = file_dialog_req(command_id, NativeFileDialogKind::SaveFile, "CurveBook Project", &["curvebook"], Some(suggested));
-            match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+            match self.pick_file_dialog(adapter, req)? {
                 Some(path) => path,
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
             }
@@ -958,7 +964,7 @@ impl DesktopHostRuntime {
             &[kind.extension()],
             Some(String::from(kind.default_file_name())),
         );
-        let Some(path) = adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? else {
+        let Some(path) = self.pick_file_dialog(adapter, req)? else {
             return Ok(Self::cancelled_file_dialog_outcome(window_id, cmd));
         };
         let path_str = path.to_string_lossy().into_owned();
@@ -1118,39 +1124,7 @@ impl DesktopHostRuntime {
     }
 
     pub(super) fn copy_window_preferences(dst: &mut UiApp, src: &UiApp) {
-        if dst.locale != src.locale {
-            let _ = dst.set_locale(normalize_beta_gui_locale(&src.locale));
-        }
-        if dst.theme.mode != src.theme.mode {
-            dst.set_theme_mode(src.theme.mode);
-        }
-        if (dst.ui_scale() - src.ui_scale()).abs() > 0.001 {
-            let _ = dst.set_ui_scale(src.ui_scale());
-        }
-        if dst.shortcuts != src.shortcuts {
-            dst.shortcuts = src.shortcuts.clone();
-        }
-        if dst.saved_descriptive_default() != src.saved_descriptive_default() {
-            dst.set_saved_descriptive_default(src.saved_descriptive_default().cloned());
-        }
-        if dst.saved_export_figure_default() != src.saved_export_figure_default() {
-            dst.set_saved_export_figure_default(src.saved_export_figure_default().cloned());
-        }
-        if dst.saved_import_wizard_preset() != src.saved_import_wizard_preset() {
-            dst.set_saved_import_wizard_preset(src.saved_import_wizard_preset().cloned());
-        }
-        if dst.workspace_layout_preferences().fingerprint() != src.workspace_layout_preferences().fingerprint() {
-            dst.apply_workspace_layout_preferences(src.workspace_layout_preferences());
-        }
-        if dst.recent_items() != src.recent_items() {
-            dst.set_recent_items(src.recent_items().clone());
-        }
-        for spec in curvebook_ui_egui::BOOL_PREF_SPECS {
-            let val = (spec.get)(src);
-            if (spec.get)(dst) != val {
-                (spec.set)(dst, val);
-            }
-        }
+        dst.copy_preferences_from(src);
     }
 
     pub(super) fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {

@@ -1178,3 +1178,60 @@ fn anova_and_survival_polish_visual_and_accesskit_audit() -> Result<(), Box<dyn 
     assert!(surv_titles.contains(&"Hazard Ratio"), "tabs={surv_titles:?}");
     Ok(())
 }
+
+#[test]
+fn egui_canvas_pinch_zoom_event_anchor_stability_noop_nan_and_bounds() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    app.nav.welcome.open = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": "graph-xy" })).unwrap();
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    h.driver.run_settled();
+
+    let paper_before = h.driver.state().views.canvas_view.last_paper_rect_pt.expect("graph canvas paper rect");
+    let [scene_w, scene_h] = h.driver.state().views.canvas_view.last_scene_size_pt.expect("graph canvas scene size");
+    let doc_coord = |paper: egui::Rect, pt: egui::Pos2| -> [f64; 2] {
+        [f64::from(pt.x - paper.left()) / f64::from(paper.width()) * scene_w, f64::from(pt.y - paper.top()) / f64::from(paper.height()) * scene_h]
+    };
+
+    // Off-center pointer anchor inside the GraphSheet canvas so zoom must also adjust pan.
+    let anchor = egui::pos2(paper_before.center().x + 48.0, paper_before.center().y - 32.0);
+    let doc_before = doc_coord(paper_before, anchor);
+    let zoom_before = f64::from(h.driver.state().views.canvas_view.last_effective_scale);
+
+    // (a) Event::Zoom(1.25) zooms in while keeping the document coordinate under the pointer anchor stable.
+    h.driver.dispatch_events(vec![egui::Event::PointerMoved(anchor), egui::Event::Zoom(1.25)]);
+    h.driver.run_settled();
+    let zoom_after = h.app().canvas_dialogs.canvas.zoom;
+    assert!(zoom_after > zoom_before * 1.2, "expected zoom increase: before={zoom_before}, after={zoom_after}");
+    let paper_after = h.driver.state().views.canvas_view.last_paper_rect_pt.expect("paper rect after zoom");
+    let doc_after = doc_coord(paper_after, anchor);
+    assert!(
+        (doc_after[0] - doc_before[0]).abs() < 0.75 && (doc_after[1] - doc_before[1]).abs() < 0.75,
+        "pointer anchor drifted: before={doc_before:?}, after={doc_after:?}"
+    );
+
+    // (b) Event::Zoom(1.0) (no-op) and Event::Zoom(f32::NAN) are ignored cleanly without mutating zoom or pan.
+    let zoom_snap = h.app().canvas_dialogs.canvas.zoom;
+    let pan_snap = h.driver.state().views.canvas_view.pan_pt;
+    for ignored in [1.0_f32, f32::NAN] {
+        h.driver.dispatch_events(vec![egui::Event::PointerMoved(anchor), egui::Event::Zoom(ignored)]);
+        h.driver.run_settled();
+        assert!((h.app().canvas_dialogs.canvas.zoom - zoom_snap).abs() < 1e-9, "zoom mutated on Event::Zoom({ignored})");
+        assert_eq!(h.driver.state().views.canvas_view.pan_pt, pan_snap, "pan mutated on Event::Zoom({ignored})");
+    }
+
+    // (c) Repeated zoom-in / zoom-out clamps cleanly at the canvas min/max zoom bounds [0.1, 8.0].
+    for _ in 0..16 {
+        h.driver.dispatch_events(vec![egui::Event::PointerMoved(anchor), egui::Event::Zoom(2.0)]);
+    }
+    h.driver.run_settled();
+    assert!((h.app().canvas_dialogs.canvas.zoom - 8.0).abs() < 1e-6, "expected max zoom clamp at 8.0, got {}", h.app().canvas_dialogs.canvas.zoom);
+    assert!(h.driver.state().views.canvas_view.pan_pt.iter().all(|v| v.is_finite()));
+
+    for _ in 0..16 {
+        h.driver.dispatch_events(vec![egui::Event::PointerMoved(anchor), egui::Event::Zoom(0.5)]);
+    }
+    h.driver.run_settled();
+    assert!((h.app().canvas_dialogs.canvas.zoom - 0.1).abs() < 1e-6, "expected min zoom clamp at 0.1, got {}", h.app().canvas_dialogs.canvas.zoom);
+    assert!(h.driver.state().views.canvas_view.pan_pt.iter().all(|v| v.is_finite()));
+}

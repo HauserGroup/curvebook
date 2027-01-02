@@ -10,14 +10,10 @@ use curvebook_text::TrueTypeFont;
 use eframe::egui;
 
 use super::lifecycle::NativeDesktopGuards;
+use super::window_geometry::{WindowGeometryPreferences, WindowGeometryTracker};
 use super::{CleanupHook, CurveBookNativeApp};
 use crate::desktop_host::{DesktopHostRuntime, DesktopWindowId};
 use crate::live_control::LiveControlChannel;
-
-const MIN_WINDOW_WIDTH_PT: f32 = 640.0;
-const MIN_WINDOW_HEIGHT_PT: f32 = 420.0;
-const DEFAULT_WINDOW_WIDTH_PT: f32 = 1280.0;
-const DEFAULT_WINDOW_HEIGHT_PT: f32 = 800.0;
 
 fn build_cli_ttf_override(extra_ttf: Option<&[u8]>) -> Option<(String, Arc<egui::FontData>)> {
     let bytes = extra_ttf?;
@@ -227,7 +223,7 @@ pub(super) fn is_macos_app_bundle_exe(exe_path: &std::path::Path) -> bool {
 /// not to override the bundle's native `curvebook.icns` (whereas omitting `.with_icon` would fall
 /// back to egui's default icon). Unbundled launches (`cargo run` / bare binary) and non-macOS
 /// platforms use [`app_icon`].
-fn viewport_icon_for_launch() -> egui::IconData {
+pub(super) fn viewport_icon_for_launch() -> egui::IconData {
     #[cfg(target_os = "macos")]
     if std::env::current_exe().ok().is_some_and(|exe| is_macos_app_bundle_exe(&exe)) {
         return egui::IconData::default();
@@ -909,24 +905,6 @@ impl super::CurveBookNativeApp {
     }
 }
 
-pub(crate) fn configure_native_viewport_builder(
-    builder: egui::ViewportBuilder,
-    initial_title: String,
-    is_macos: bool,
-    in_window_menus: bool,
-) -> egui::ViewportBuilder {
-    let mut vp = builder
-        .with_app_id("org.curvebook.CurveBook")
-        .with_icon(viewport_icon_for_launch())
-        .with_inner_size([DEFAULT_WINDOW_WIDTH_PT, DEFAULT_WINDOW_HEIGHT_PT])
-        .with_min_inner_size([MIN_WINDOW_WIDTH_PT, MIN_WINDOW_HEIGHT_PT])
-        .with_title(initial_title);
-    if is_macos && !in_window_menus {
-        vp = vp.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
-    }
-    vp
-}
-
 /// Launch the interactive native desktop window while optionally attaching a [`LiveControlChannel`]
 /// so external `--control` automation and human window input share the same live `UiApp` session.
 ///
@@ -972,12 +950,30 @@ struct PendingLaunchGuards {
 /// # Errors
 /// Returns an error if no open window is present or `eframe` window startup fails.
 pub fn run_native_desktop_with_guards(
+    runtime: DesktopHostRuntime,
+    extra_ttf: Option<Vec<u8>>,
+    on_exit_cleanup: CleanupHook,
+    control: Option<LiveControlChannel>,
+    presentation: crate::presentation::PresentationConfig,
+    guards: NativeDesktopGuards,
+) -> Result<(), NativeDesktopLaunchError> {
+    let tracker = WindowGeometryTracker::new(WindowGeometryPreferences::default());
+    run_native_desktop_with_guards_and_geometry(runtime, extra_ttf, on_exit_cleanup, control, presentation, guards, tracker)
+}
+
+/// Launch the interactive native desktop window with pre-launch guards and restored/tracked
+/// window geometry.
+///
+/// # Errors
+/// Returns an error if no open window is present or `eframe` window startup fails.
+pub fn run_native_desktop_with_guards_and_geometry(
     mut runtime: DesktopHostRuntime,
     extra_ttf: Option<Vec<u8>>,
     on_exit_cleanup: CleanupHook,
     control: Option<LiveControlChannel>,
     presentation: crate::presentation::PresentationConfig,
     guards: NativeDesktopGuards,
+    geometry_tracker: WindowGeometryTracker,
 ) -> Result<(), NativeDesktopLaunchError> {
     let interactive_dialogs = control.is_none() && should_show_native_error_dialog();
     if control.is_none() {
@@ -1016,7 +1012,13 @@ pub fn run_native_desktop_with_guards(
     let surface_repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut native_options = eframe::NativeOptions {
-        viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
+        viewport: super::window_geometry::configure_native_viewport_builder_with_geometry(
+            egui::ViewportBuilder::default(),
+            initial_title,
+            cfg!(target_os = "macos"),
+            in_window_menus,
+            geometry_tracker.current(),
+        ),
         wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx), active_rung, env_backends_override, presentation),
         ..Default::default()
     };
@@ -1124,7 +1126,8 @@ pub fn run_native_desktop_with_guards(
                 .with_live_control_guards(live_control_server)
                 .with_hang_watchdog(hang_watchdog, prior_hang_notice)
                 .with_interactive_accesskit_gating(true)
-                .with_async_background_tasks(true);
+                .with_async_background_tasks(true)
+                .with_window_geometry_tracker(geometry_tracker);
             if control.is_none()
                 && let Some(data_dir) = crate::startup_log::log_dir()
             {
@@ -1140,6 +1143,7 @@ pub fn run_native_desktop_with_guards(
                 let _ = ctrl.egui_ctx_cell.set(cc.egui_ctx.clone());
                 app = app.with_live_control(ctrl);
             }
+            app.sync_window_theme(&cc.egui_ctx, primary_window_id);
             cc.egui_ctx.request_repaint();
             Ok(Box::new(app))
         }),

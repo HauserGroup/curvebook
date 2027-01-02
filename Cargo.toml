@@ -68,6 +68,7 @@ proptest = "1"
 quick-xml = { version = "0.43", default-features = false }
 schemars = "1"
 semver = "1.0"
+sha2 = "0.10"
 rawzip = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

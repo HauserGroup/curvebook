@@ -515,10 +515,12 @@ fn pane_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
 fn help_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
+    let mut feedback_opt = b.cmd_opt("toolbar.help.feedback", tr(locale, "menu.help.feedback"), "app.feedback", false, json!({}), None);
+    feedback_opt.tooltip = crate::GITHUB_FEEDBACK_URL.to_owned();
     let mut help_opts = vec![
         b.cmd_opt("toolbar.help.cite", tr(locale, "menu.help.cite"), "app.cite", false, json!({}), None),
         b.cmd_opt("toolbar.help.manual", tr(locale, "cmd.app.manual"), "app.manual", false, json!({}), None),
-        b.cmd_opt("toolbar.help.feedback", tr(locale, "menu.help.feedback"), "app.feedback", false, json!({}), None),
+        feedback_opt,
     ];
     if !ctx.host_draws_menu_bar {
         help_opts.push(b.cmd_opt("toolbar.help.about", tr(locale, "menu.help.about"), "app.about", false, json!({}), None));
@@ -623,5 +625,26 @@ mod tests {
         app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "d1" })).expect("select d1");
         app.execute_command("sheet.freeze", serde_json::json!({ "sheet_id": "d1" })).expect("freeze d1");
         assert!(!toolbar_paste_enabled(&app), "toolbar.paste must be disabled on frozen DataSheet");
+    }
+
+    #[test]
+    fn toolbar_help_feedback_tooltip_displays_allowlisted_github_url() {
+        let app = UiApp::new();
+        let zones = collect_ribbon_zones(RibbonZonesInput {
+            app: &app,
+            modal_enabled: true,
+            has_pending_edit: false,
+            host_draws_menu_bar: false,
+            layout_dpi: 300,
+            live: TopChromeLiveViews::default(),
+            include_compact_help: true,
+        });
+        let feedback = zones
+            .iter_all()
+            .flat_map(|g| g.rows.iter().flatten())
+            .flat_map(|item| item.dropdown_items.iter())
+            .find(|opt| opt.widget_id == "toolbar.help.feedback")
+            .expect("toolbar.help.feedback option in Help group");
+        assert_eq!(feedback.tooltip, crate::GITHUB_FEEDBACK_URL);
     }
 }

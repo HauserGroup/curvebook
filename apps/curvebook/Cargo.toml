@@ -40,6 +40,8 @@ curvebook-ui-egui = { workspace = true, features = ["test-support"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 eframe = { workspace = true, features = ["glow"] }
 muda = { workspace = true }
+objc2 = { version = "0.6.1", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.0", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = { version = "0.6.1", default-features = false, features = ["std"] }

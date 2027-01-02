@@ -678,6 +678,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
             app.shell.egui_views.app_modals.open_preferences(&app.shell.shortcuts, category);
             app.shell.egui_views.app_modals.preferences.capture_live_snapshot(crate::egui_shell::app_modals::PreferencesSnapshot {
                 locale: app.shell.locale.clone(),
+                number_format: app.shell.number_format,
                 theme_mode: app.shell.theme.mode,
                 ui_scale: app.shell.theme.ui_scale,
                 nesting_mode: app.shell.nav.nesting_mode,
@@ -696,6 +697,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                 if let Some(staged) = app.egui_views.app_modals.preferences.staged_shortcuts.take() {
                     app.shortcuts = staged;
                 }
+                app.sync_number_preset();
                 app.egui_views.app_modals.preferences.initial_snapshot = None;
                 app.egui_views.app_modals.preferences.reset_scale_spinner();
             } else {
@@ -703,6 +705,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     app.set_theme_mode(snap.theme_mode);
                     let _ = app.set_ui_scale(snap.ui_scale);
                     let _ = app.set_locale(&snap.locale);
+                    let _ = app.set_number_format(snap.number_format);
                     app.nav.nesting_mode = snap.nesting_mode;
                     app.preview_filter = snap.preview_filter;
                     app.compact_toolbar = snap.compact_toolbar;

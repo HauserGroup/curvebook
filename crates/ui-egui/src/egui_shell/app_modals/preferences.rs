@@ -44,6 +44,7 @@ pub(super) fn render_preferences_modal(
     if state.preferences.initial_snapshot.is_none() {
         state.preferences.capture_live_snapshot(super::PreferencesSnapshot {
             locale: app.locale.clone(),
+            number_format: app.number_format(),
             theme_mode: app.theme.mode,
             ui_scale: app.theme.ui_scale,
             nesting_mode: app.nav.nesting_mode,
@@ -123,7 +124,7 @@ pub(super) fn render_preferences_modal(
             match state.preferences.active_category {
                 PreferencesCategory::General => render_prefs_general(ui, app, locale, body_w, tokens, meta, intents),
                 PreferencesCategory::Appearance => render_prefs_appearance(ui, prefs_ctx, state, meta, intents),
-                PreferencesCategory::Language => render_prefs_language(ui, locale, body_w, tokens, meta, intents),
+                PreferencesCategory::Language => render_prefs_language(ui, app, locale, body_w, tokens, meta, intents),
                 PreferencesCategory::KeyboardShortcuts => {
                     render_prefs_shortcuts(ui, ShortcutsTabCtx { app, locale, body_w, body_max_h, tokens }, state, meta, intents)
                 }
@@ -296,9 +297,14 @@ fn render_prefs_general(
                 compact: false,
             },
             |ui, _| {
-                let norm = normalize_locale(app.locale_preset.locale.as_str());
+                let preset = app.number_preset();
+                let norm = normalize_locale(preset.locale.as_str());
+                let sample = if preset.decimal_separator == ',' { "(1,23)" } else { "(1.23)" };
                 let preset_label = format!("{} ({norm})", locale_display_name(norm));
-                ui.label(egui::RichText::new(preset_label).color(tokens.text_strong));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(preset_label).color(tokens.text_strong));
+                    ui.label(egui::RichText::new(sample).color(tokens.text_muted));
+                });
             },
         );
     });
@@ -480,7 +486,15 @@ fn render_prefs_appearance(
     ui.label(egui::RichText::new(font_book_summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
 }
 
-fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_prefs_language(
+    ui: &mut Ui,
+    app: &UiApp,
+    locale: &str,
+    body_w: f32,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
     settings_card(ui, tokens, Some(tr(locale, "prefs.language.heading")), |ui| {
         ui.add(
             egui::Label::new(
@@ -528,6 +542,57 @@ fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens
                     .color(tokens.text_muted),
             )
             .wrap(),
+        );
+    });
+
+    ui.add_space(tokens.metrics.space_lg);
+    settings_card(ui, tokens, Some(tr(locale, "prefs.language.number_format")), |ui| {
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: tr(locale, "prefs.language.number_format"),
+                description: Some(tr(locale, "prefs.language.number_format_desc")),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                let active_pref = app.number_format();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    for (wid, lbl_key, pref) in [
+                        (
+                            "prefs.number_format.follow_ui_language",
+                            "prefs.language.number_format_follow",
+                            crate::NumberFormatPreference::FollowUiLanguage,
+                        ),
+                        ("prefs.number_format.dot_decimal", "prefs.language.number_format_dot", crate::NumberFormatPreference::DotDecimal),
+                        ("prefs.number_format.comma_decimal", "prefs.language.number_format_comma", crate::NumberFormatPreference::CommaDecimal),
+                    ] {
+                        let selected = active_pref == pref;
+                        if app_button(
+                            ui,
+                            meta,
+                            AppBtn {
+                                widget_id: wid,
+                                label: tr(locale, lbl_key),
+                                command_id: None,
+                                selected,
+                                enabled: true,
+                                disabled_reason: None,
+                                role: AppBtnRole::Toggle,
+                            },
+                            tokens,
+                        )
+                        .clicked()
+                            && !selected
+                        {
+                            intents.push(UiIntent::SetNumberFormat(pref));
+                        }
+                    }
+                });
+            },
         );
     });
 }
@@ -615,5 +680,84 @@ mod tests {
             !intents.intents().iter().any(|i| matches!(i, UiIntent::ClosePreferences { save: true })),
             "pressing Enter inside Preferences search textbox must not submit and close Preferences"
         );
+    }
+
+    #[test]
+    fn number_preset_resolves_follow_dot_and_comma_decoupled_from_locale() {
+        let mut app = UiApp::new();
+        assert_eq!(app.number_format(), crate::NumberFormatPreference::FollowUiLanguage);
+        assert_eq!(app.number_preset().decimal_separator, '.');
+        assert_eq!(app.number_preset().csv_delimiter, ',');
+
+        let _ = app.set_locale("de");
+        assert_eq!(app.number_preset().decimal_separator, ',');
+        assert_eq!(app.number_preset().csv_delimiter, ';');
+
+        let _ = app.set_number_format(crate::NumberFormatPreference::DotDecimal);
+        assert_eq!(app.locale, "de");
+        assert_eq!(app.number_preset().decimal_separator, '.');
+        assert_eq!(app.number_preset().csv_delimiter, ',');
+        assert_eq!(app.locale_preset.decimal_separator, '.');
+
+        let _ = app.set_locale("en");
+        assert_eq!(app.number_format(), crate::NumberFormatPreference::DotDecimal);
+        assert_eq!(app.number_preset().decimal_separator, '.');
+
+        let _ = app.set_number_format(crate::NumberFormatPreference::CommaDecimal);
+        assert_eq!(app.locale, "en");
+        assert_eq!(app.number_preset().decimal_separator, ',');
+        assert_eq!(app.number_preset().csv_delimiter, ';');
+        assert_eq!(app.locale_preset.decimal_separator, ',');
+    }
+
+    #[test]
+    fn number_format_change_invalidates_grid_and_results_caches_and_reverts_on_cancel() {
+        let mut app = UiApp::new();
+        let _ = app.set_locale("de");
+        assert_eq!(app.grid.decimal_separator, ',');
+        assert_eq!(app.grid.tool.decimal_separator, ',');
+
+        // Seed results observed numeric widths cache to prove Pitfall #25 invalidation.
+        app.egui_views.results_view.observed_numeric_widths = Some(crate::egui_shell::results_view::ObservedNumericColWidths {
+            sheet_id: curvebook_doc::SheetId::new("r1"),
+            tab_idx: 0,
+            mutation_seq: app.mutation_seq(),
+            row_count: 2,
+            col_count: 2,
+            font_size_q: 130,
+            p_fmt: curvebook_doc::PValueFormat::default(),
+            sig_figs: None,
+            locale: String::from("de"),
+            decimal_separator: ',',
+            col_floors: vec![40.0, 60.0],
+        });
+
+        // Open Preferences, switch to DotDecimal, and verify immediate cache invalidation.
+        let mut open = PendingUiIntents::default();
+        open.push(UiIntent::OpenPreferences { category: Some(PreferencesCategory::Language) });
+        let _ = open.commit_if_settled(&mut app, false);
+
+        let mut change = PendingUiIntents::default();
+        change.push(UiIntent::SetNumberFormat(crate::NumberFormatPreference::DotDecimal));
+        let _ = change.commit_if_settled(&mut app, false);
+
+        assert_eq!(app.number_format(), crate::NumberFormatPreference::DotDecimal);
+        assert_eq!(app.grid.decimal_separator, '.');
+        assert_eq!(app.grid.tool.decimal_separator, '.');
+        assert_eq!(app.grid.import.decimal_separator, '.');
+        assert_eq!(app.grid.import_reshape.decimal_separator, '.');
+        assert!(
+            app.egui_views.results_view.observed_numeric_widths.is_none(),
+            "changing number_format must immediately invalidate results observed_numeric_widths cache"
+        );
+
+        // Cancel must restore FollowUiLanguage (comma under `de`).
+        let mut cancel = PendingUiIntents::default();
+        cancel.push(UiIntent::ClosePreferences { save: false });
+        let _ = cancel.commit_if_settled(&mut app, false);
+
+        assert_eq!(app.number_format(), crate::NumberFormatPreference::FollowUiLanguage);
+        assert_eq!(app.number_preset().decimal_separator, ',');
+        assert_eq!(app.grid.decimal_separator, ',');
     }
 }

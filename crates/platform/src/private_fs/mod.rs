@@ -200,8 +200,9 @@ pub fn verify_private_secret_dir(dir: &Path, label: &str, must_exist: bool) -> R
 /// - On Windows, if `dir` already exists it is verified (non-symlink, non-reparse-point,
 ///   directory, valid private SDDL) without modifying its ACLs so shared/permissive roots are
 ///   rejected cleanly. If missing directories must be created, each newly created directory is
-///   locked down with `icacls /inheritance:r /grant:r "*<sid>:(OI)(CI)(F)"` and verified against
-///   its SDDL (cleaning up newly created directories on failure).
+///   locked down in-process via `SetNamedSecurityInfoW` with a protected DACL
+///   (`D:P(A;OICI;FA;;;{sid})`) and verified against its SDDL (cleaning up newly created
+///   directories on failure).
 ///
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] or [`PlatformError::Io`] if creation or security

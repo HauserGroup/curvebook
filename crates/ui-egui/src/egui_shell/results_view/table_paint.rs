@@ -19,7 +19,8 @@ use crate::tr;
 
 use super::formatting::{
     FormattedCellDisplay, diagnostic_metric_summary, format_full_precision_scalar, format_result_cell_accessible_label,
-    format_result_cell_semantic_with_se, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
+    format_result_cell_semantic_with_se, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell,
+    pvalue_s_value_note_with_decimal,
 };
 use super::keyboard_nav::{ResultKeyboardNavCtx, handle_result_table_keyboard_nav};
 use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
@@ -635,7 +636,8 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
     let is_fdr_or_bky_cell = is_fdr_or_bky_result_cell(rs, col_hdr, row_lbl, r_idx);
-    let s_value_note = if is_fdr_or_bky_cell { None } else { pvalue_s_value_note(cell, col_hdr, row_lbl, tokens.locale) };
+    let s_value_note =
+        if is_fdr_or_bky_cell { None } else { pvalue_s_value_note_with_decimal(cell, col_hdr, row_lbl, locale_preset.decimal_separator) };
     let pane_overflow = is_num
         && (cell_rect.width() > visible_clip.width() + 0.5
             || cell_rect.left() < visible_clip.left() - 0.5

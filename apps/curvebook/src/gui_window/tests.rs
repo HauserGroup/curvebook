@@ -1782,3 +1782,20 @@ fn device_loss_flushes_dirty_recovery_journal_and_bypasses_close_prompt() -> Res
     assert!(read_snap()?.as_ref().is_some_and(|bytes| !bytes.is_empty()), "finish_exit after device loss must preserve flushed snapshot");
     Ok(())
 }
+
+#[test]
+fn sync_window_document_edited_tracks_dirty_transitions_and_resets_on_switch() -> Result<(), String> {
+    let mut h = GuiHarness::new(1024.0, 640.0, false, |_, _| Ok(()))?;
+    assert_eq!(h.app.frame.last_document_edited, None);
+    let _ = h.step(Vec::new());
+    assert_eq!(h.app.frame.last_document_edited, Some(false));
+    h.app.runtime_mut().window_mut(h.win_id)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-dot", "kind": "xy" }))?;
+    let _ = h.step(Vec::new());
+    assert_eq!(h.app.frame.last_document_edited, Some(true));
+    h.app.runtime_mut().window_mut(h.win_id)?.app_mut().session_mut().set_file_path(None, true);
+    let _ = h.step(Vec::new());
+    assert_eq!(h.app.frame.last_document_edited, Some(false));
+    h.app.on_active_window_switched();
+    assert_eq!((h.app.frame.last_document_edited, h.app.frame.last_system_theme), (None, None));
+    Ok(())
+}

@@ -262,7 +262,8 @@ pub(super) fn compute_or_reuse_table_layout(
     let sig_figs = rs.analysis.kind.output_significant_digits();
     let p_fmt = rs.analysis.p_value_format;
     let locale = app.locale.as_str();
-    if crate::egui_shell::sheet_find_bar::set_active_find_locale(&rs.id, &app.locale_preset) {
+    let decimal_separator = app.number_preset().decimal_separator;
+    if crate::egui_shell::sheet_find_bar::set_active_find_locale(&rs.id, &app.number_preset()) {
         ui.ctx().request_repaint();
     }
 
@@ -276,6 +277,7 @@ pub(super) fn compute_or_reuse_table_layout(
             && obs.p_fmt == p_fmt
             && obs.sig_figs == sig_figs
             && obs.locale == locale
+            && obs.decimal_separator == decimal_separator
     });
     if !obs_matches {
         *observed_numeric_widths = Some(ObservedNumericColWidths {
@@ -288,6 +290,7 @@ pub(super) fn compute_or_reuse_table_layout(
             p_fmt,
             sig_figs,
             locale: locale.to_owned(),
+            decimal_separator,
             col_floors: vec![0.0; num_cols],
         });
     }
@@ -305,6 +308,7 @@ pub(super) fn compute_or_reuse_table_layout(
         && c.p_fmt == p_fmt
         && c.sig_figs == sig_figs
         && c.locale == locale
+        && c.decimal_separator == decimal_separator
         && c.manual_col_widths_rev == manual_col_widths_rev
         && observed_numeric_widths.as_ref().is_none_or(|o| {
             c.col_widths
@@ -473,6 +477,7 @@ pub(super) fn compute_or_reuse_table_layout(
         p_fmt,
         sig_figs,
         locale: locale.to_owned(),
+        decimal_separator,
         manual_col_widths_rev,
         row_stub_w,
         col_widths: col_widths.clone(),
@@ -496,6 +501,7 @@ pub(super) fn estimate_result_table_preferred_width_pt(
     let sig_figs = input.rs.analysis.kind.output_significant_digits();
     let p_fmt = input.rs.analysis.p_value_format;
     let locale = input.app.locale.as_str();
+    let decimal_separator = input.app.number_preset().decimal_separator;
     let vis_bucket = input.vis_row_start / 64;
     let cache_id = Id::unique(("cb_results_col_layout", input.rs.id.as_str(), input.active_tab_idx));
     if let Some(c) = ui.ctx().data(|d| d.get_temp::<CachedResultTableLayout>(cache_id))
@@ -509,6 +515,7 @@ pub(super) fn estimate_result_table_preferred_width_pt(
         && c.p_fmt == p_fmt
         && c.sig_figs == sig_figs
         && c.locale == locale
+        && c.decimal_separator == decimal_separator
         && c.manual_col_widths_rev == input.manual_col_widths_rev
         && observed_numeric_widths.as_ref().is_none_or(|o| {
             c.col_widths.iter().zip(o.col_floors.iter()).enumerate().all(|(col_idx, (&w, &floor))| {

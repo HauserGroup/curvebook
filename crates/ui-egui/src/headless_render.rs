@@ -256,7 +256,8 @@ impl UiApp {
         cache.secondary_fit_scale = self.egui_views.center_stage.secondary_canvas_view.last_fit_scale;
         saved_flags.restore(&mut self.egui_views);
         let result = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() }).and_then(|(mut output, _meta, stamp)| {
-            let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
+            let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale)
+                .with_decimal_separator_override(self.number_format().decimal_separator_override());
             let rendered = render_fn(&mut cache.rasterizer, &cache.ctx, &mut output, regions, tokens.surface_bg)?;
             #[allow(clippy::cast_precision_loss)]
             let delta_t = (stamp.frame_seq.max(1) as f64) * (1.0 / 60.0);
@@ -431,7 +432,9 @@ fn run_settled_egui_on_ctx(
         o.zoom_with_keyboard = false;
         o.zoom_factor = zoom;
     });
-    egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale).apply_theme_to_ctx(ctx);
+    egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale)
+        .with_decimal_separator_override(app.number_format().decimal_separator_override())
+        .apply_theme_to_ctx(ctx);
     ctx.all_styles_mut(|style| {
         style.visuals.text_cursor.blink = false;
         style.scroll_animation = egui::style::ScrollAnimation::none();

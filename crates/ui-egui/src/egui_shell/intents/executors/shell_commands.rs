@@ -60,6 +60,10 @@ pub(crate) fn apply_locale(app: &mut UiApp, locale: &str) {
     let _ = app.set_locale(locale);
 }
 
+pub(crate) fn apply_number_format(app: &mut UiApp, pref: crate::NumberFormatPreference) {
+    let _ = app.set_number_format(pref);
+}
+
 pub(crate) fn apply_preview_filter(app: &mut UiApp, filter: CanvasPreviewFilter) {
     app.preview_filter = filter;
 }
