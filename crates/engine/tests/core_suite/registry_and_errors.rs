@@ -52,13 +52,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 155, "expected 155 registered commands");
-    assert_eq!(reg.len(), 155);
+    assert_eq!(built.len(), 154, "expected 154 registered commands");
+    assert_eq!(reg.len(), 154);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 155, "command IDs must be unique across all 155 commands");
+    assert_eq!(reg_ids.len(), 154, "command IDs must be unique across all 154 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -67,7 +67,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 155, "CommandGroup::all() partition must sum to 155");
+    assert_eq!(group_total, 154, "CommandGroup::all() partition must sum to 154");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -878,7 +878,7 @@ mod retired_alias_rejection {
             matches!(rs(&session, "os-t").analysis.kind, AnalysisKind::TwoGroupComparison(ref tg) if matches!(tg.method, TwoGroupMethod::OneSampleT { hypothetical } if (hypothetical - 12.5).abs() < 1e-12))
         );
         assert!(
-            matches!(rs(&session, "rm-anova").analysis.kind, AnalysisKind::OneWayAnova(ref spec) if spec.method == OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            matches!(rs(&session, "rm-anova").analysis.kind, AnalysisKind::OneWayAnova(ref spec) if spec.method == OneWayMethod::RepeatedMeasures && spec.sphericity_correction == curvebook_doc::RmSphericityCorrection::None)
         );
 
         assert_bad_inputs(

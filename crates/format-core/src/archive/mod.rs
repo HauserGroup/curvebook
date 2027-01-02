@@ -3,6 +3,7 @@
 
 pub mod io;
 mod migration;
+mod migration_v20;
 mod streaming;
 mod unpacked;
 mod validation;

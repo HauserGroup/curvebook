@@ -207,7 +207,6 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
             _ => HostCommandRoute::ui("ui.split.toggle", json!({})),
         },
         "ui.inspector.openAxes" => HostCommandRoute::ui_sheet("ui.inspector.openAxes", resolve_graph_sheet_id(doc)),
-        "ui.graph.updateFigureStyle" => HostCommandRoute::ui_sheet("ui.graph.updateFigureStyle", active_renderable_sheet_id(doc)),
         "ui.layout.distribute" => HostCommandRoute::ui_sheet("ui.layout.distribute", active_layout_sheet_id(doc)),
         "ui.result.appendClusterColumn" => HostCommandRoute::ui_sheet("ui.result.appendClusterColumn", active_result_sheet_id(doc)),
         "ui.table.convertArchetype.open" => HostCommandRoute::ui_sheet("ui.table.convertArchetype.open", active_data_sheet_id(doc)),
@@ -223,7 +222,6 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         }
         "ui.shortcut.set" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, None, Some("shortcut")),
         "ui.brush.point" => HostCommandRoute::ui("ui.brush.point", build_brush_point_params(app, false)),
-        "ui.result.applyRemediation" => HostCommandRoute::ui_sheet("ui.result.inspectDiagnostics", resolve_result_sheet_id(doc)),
         "ui.table.openFormulaBar" => HostCommandRoute::ui_sheet("ui.table.openFormulaBar", Some(shown_mv_table_for_command(app, doc, base_cmd)?)),
         "ui.event.dispatch" => HostCommandRoute::ui(
             "ui.event.dispatch",
@@ -554,12 +552,6 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
         "graph.applyStyle" => HostCommandRoute::ui_sheet("edit.pasteGraphStyle", active_graph_sheet_id(doc)),
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
         "sheet.applyPipeline" => HostCommandRoute::dialog(HostDialogOpener::ApplyPipeline, resolve_data_sheet_id(doc), None),
-        "graph.updateFigureStyle" => {
-            let id = active_renderable_sheet_id(doc)
-                .filter(|id| !doc.is_sheet_frozen(id))
-                .ok_or_else(|| format!("no active editable graph or layout sheet available for `{base_cmd}`"))?;
-            HostCommandRoute::engine(base_cmd, json!({ "sheet_id": id.as_str() }))
-        }
         "graph.restoreAdvisories" => {
             let id = active_graph_sheet_id(doc)
                 .filter(|id| !doc.is_sheet_frozen(id))
@@ -834,7 +826,6 @@ fn shortcut_uses_desktop_routing(command_id: &str) -> bool {
                 | "ui.workspace.reset"
                 | "ui.canvas.applyPreset"
                 | "ui.shortcut.set"
-                | "ui.result.applyRemediation"
                 | "ui.event.dispatch"
         )
     {

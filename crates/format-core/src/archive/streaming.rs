@@ -1577,8 +1577,11 @@ pub(super) fn parse_and_migrate_document_with_mode(
         return Ok((doc, warnings, true));
     }
     // Reading these versions as typed data keeps the documented size limits; the JSON tree below has a much
-    // smaller memory budget. Files that leave out fields fall through to the migration steps, which add them.
-    if doc_version >= FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION && has_explicit_version {
+    // smaller memory budget. Files that leave out fields or carry v19 legacy fields fall through to the
+    // migration steps, which rewrite them.
+    let typed_fast_path_ok = doc_version >= FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION
+        || (doc_version >= 14 && !super::migration_v20::may_need_v19_to_v20_content_migration(doc_bytes));
+    if typed_fast_path_ok && has_explicit_version {
         let mut typed_warnings = Vec::new();
         if let Ok(mut doc) = parse_current_document(doc_bytes, mode, &mut typed_warnings) {
             for rs in &mut doc.result_sheets {

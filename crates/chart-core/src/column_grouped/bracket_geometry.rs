@@ -35,16 +35,6 @@ pub(super) fn nominal_bracket_leg_len(style: BracketStyle, leg_scale: f64) -> f6
     }
 }
 
-pub(super) fn emit_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64, leg_scale: f64) {
-    let leg_len = match br.style {
-        BracketStyle::FlatLine => 0.0,
-        BracketStyle::HalfTick => (2.5 * leg_scale).max(1.5),
-        BracketStyle::Square => (5.0 * leg_scale).max(2.0),
-        BracketStyle::CurlyBrace => (4.5 * leg_scale).max(2.0),
-    };
-    emit_bracket_geometry_with_leg_len(primitives, br, bar_y, leg_len);
-}
-
 pub(super) fn emit_bracket_geometry_with_leg_len(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64, leg_len: f64) {
     let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
     let clamped = leg_len.max(0.0);

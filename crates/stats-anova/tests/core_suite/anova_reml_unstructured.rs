@@ -543,7 +543,7 @@ fn r34_aud05_unstructured_caps_and_mcar_indefinite_scatter() {
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
                 mixed_effects_reml: true,
                 residual_covariance: ResidualCovariance::Unstructured,
-                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
             })
         ),
         Err(StatsError::InvalidParameter { name: "unstructured_covariance_params" | "unstructured_fisher_work", .. })
@@ -761,7 +761,7 @@ fn unstructured_reml_rank_deficient_fallback_caps_df_and_drops_reml_labels() {
         &sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             residual_covariance: ResidualCovariance::Unstructured,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     )
     .unwrap();

@@ -68,16 +68,6 @@ fn pass2_systemic_analysis_parity_and_contradictory_alias_refusals() {
         .expect_err("full LinearRegression with deming_model_ii=false and deming_error_from_duplicates=true must fail");
     assert_eq!(lr_err.code, ErrorCode::BadInput);
 
-    let auc_bad = curvebook_doc::AreaUnderCurveSpec {
-        independent_time_points: true,
-        replicate_mode: Some(curvebook_doc::AucReplicateMode::RowMeanOnly),
-        ..Default::default()
-    };
-    let auc_err = s
-        .execute("analysis.run", json!({ "source_sheet_id": "xy2", "kind": AnalysisKind::AreaUnderCurve(auc_bad) }))
-        .expect_err("full AUC with independent_time_points=true and RowMeanOnly must fail");
-    assert_eq!(auc_err.code, ErrorCode::BadInput);
-
     // A-SYS-4: analysis.updateParams with kind shorthand + params sees params keys (no CB-2083, auto-multiplicity works).
     s.execute("transform.run", json!({ "sheet_id": "u_math", "source_sheet_id": "xy2", "kind": "normalize" })).expect("seed u_math");
     s.execute("analysis.updateParams", json!({ "sheet_id": "u_math", "kind": "math", "params": { "x_transform": "log10" } })).expect("update math");

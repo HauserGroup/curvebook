@@ -7,7 +7,7 @@ use crate::common::{
     rule_local, rule_local_bounds, rule_shared, series_from_pts, series_xy, tab_row, unwrap_finite_ci, xy_pts, xy_sheet_single,
 };
 use curvebook_doc::{
-    Cell, ChecklistStatus, CiBound, DataSheet, FitMethod, LinearRegressionSpec, ModelComparisonSpec, NonlinearFitSpec, ResultCell, ResultStatus,
+    Cell, ChecklistStatus, CiBound, DataSheet, FitMethod, LinearRegressionSpec, ModelComparisonMethod, NonlinearFitSpec, ResultCell, ResultStatus,
     ResultTab, ResultTabKind, SheetId, SourceCellId, SubcolumnMode, TableArchetype, WeightingScheme, XyTable,
 };
 use curvebook_fit::diagnostics::{replicates_lack_of_fit, rout_detect_outliers, shapiro_wilk_test};
@@ -946,32 +946,24 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     // references (`crates/fit/tests/oracles/fit_oracles_r461.json`).
     let oracles = fit_oracles_r461();
     let hooks = HookContext::default();
-    let f_spec = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "one_phase_decay".to_owned() };
+    let f_method = ModelComparisonMethod::ExtraSumOfSquaresF;
     assert!(matches!(
-        compare_models(&fit2, decay3.as_ref(), &ds, &hooks, &pois_cfg, &f_spec),
+        compare_models(&fit2, decay3.as_ref(), &ds, &hooks, &pois_cfg, f_method),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
     assert!(matches!(
-        compare_models_checked(&fit2, decay3.as_ref(), &ds, &hooks, &pois_cfg, &f_spec),
+        compare_models_checked(&fit2, decay3.as_ref(), &ds, &hooks, &pois_cfg, f_method),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 
     let ls_cfg = SolverConfig { method: FitMethod::LeastSquares, compute_profile_ci: false, ..Default::default() };
-    let lrt_spec = ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "one_phase_decay".to_owned() };
+    let lrt_method = ModelComparisonMethod::LikelihoodRatioTest;
     assert!(matches!(
-        compare_models(&fit2, decay3.as_ref(), &ds, &hooks, &ls_cfg, &lrt_spec),
+        compare_models(&fit2, decay3.as_ref(), &ds, &hooks, &ls_cfg, lrt_method),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
 
-    let (fit3, aicc_cmp) = compare_models(
-        &fit2,
-        decay3.as_ref(),
-        &ds,
-        &hooks,
-        &pois_cfg,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "one_phase_decay".to_owned() },
-    )
-    .unwrap();
+    let (fit3, aicc_cmp) = compare_models(&fit2, decay3.as_ref(), &ds, &hooks, &pois_cfg, ModelComparisonMethod::Aicc).unwrap();
     let ModelComparisonOutcome::Aicc(a) = aicc_cmp else { panic!("expected Aicc") };
     assert_approx_eq(a.aicc_a, fit2.aic_c.unwrap(), 1e-12, 1e-12, "compare AICc A parity");
     assert_approx_eq(a.aicc_b, fit3.aic_c.unwrap(), 1e-12, 1e-12, "compare AICc B parity");
@@ -981,7 +973,7 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     let fit2_dsl_p = fit_with(&exp2, &ds_plat, &pois_cfg);
     // Unverified custom DSL vs built-in equation is rejected for LRT (R30.10).
     assert!(matches!(
-        compare_models(&fit2_dsl_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec),
+        compare_models(&fit2_dsl_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, lrt_method),
         Err(FitError::InvalidParameter { name: "comparison", .. })
     ));
     // Express the mathematically identical 2-parameter decay-to-zero null model as `one_phase_decay`
@@ -995,7 +987,7 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
         upper_bound: None,
     });
     let fit2_p = fit_with(decay3.as_ref(), &ds_plat, &pois_zero_plateau);
-    let (_fit3_p, lrt_cmp) = compare_models(&fit2_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec).unwrap();
+    let (_fit3_p, lrt_cmp) = compare_models(&fit2_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, lrt_method).unwrap();
     let ModelComparisonOutcome::LikelihoodRatioTest(lrt) = lrt_cmp else { panic!("expected LRT") };
     assert_eq!(lrt.df_diff, 1);
     assert!(lrt.preferred_complex_model);

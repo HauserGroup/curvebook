@@ -75,7 +75,7 @@ impl JsonSchema for ChecklistStatus {
     }
 
     fn json_schema() -> SchemaNode {
-        enum_schema(&["Pass", "Warn", "Violated", "Info"]).with_title("ChecklistStatus")
+        enum_schema(&["Warn", "Violated", "Info"]).with_title("ChecklistStatus")
     }
 }
 
@@ -547,7 +547,7 @@ fn layout_spec_schema() -> SchemaNode {
             ("panel_badges", enum_schema(&["UpperCaseLetters", "LowerCaseLetters", "None"])),
             ("background_fill", nullable_schema(ref_schema("Rgba8"))),
             ("items", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(item) }),
-            ("style_profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
+            ("style_profile", enum_schema(&["UnifiedV1"])),
             ("share_linked_grid_labels", bool_schema()),
             ("row_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
             ("col_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
@@ -860,7 +860,7 @@ fn figure_style_schema() -> SchemaNode {
     stroke_props.insert(4, ("error_bar_dash", enum_schema(&["Solid", "Dashed", "Dotted", "DashDot"])));
     object_schema(
         vec![
-            ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
+            ("profile", enum_schema(&["UnifiedV1"])),
             ("type_roles", pos_obj(&["title_pt", "axis_title_pt", "tick_pt", "legend_pt", "annotation_pt", "dense_pt", "badge_pt"])),
             ("stroke_roles", object_schema(stroke_props, &[], false)),
             ("marker_role", marker_role_schema),

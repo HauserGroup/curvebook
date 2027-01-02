@@ -11,7 +11,7 @@ mod series;
 mod series_paths;
 mod summary_stats;
 
-pub(crate) use crate::cartesian::{estimate_categorical_x_margins_pt, resolve_categorical_x_tick_layout};
+pub(crate) use crate::cartesian::resolve_categorical_x_tick_layout;
 #[doc(hidden)]
 pub use chrome::{ChromeAxes, render_cartesian_chrome_full};
 #[doc(hidden)]

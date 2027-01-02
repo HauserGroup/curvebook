@@ -745,7 +745,6 @@ fn map_canonical_kind_fields(params: &Value, kind: &AnalysisKind) -> Value {
     let mapping: Option<(&str, &str)> = match kind {
         AnalysisKind::LinearRegression(_) => Some(("deming", "deming_model_ii")),
         AnalysisKind::OutlierDetection(OutlierSpec::Rout { .. }) => Some(("q_percent", "fdr_q_percent")),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. }) => Some(("spearman", "spearman_rank")),
         AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. }) => Some(("k_clusters", "k_means_k")),
         _ => None,
     };
@@ -770,6 +769,11 @@ const NON_DIRECT_STRUCT_KEYS: &[&str] = &[
     "hypothetical",
     "as_fraction",
     "geisser_greenhouse",
+    "spearman",
+    "spearman_rank",
+    "comparison",
+    "event_code",
+    "censored_code",
     "yates_continuity",
     "q_percent",
     "fdr_q_percent",

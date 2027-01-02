@@ -5,7 +5,7 @@
 
 ## Goal {#goal}
 
-Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Baptista–Pike odds ratios. Then score a continuous diagnostic biomarker with a Receiver Operating Characteristic (ROC) curve, DeLong confidence intervals, and Youden's *J* optimal cutoff.
+Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Baptista–Pike odds ratios. Then score a continuous diagnostic biomarker with a Receiver Operating Characteristic (ROC) curve, DeLong confidence intervals, and an exploratory Youden's *J* cutoff.
 
 **Time:** about 8 minutes. **You need:** CurveBook installed and the basics from [Your first curve fit](../desktop-gui.md).
 
@@ -51,7 +51,7 @@ Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Bap
 2. With **Clinical Responder Counts** open, click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Contingency Table (Chi-Square / Fisher's Exact)**, and click **OK**.
 3. Choose **Fisher's exact test**, tick **Odds ratio, relative risk, and risk difference** and **Sensitivity & Specificity**, and click **OK**.
 
-**You should see:** Fisher's exact *P* ≈ 0.0003, Odds Ratio ≈ 6.15, Relative Risk ≈ 2.55, Risk Difference ≈ 0.425, and Cramér's *V* ≈ 0.425.
+**You should see:** (*N* = 80; *n* = 40 per arm) **Risk Difference** ≈ 0.425 (Newcombe–Wilson 95% CI: 0.207 to 0.590), **Odds Ratio** ≈ 6.15 (with exact Baptista–Pike 95% CI), **Relative Risk** ≈ 2.55 (with Koopman 95% CI), Cramér's *V* ≈ 0.425, and Fisher's exact *P* ≈ 0.0003.
 
 ### 2. Run ROC curve analysis with DeLong CI {#cont-roc}
 
@@ -60,7 +60,7 @@ Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Bap
 1. In the **Project Navigator**, select **Diagnostic Biomarker Scores** under **Data Tables**.
 2. Click **Analyze**, select **ROC Curve (DeLong CI)**, confirm **DeLong** is chosen for the AUC confidence interval, and click **OK**.
 
-**You should see:** **Area under ROC curve (AUC)** = 0.960 (SE ≈ 0.038, *P* < 0.0001 vs. 0.5) and optimal Youden *J* cutoff = 4.6 (Max Youden *J* = 0.80).
+**You should see:** (*n* = 10 per group) **Area under ROC curve (AUC)** = 0.960 (DeLong 95% CI: 0.886 to 1.000; SE ≈ 0.038; *P* < 0.0001 vs. 0.5) and exploratory (data-driven) maximum Youden's *J* cutoff = 4.6 (Max Youden *J* = 0.80).
 
 ### 3. Watch live ROC updates on a borderline score {#cont-live}
 
@@ -77,7 +77,7 @@ Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Bap
 ## Reading the results & exporting {#reading-results}
 
 - **2×2 intervals:** CurveBook reports an exact Baptista–Pike interval for the odds ratio, and score intervals for the relative risk (Koopman) and risk difference (Newcombe–Wilson). All three are more accurate than Wald intervals on small counts.
-- **ROC discrimination:** AUC = 0.5 matches chance and 1.0 indicates perfect separation. Youden's *J* picks the cutoff maximizing sensitivity + specificity − 1.
+- **ROC discrimination & cutoffs:** AUC = 0.5 matches chance and 1.0 indicates perfect separation. Maximum Youden's *J* picks the cutoff maximizing sensitivity + specificity − 1 from the observed sample, so it is an **exploratory (data-driven)** threshold: in-sample sensitivity and specificity at a data-chosen cutoff are optimistically biased and require validation in an independent cohort. For confirmatory diagnostic inference, evaluate a pre-specified threshold instead.
 - **Exporting:** From either results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the ROC graph, choose **File › Export › Figure…**.
 
 ---

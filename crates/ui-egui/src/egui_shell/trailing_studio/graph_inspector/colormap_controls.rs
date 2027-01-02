@@ -322,7 +322,7 @@ fn scan_heatmap_data_sheet(ds: &curvebook_doc::DataSheet, record: &mut impl FnMu
 /// Compute the drawn continuous heatmap color domain `(lo, hi)` matching `compile_heatmap` (`CB-1807`),
 /// so turning off "Auto bounds" seeds from the actual rendered value range instead of `-1..1`.
 pub(super) fn compute_drawn_heatmap_range(doc: &curvebook_doc::ProjectDocument, gs: &GraphSheet) -> (f64, f64) {
-    use curvebook_doc::{AnalysisKind, ColorScale, FigureStyleProfile, MultivariateSpec, ResultCell, ResultTabKind};
+    use curvebook_doc::{AnalysisKind, ColorScale, MultivariateSpec, ResultCell, ResultTabKind};
     use curvebook_palette::{ColorRamp, ColormapId};
 
     let (scale, explicit_ramp, explicit_center) = match gs.spec.multivariate.as_ref().map(|m| &m.color) {
@@ -378,9 +378,7 @@ pub(super) fn compute_drawn_heatmap_range(doc: &curvebook_doc::ProjectDocument, 
         Some(ColorRamp::Custom { .. }) => false,
         None => min_v < 0.0 && max_v > 0.0,
     };
-    let center = explicit_center.or_else(|| {
-        (explicit_ramp.is_none() && is_diverging && !matches!(gs.spec.figure_style.profile, FigureStyleProfile::LegacyV1)).then_some(0.0)
-    });
+    let center = explicit_center.or_else(|| (explicit_ramp.is_none() && is_diverging).then_some(0.0));
     if is_diverging
         && !positive_only
         && let Some(c) = center

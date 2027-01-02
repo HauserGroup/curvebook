@@ -61,11 +61,12 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 16, apply: migrate_v16_to_v17 },
     VersionStep { from_version: 17, apply: migrate_v17_to_v18 },
     VersionStep { from_version: 18, apply: migrate_v18_to_v19 },
+    VersionStep { from_version: 19, apply: super::migration_v20::migrate_v19_to_v20 },
 ];
 
 /// Oldest schema version whose migration steps only raise `schema_version`, so its files can be read directly as
 /// the current typed document. Raise this whenever a later step changes content.
-pub(super) const FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION: u32 = 14;
+pub(super) const FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION: u32 = 20;
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
 
@@ -304,19 +305,58 @@ fn migrate_v13_to_v14(value: &mut serde_json::Value) -> Result<(), FormatError> 
     Ok(())
 }
 
+fn materialize_legacy_error_bar_small_n(eb: &mut serde_json::Value) {
+    if let Some(eb_obj) = eb.as_object_mut() {
+        eb_obj.entry(String::from("small_n")).or_insert_with(|| serde_json::Value::String(String::from("Show")));
+    }
+}
+
 fn migrate_v11_to_v12(value: &mut serde_json::Value) -> Result<(), FormatError> {
     migrate_result_sheet_step(value, 12);
     if let Some(graph_sheets) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) {
         for gs in graph_sheets {
+            let sheet_title = gs.get("title").and_then(serde_json::Value::as_str).map(str::to_owned);
             if let Some(spec) = gs.get_mut("spec").and_then(serde_json::Value::as_object_mut) {
-                spec.entry(String::from("figure_style")).or_insert_with(|| serde_json::json!({ "profile": "LegacyV1" }));
+                spec.entry(String::from("figure_style")).or_insert_with(|| serde_json::json!({ "profile": "UnifiedV1" }));
+                if spec.get("canvas_size_pt").is_none_or(serde_json::Value::is_null) {
+                    spec.insert(String::from("canvas_size_pt"), serde_json::json!({ "width": 360.0, "height": 260.0 }));
+                }
+                if spec.get("title").is_none_or(serde_json::Value::is_null)
+                    && let Some(title) = sheet_title.as_deref()
+                    && !title.is_empty()
+                {
+                    spec.insert(String::from("title"), serde_json::Value::String(title.to_owned()));
+                }
+                if spec.get("title").and_then(serde_json::Value::as_str).is_some_and(|t| !t.trim().is_empty()) {
+                    spec.entry(String::from("custom_title")).or_insert(serde_json::Value::Bool(true));
+                }
+                if let Some(series_arr) = spec.get_mut("series").and_then(serde_json::Value::as_array_mut) {
+                    for series in series_arr {
+                        if let Some(s_obj) = series.as_object_mut() {
+                            if let Some(eb) = s_obj.get_mut("y_error_bars") {
+                                materialize_legacy_error_bar_small_n(eb);
+                            }
+                            if let Some(eb) = s_obj.get_mut("x_error_bars") {
+                                materialize_legacy_error_bar_small_n(eb);
+                            }
+                        }
+                    }
+                }
+                if let Some(mv_eb) = spec
+                    .get_mut("multivariate")
+                    .and_then(|v| v.get_mut("plot_mode"))
+                    .and_then(|v| v.get_mut("CategoricalSummary"))
+                    .and_then(|v| v.get_mut("y_error_bars"))
+                {
+                    materialize_legacy_error_bar_small_n(mv_eb);
+                }
             }
         }
     }
     if let Some(layout_sheets) = value.get_mut("layout_sheets").and_then(serde_json::Value::as_array_mut) {
         for ls in layout_sheets {
             if let Some(spec) = ls.get_mut("spec").and_then(serde_json::Value::as_object_mut) {
-                spec.entry(String::from("style_profile")).or_insert_with(|| serde_json::Value::String(String::from("LegacyV1")));
+                spec.entry(String::from("style_profile")).or_insert_with(|| serde_json::Value::String(String::from("UnifiedV1")));
             }
         }
     }
@@ -945,7 +985,7 @@ fn set_default_str(obj: &mut serde_json::Map<String, serde_json::Value>, key: &s
     obj.entry(String::from(key)).or_insert_with(|| serde_json::Value::String(String::from(value)));
 }
 
-fn backfill_top_level_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
+pub(super) fn backfill_top_level_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
     set_default_str(obj, "title", "Untitled Project");
     set_default_arrays(obj, &["data_sheets", "info_sheets", "result_sheets", "graph_sheets", "layout_sheets", "checkpoints", "image_assets"]);
     set_default_nulls(obj, &["active_sheet_id", "family_anchor_sheet_id"]);

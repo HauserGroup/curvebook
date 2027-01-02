@@ -1,7 +1,7 @@
 //! Step 5 Round-2 human-path GUI regression guards for `F25`, `F26`, and `F27`:
 //! - `F25`: Undo/Redo, Copy, Sort, Convert, Sample, Sheet Delete/Freeze disabled behind Welcome/Launcher
 //!   and Portfolio Gallery overlays; `edit.pasteGraphStyle`, `ui.layout.distribute`,
-//!   `layout.alignOrigins`, `ui.graph.updateFigureStyle`, `ui.canvas.applyPreset`, and
+//!   `layout.alignOrigins`, `ui.canvas.applyPreset`, and
 //!   `ui.graph.compactLetterDisplay` disabled on Data Tables (never mutating hidden Graph/Layout).
 //! - `F26`: `ui.info.removeConstant` requires a selected constant row on the focused Info sheet,
 //!   never leaks selection across two Info sheets, targets strictly the focused Secondary split
@@ -36,7 +36,7 @@ fn assert_menu_item_disabled(h: &mut crate::human_wf_common::EguiWfHarness, menu
 /// 4A (`F25`). Overlays (`Launcher` via `toolbar.home` and `Portfolio Gallery` via `View > Gallery`)
 /// must disable Undo, Redo, Copy, Sort, Convert, Sample, Sheet Delete/Freeze, and block `Cmd+Z`
 /// from silently undoing hidden `Table A`. While `Table A` is active on screen, graph/layout
-/// mutators (`Paste Graph Style`, `Equalize Gaps`, `Align Plot Origins`, `Update Figure Style`,
+/// mutators (`Paste Graph Style`, `Equalize Gaps`, `Align Plot Origins`,
 /// `Compact Letter Display`, `Canvas Preset`) must be disabled in menus and Command Palette and
 /// leave hidden `Graph A` and `Layout 1` untouched.
 #[test]
@@ -65,7 +65,6 @@ fn vt_split_round2_overlays_block_undo_redo_and_non_table_mutators() -> TestRes 
         ("menu.edit", &["menu.edit.paste_special"][..], "menu.edit.pasteGraphStyle"),
         ("menu.arrange", &[][..], "menu.ui.layout.distribute"),
         ("menu.arrange", &[][..], "menu.layout.alignOrigins"),
-        ("menu.change", &[][..], "menu.ui.graph.updateFigureStyle"),
         ("menu.insert", &["menu.insert.object"][..], "menu.ui.graph.compactLetterDisplay"),
     ] {
         assert_menu_item_disabled(&mut h, menu_wid, subs, item_wid, "on active Table A")?;
@@ -74,7 +73,6 @@ fn vt_split_round2_overlays_block_undo_redo_and_non_table_mutators() -> TestRes 
         ("Paste Graph Style", "edit.pasteGraphStyle"),
         ("Equalize Gaps", "ui.layout.distribute"),
         ("Align Plot Origins", "layout.alignOrigins"),
-        ("Update to Current Figure Style", "ui.graph.updateFigureStyle"),
         ("Append Cluster Column", "ui.result.appendClusterColumn"),
     ] {
         let ran = try_run_command_palette_cmd(&mut h, query, Some(cmd_id))?;

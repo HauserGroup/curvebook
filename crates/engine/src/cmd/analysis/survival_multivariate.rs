@@ -102,15 +102,7 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
                 return Err(bad_input(format!("`plot_segments` ({seg}) must be in 1..={}", SimpleLogisticSpec::MAX_PLOT_SEGMENTS)));
             }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            multiplicity,
-            compute_rmst,
-            rmst_horizon,
-            event_code,
-            censored_code,
-            status_codes,
-            ..
-        }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, compute_rmst, rmst_horizon, status_codes, .. }) => {
             super::compare_groups::validate_multiplicity_spec_semantics(multiplicity, true, true)?;
             if *compute_rmst && rmst_horizon.is_none() {
                 return Err(bad_input("`rmst_horizon` is required when `compute_rmst` is true; enter a finite positive time horizon (tau > 0)"));
@@ -120,10 +112,10 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
             {
                 return Err(bad_input("`rmst_horizon` must be a finite positive time horizon (tau > 0)"));
             }
-            validate_survival_status_pair(*event_code, *censored_code, status_codes.as_ref())?;
+            validate_survival_status_pair(status_codes.as_ref())?;
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { event_code, censored_code, status_codes, .. }) => {
-            validate_survival_status_pair(*event_code, *censored_code, status_codes.as_ref())?;
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { status_codes, .. }) => {
+            validate_survival_status_pair(status_codes.as_ref())?;
         }
         AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() => {
             return Err(bad_input("`gray_rho` must be finite"));
@@ -133,13 +125,9 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
     Ok(())
 }
 
-fn validate_survival_status_pair(
-    event_code: Option<f64>,
-    censored_code: Option<f64>,
-    status_codes: Option<&SurvivalStatusCodes>,
-) -> Result<(), EngineError> {
-    let ev = status_codes.and_then(|sc| sc.event.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)));
-    let cen = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)));
+fn validate_survival_status_pair(status_codes: Option<&SurvivalStatusCodes>) -> Result<(), EngineError> {
+    let ev = SurvivalStatusCodes::effective_event(status_codes);
+    let cen = SurvivalStatusCodes::effective_censored(status_codes);
     if !ev.is_valid() {
         return Err(bad_input("`event_code` must be a finite number or non-empty text"));
     }
@@ -152,14 +140,8 @@ fn validate_survival_status_pair(
     Ok(())
 }
 
-fn apply_survival_code_override(
-    raw: &Value,
-    field_name: &str,
-    legacy_slot: &mut Option<f64>,
-    typed_slot: &mut Option<SurvivalStatusCode>,
-) -> Result<(), EngineError> {
+fn apply_survival_code_override(raw: &Value, field_name: &str, typed_slot: &mut Option<SurvivalStatusCode>) -> Result<(), EngineError> {
     if raw.is_null() {
-        *legacy_slot = None;
         *typed_slot = None;
         return Ok(());
     }
@@ -167,8 +149,7 @@ fn apply_survival_code_override(
         if !n.is_finite() {
             return Err(bad_input(format!("`{field_name}` must be finite")));
         }
-        *legacy_slot = Some(n);
-        *typed_slot = None;
+        *typed_slot = Some(SurvivalStatusCode::Number(n));
         return Ok(());
     }
     if let Some(s) = raw.as_str() {
@@ -176,19 +157,13 @@ fn apply_survival_code_override(
         if trimmed.is_empty() {
             return Err(bad_input(format!("`{field_name}` must not be empty or whitespace")));
         }
-        *legacy_slot = None;
         *typed_slot = Some(SurvivalStatusCode::Text(trimmed.to_owned()));
         return Ok(());
     }
     Err(bad_input(format!("`{field_name}` must be a finite number, non-empty string, or null")))
 }
 
-fn apply_survival_status_overrides(
-    norm: &Value,
-    event_code: &mut Option<f64>,
-    censored_code: &mut Option<f64>,
-    status_codes: &mut Option<SurvivalStatusCodes>,
-) -> Result<(), EngineError> {
+fn apply_survival_status_overrides(norm: &Value, status_codes: &mut Option<SurvivalStatusCodes>) -> Result<(), EngineError> {
     let touched = norm.get("status_codes").is_some() || norm.get("event_code").is_some() || norm.get("censored_code").is_some();
     if !touched {
         return Ok(());
@@ -213,13 +188,13 @@ fn apply_survival_status_overrides(
         }
     }
     if let Some(raw_ev) = norm.get("event_code") {
-        apply_survival_code_override(raw_ev, "event_code", event_code, &mut next_typed.event)?;
+        apply_survival_code_override(raw_ev, "event_code", &mut next_typed.event)?;
     }
     if let Some(raw_cen) = norm.get("censored_code") {
-        apply_survival_code_override(raw_cen, "censored_code", censored_code, &mut next_typed.censored)?;
+        apply_survival_code_override(raw_cen, "censored_code", &mut next_typed.censored)?;
     }
     *status_codes = (!next_typed.is_empty()).then_some(next_typed);
-    validate_survival_status_pair(*event_code, *censored_code, status_codes.as_ref())
+    validate_survival_status_pair(status_codes.as_ref())
 }
 
 fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize, event: &SurvivalStatusCode, censored: &SurvivalStatusCode) -> bool {
@@ -245,18 +220,14 @@ pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[us
         mv_group_column,
         mv_status_columns,
         mv_group_columns,
-        event_code,
-        censored_code,
         status_codes,
         ..
     } = surv
     else {
         return;
     };
-    let (ev_code, cen_code) = match status_codes.as_ref() {
-        Some(sc) => (sc.resolve_event(*event_code), sc.resolve_censored(*censored_code)),
-        None => (SurvivalStatusCode::Number(event_code.unwrap_or(1.0)), SurvivalStatusCode::Number(censored_code.unwrap_or(0.0))),
-    };
+    let ev_code = SurvivalStatusCodes::effective_event(status_codes.as_ref());
+    let cen_code = SurvivalStatusCodes::effective_censored(status_codes.as_ref());
     let n_vars = mv.variables.len();
     if mv_time_column.is_some_and(|t| t >= n_vars)
         || mv_status_column.is_some_and(|s| s >= n_vars)
@@ -702,8 +673,6 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: RegressionCiMethod::default(),
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
             status_codes: None,
         }),
@@ -719,10 +688,10 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
             AnalysisKind::Multivariate(default_pca())
         }
         "correlation" | "correlation_matrix" => {
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson })
         }
         "kendall" | "kendall_tau_b" | "kendall_correlation" => {
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::KendallTauB) })
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::KendallTauB })
         }
         "clustering" | "kmeans" => AnalysisKind::Multivariate(MultivariateSpec::Clustering {
             k_means_k: (name == "kmeans").then_some(3),
@@ -748,16 +717,7 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
 pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::Survival(spec) => match spec {
-            SurvivalAnalysisSpec::KaplanMeier {
-                multiplicity,
-                event_code,
-                censored_code,
-                status_codes,
-                treat_other_as,
-                reference_group,
-                display_metric,
-                ..
-            } => {
+            SurvivalAnalysisSpec::KaplanMeier { multiplicity, status_codes, treat_other_as, reference_group, display_metric, .. } => {
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
                 if let Some(raw_dm) = norm.get("display_metric") {
                     if raw_dm.is_null() {
@@ -767,7 +727,7 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
                         *display_metric = Some(parsed);
                     }
                 }
-                apply_survival_status_overrides(norm, event_code, censored_code, status_codes)?;
+                apply_survival_status_overrides(norm, status_codes)?;
                 apply_multiplicity_override(multiplicity, norm, true, true)?;
                 if let Some(val) = norm.get("reference_group") {
                     *reference_group = if val.is_null() {
@@ -777,21 +737,12 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
                     };
                 }
             }
-            SurvivalAnalysisSpec::CoxProportionalHazards {
-                reference_levels,
-                tie_method,
-                ci_method,
-                event_code,
-                censored_code,
-                status_codes,
-                treat_other_as,
-                ..
-            } => {
+            SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, tie_method, ci_method, status_codes, treat_other_as, .. } => {
                 apply_reference_levels(norm, reference_levels)?;
                 apply_enum_field(norm, "tie_method", tie_method, "Cox `tie_method`")?;
                 apply_enum_field(norm, "ci_method", ci_method, "Cox `ci_method`")?;
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "Cox `treat_other_as`")?;
-                apply_survival_status_overrides(norm, event_code, censored_code, status_codes)?;
+                apply_survival_status_overrides(norm, status_codes)?;
             }
         },
         AnalysisKind::RocCurve(spec) => {
@@ -845,22 +796,22 @@ fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value
         MultivariateSpec::Pca { retention_rule, .. } => {
             apply_enum_field(norm, "retention_rule", retention_rule, "PCA `retention_rule`")?;
         }
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
+        MultivariateSpec::CorrelationMatrix { method } => {
             if let Some(m_val) = norm.get("method") {
                 if m_val.is_null() {
-                    *method = None;
+                    *method = CorrelationMethod::Pearson;
                 } else {
-                    let parsed = match m_val.as_str().map(norm_alnum_lower).as_deref() {
+                    *method = match m_val.as_str().map(norm_alnum_lower).as_deref() {
                         Some("pearson" | "r") => CorrelationMethod::Pearson,
                         Some("spearman" | "spearmanrank" | "rho") => CorrelationMethod::Spearman,
                         Some("kendall" | "kendalltaub" | "taub") => CorrelationMethod::KendallTauB,
                         _ => parse_serde_enum(m_val, "correlation `method`")?,
                     };
-                    *method = Some(parsed);
-                    *spearman_rank = parsed == CorrelationMethod::Spearman;
                 }
-            } else if norm.get("spearman_rank").is_some_and(|v| !v.is_null()) {
-                *method = Some(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
+            } else if let Some(sp) =
+                crate::cmd::analysis::opt_bool_checked(norm, "spearman_rank")?.or(crate::cmd::analysis::opt_bool_checked(norm, "spearman")?)
+            {
+                *method = if sp { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson };
             }
         }
     }
@@ -877,8 +828,6 @@ pub(super) fn default_km_survival() -> SurvivalAnalysisSpec {
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         treat_other_as: SurvivalOtherValuePolicy::default(),
         status_codes: None,
         ratio_median_ci: false,

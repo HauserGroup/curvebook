@@ -258,8 +258,6 @@ fn wf39_human_cox_ph_efron_ties_and_covariate_curves() -> TestRes {
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     });

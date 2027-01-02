@@ -229,12 +229,7 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
         "ds-2x3",
         AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..Default::default() }),
     )?;
-    run(
-        &mut session,
-        "res-sp",
-        "ds-col",
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) }),
-    )?;
+    run(&mut session, "res-sp", "ds-col", AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman }))?;
 
     // Fixed-method tests must remain None (no unnecessary golden churn):
     run(&mut session, "res-t", "ds-col", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))?;
@@ -248,7 +243,7 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
         &mut session,
         "res-pearson",
         "ds-col",
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }),
     )?;
 
     let d = session.document();
@@ -555,8 +550,8 @@ fn result_generate_report_is_scene_independent_without_figure_and_reconciles_10_
 }
 
 #[test]
-fn mixed_series_dispersion_in_methods_report_and_legacy_preflight_notice() {
-    use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveSpec, ErrorBarMetric, ErrorBarSpec, FigureStyle, GraphSheet, WhiskerMethod};
+fn mixed_series_dispersion_in_methods_report() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveSpec, ErrorBarMetric, ErrorBarSpec, GraphSheet, WhiskerMethod};
     use curvebook_engine::methods_report::ReportScope;
 
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).expect("col");
@@ -587,24 +582,14 @@ fn mixed_series_dispersion_in_methods_report_and_legacy_preflight_notice() {
     doc.add_data_sheet(ds).expect("add ds");
     doc.add_result_sheet(res).expect("add res");
     doc.add_graph_sheet(gs).expect("add gs");
-    let mut session = Session::from_document(doc);
+    let session = Session::from_document(doc);
 
-    // 1. Methods report names each series' uncertainty rule (FD24).
+    // Methods report names each series' uncertainty rule (FD24).
     let report = generate_methods_report_with_scope(session.document(), &SheetId::new("res-mix"), ReportFormat::PlainText, ReportScope::Methods)
         .expect("methods report");
     assert!(report.contains("Ctrl: SD"), "{report}");
     assert!(report.contains("Drug: 95% CI"), "{report}");
     assert!(report.contains("Box: whiskers: Tukey 1.5"), "{report}");
-
-    // 2. LegacyV1 preflight emits quiet dismissible info notice without failing export or changing scene (FD25).
-    session.execute("graph.setSpec", json!({ "sheet_id": "g-mix", "spec": { "figure_style": FigureStyle::legacy_v1() } })).expect("set legacy");
-    let pf = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-mix" })).expect("preflight");
-    assert_eq!(pf.payload["passed"], json!(true));
-    let issues = pf.payload["issues"].as_array().expect("issues");
-    assert!(issues.iter().any(|i| i["code"] == "legacy_missing_dispersion_label" && i["severity"] == "info"), "{issues:?}");
-    session.execute("graph.dismissAdvisory", json!({ "sheet_id": "g-mix", "code": "legacy_missing_dispersion_label" })).expect("dismiss");
-    let pf_after = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-mix" })).expect("preflight after");
-    assert!(pf_after.payload["issues"].as_array().expect("issues").iter().all(|i| i["code"] != "legacy_missing_dispersion_label"), "{pf_after:?}");
 }
 
 #[test]

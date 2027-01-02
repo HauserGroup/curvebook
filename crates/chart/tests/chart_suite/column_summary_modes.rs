@@ -465,13 +465,6 @@ fn default_group_graph_uses_95ci_and_omits_bar_at_small_n() {
     let gs_sd = GraphSheet { id: SheetId::new("g-sd"), spec: spec_sd, ..gs.clone() };
     let sc_sd = compile_graph(&gs_sd, &doc).unwrap();
     assert_eq!(filled_bar_rects(&sc_sd).len(), 2, "explicit SD error bar at n=3 must never be overridden");
-
-    // Saved LegacyV1 figure at n = 3 is NEVER altered (F2.11).
-    let mut spec_legacy = spec_bar;
-    spec_legacy.figure_style = curvebook_doc::FigureStyle::legacy_v1();
-    let gs_legacy = GraphSheet { id: SheetId::new("g-leg"), spec: spec_legacy, ..gs };
-    let sc_legacy = compile_graph(&gs_legacy, &doc).unwrap();
-    assert_eq!(filled_bar_rects(&sc_legacy).len(), 2, "saved LegacyV1 figure at n=3 must keep its legacy bar");
 }
 
 #[test]
@@ -566,7 +559,7 @@ fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
 }
 
 #[test]
-fn unified_raincloud_emits_native_cubic_clouds_while_legacy_v1_preserves_polygon() {
+fn unified_raincloud_emits_native_cubic_clouds() {
     let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 16).unwrap();
     tbl.data_sets[0].title = String::from("Ctrl");
     tbl.data_sets[1].title = String::from("Drug");
@@ -612,23 +605,6 @@ fn unified_raincloud_emits_native_cubic_clouds_while_legacy_v1_preserves_polygon
         })
         .count();
     assert_eq!(cubic_clouds, 2, "UnifiedV1 raincloud must emit 2 native CubicTo clouds");
-
-    let mut spec_leg = spec;
-    spec_leg.figure_style = curvebook_doc::FigureStyle::legacy_v1();
-    let gs_leg = GraphSheet { id: SheetId::new("g-rc-leg"), spec: spec_leg, ..gs };
-    let sc_leg = compile_graph(&gs_leg, &doc).unwrap();
-    let leg_cubic_clouds = sc_leg
-        .primitives
-        .iter()
-        .filter(|p| {
-            matches!(
-                p,
-                ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. }
-                if f.color == cloud_fill && path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. }))
-            )
-        })
-        .count();
-    assert_eq!(leg_cubic_clouds, 0, "LegacyV1 raincloud must preserve polygonal contour");
 }
 
 #[test]
@@ -854,7 +830,6 @@ fn aligned_dot_plot_default_covers_column_grouped_nested_small_n_beeswarm_and_sa
     let mut doc_saved = ProjectDocument::new("SavedBar").unwrap();
     doc_saved.add_data_sheet(ds_saved.clone()).unwrap();
     let mut saved_spec = GraphSpec::default_for_data_sheet(&ds_saved);
-    saved_spec.figure_style = curvebook_doc::FigureStyle::legacy_v1();
     for (idx, s) in saved_spec.series.iter_mut().enumerate() {
         s.gdo = GraphicalDataObject::BarWithReplicates {
             summary: SummaryMeasure::Mean,
@@ -1240,64 +1215,124 @@ fn boxplot_violin_and_raincloud_kde_profile_matches_r_density() {
         ),
     ];
 
+    let mut sorted_kde = kde_x.clone();
+    sorted_kde.sort_by(f64::total_cmp);
+    let exact_kde = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&sorted_kde, 65, true, None).expect("KDE profile").points;
+    let exact_max_d = exact_kde.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max);
+    assert!(exact_max_d > 0.0, "degenerate KDE density");
+    let exact_probe_y: Vec<f64> = probe_indices.iter().map(|&idx| exact_kde[idx].0).collect();
+    let exact_probe_norm: Vec<f64> = probe_indices.iter().map(|&idx| exact_kde[idx].1 / exact_max_d).collect();
+    oracles
+        .assert_case(case_id, &[("probe_y", ActualValue::from(exact_probe_y)), ("probe_norm_density", ActualValue::from(exact_probe_norm.clone()))]);
+
+    let lo_x = sorted_kde[0];
+    let hi_x = sorted_kde[sorted_kde.len() - 1];
+
     for (label, gdo) in gdos {
-        // 1. LegacyV1 polygonal contour exposes exact 130-vertex (2 x 65) KDE profile.
-        let mut spec_leg = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
-        spec_leg.figure_style = curvebook_doc::FigureStyle::legacy_v1();
-        spec_leg.series[0].gdo = gdo.clone();
-        spec_leg.series[0].y_error_bars = None;
-        let sc_leg = compile_graph(&graph_of(spec_leg), &doc).expect("compile legacy KDE");
-        let (y_min, y_max) = sc_leg.resolved_y_domain.expect("y domain");
-        let plot = sc_leg.plot_rect_pt;
-        let py_to_val = |py: f64| y_min + ((plot.bottom() - py) / plot.height) * (y_max - y_min);
-
-        let verts: Vec<curvebook_chart::PointPt> = sc_leg
-            .primitives
-            .iter()
-            .find_map(|p| match p {
-                ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == cloud_fill && path.commands.len() == 131 => {
-                    let pts: Vec<_> = path
-                        .commands
-                        .iter()
-                        .filter_map(|c| match *c {
-                            PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt),
-                            _ => None,
-                        })
-                        .collect();
-                    (pts.len() == 130).then_some(pts)
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{label}: expected 130-vertex LegacyV1 KDE contour"));
-
-        let mut ys = Vec::with_capacity(65);
-        let mut widths = Vec::with_capacity(65);
-        for i in 0..65 {
-            let right = verts[i];
-            let left = verts[129 - i];
-            assert!((right.y - left.y).abs() < 1e-6, "{label}: mismatched left/right y at index {i}");
-            ys.push(py_to_val(right.y));
-            widths.push((right.x - left.x).abs());
-        }
-        let max_w = widths.iter().copied().fold(0.0_f64, f64::max);
-        assert!(max_w > 1.0, "{label}: degenerate KDE width {max_w}");
-        let probe_y: Vec<f64> = probe_indices.iter().map(|&idx| ys[idx]).collect();
-        let probe_norm: Vec<f64> = probe_indices.iter().map(|&idx| widths[idx] / max_w).collect();
-        oracles.assert_case(case_id, &[("probe_y", ActualValue::from(probe_y)), ("probe_norm_density", ActualValue::from(probe_norm))]);
-
-        // 2. UnifiedV1 emits native CubicTo Bezier density contour.
+        // UnifiedV1 emits native CubicTo Bezier density contour; sample the flattened contour
+        // across the 65-point KDE grid to verify rendered geometry tracks the KDE profile.
         let mut spec_uni = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
         spec_uni.series[0].gdo = gdo;
         spec_uni.series[0].y_error_bars = None;
         let sc_uni = compile_graph(&graph_of(spec_uni), &doc).expect("compile unified KDE");
-        let has_cubic = sc_uni.primitives.iter().any(|p| {
-            matches!(
-                p,
+        let (y_min, y_max) = sc_uni.resolved_y_domain.expect("y domain");
+        let plot = sc_uni.plot_rect_pt;
+        let val_to_py = |v: f64| plot.bottom() - ((v - y_min) / (y_max - y_min)) * plot.height;
+
+        let path = sc_uni
+            .primitives
+            .iter()
+            .find_map(|p| match p {
                 ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. }
-                    if f.color == cloud_fill && path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. }))
-            )
-        });
-        assert!(has_cubic, "{label}: UnifiedV1 must emit native CubicTo Bezier contour");
+                    if f.color == cloud_fill && path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. })) =>
+                {
+                    Some(path)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label}: expected UnifiedV1 CubicTo KDE contour"));
+
+        let mut segs: Vec<(curvebook_chart::PointPt, curvebook_chart::PointPt)> = Vec::new();
+        let mut start = curvebook_chart::PointPt::new(0.0, 0.0);
+        let mut cur = start;
+        for cmd in &path.commands {
+            match *cmd {
+                PathCmd::MoveTo(pt) => {
+                    start = pt;
+                    cur = pt;
+                }
+                PathCmd::LineTo(pt) => {
+                    segs.push((cur, pt));
+                    cur = pt;
+                }
+                PathCmd::QuadTo { control, to } => {
+                    let mut prev = cur;
+                    for s in 1..=32 {
+                        let t = (s as f64) / 32.0;
+                        let u = 1.0 - t;
+                        let pt = curvebook_chart::PointPt::new(
+                            u * u * cur.x + 2.0 * u * t * control.x + t * t * to.x,
+                            u * u * cur.y + 2.0 * u * t * control.y + t * t * to.y,
+                        );
+                        segs.push((prev, pt));
+                        prev = pt;
+                    }
+                    cur = to;
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    let mut prev = cur;
+                    for s in 1..=32 {
+                        let t = (s as f64) / 32.0;
+                        let u = 1.0 - t;
+                        let pt = curvebook_chart::PointPt::new(
+                            u * u * u * cur.x + 3.0 * u * u * t * c1.x + 3.0 * u * t * t * c2.x + t * t * t * to.x,
+                            u * u * u * cur.y + 3.0 * u * u * t * c1.y + 3.0 * u * t * t * c2.y + t * t * t * to.y,
+                        );
+                        segs.push((prev, pt));
+                        prev = pt;
+                    }
+                    cur = to;
+                }
+                PathCmd::Close => {
+                    segs.push((cur, start));
+                    cur = start;
+                }
+            }
+        }
+
+        let mut widths = Vec::with_capacity(65);
+        for i in 0..65 {
+            let y_val = lo_x + (hi_x - lo_x) * (i as f64) / 64.0;
+            let py = val_to_py(y_val);
+            let mut x_min = f64::INFINITY;
+            let mut x_max = f64::NEG_INFINITY;
+            for &(p0, p1) in &segs {
+                let lo_y = p0.y.min(p1.y);
+                let hi_y = p0.y.max(p1.y);
+                if py >= lo_y - 1e-6 && py <= hi_y + 1e-6 {
+                    if (p1.y - p0.y).abs() < 1e-12 {
+                        x_min = x_min.min(p0.x.min(p1.x));
+                        x_max = x_max.max(p0.x.max(p1.x));
+                    } else {
+                        let t = curvebook_math::SafeClamp::clamp_or_lo((py - p0.y) / (p1.y - p0.y), 0.0, 1.0);
+                        let x = p0.x + t * (p1.x - p0.x);
+                        x_min = x_min.min(x);
+                        x_max = x_max.max(x);
+                    }
+                }
+            }
+            assert!(x_min.is_finite() && x_max.is_finite(), "{label}: scanline missed contour at index {i}");
+            widths.push((x_max - x_min).abs());
+        }
+        let max_w = widths.iter().copied().fold(0.0_f64, f64::max);
+        assert!(max_w > 1.0, "{label}: degenerate KDE width {max_w}");
+        for (&idx, &expected_norm) in probe_indices.iter().zip(&exact_probe_norm) {
+            let rendered_norm = widths[idx] / max_w;
+            assert!(
+                (rendered_norm - expected_norm).abs() < 0.01,
+                "{label}: rendered CubicTo normalized width at idx {idx} ({rendered_norm:.5}) diverged from KDE ({expected_norm:.5})"
+            );
+        }
     }
 }
 

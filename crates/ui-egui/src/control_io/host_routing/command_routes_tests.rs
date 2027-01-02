@@ -301,7 +301,6 @@ fn round2_f25_graph_layout_paste_link_and_undo_guards() {
 
     let graph_cmds = [
         "edit.pasteResultTable",
-        "graph.updateFigureStyle",
         "graph.restoreAdvisories",
         "graph.dismissAdvisory",
         "graph.setDirectLabelOffset",

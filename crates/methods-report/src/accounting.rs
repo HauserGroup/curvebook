@@ -831,7 +831,7 @@ mod tests {
         let mut corr_spec = AnalysisSpec::new(
             "corr-y",
             "xy-ex",
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
         )?;
         corr_spec.selected_data_sets = vec![1, 2];
         doc.add_result_sheet(ResultSheet::new(corr_spec)?)?;

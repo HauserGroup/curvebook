@@ -379,7 +379,7 @@ fn r45_versioned_serde_roundtrip_and_legacy_compatibility() {
         &data,
         &HookContext::default(),
         &robust_cfg,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "log_agonist_vs_response_3pl".into() },
+        curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF,
     )
     .unwrap();
     let comp_rt: ModelComparisonResult = serde_json::from_str(&serde_json::to_string(&comp).unwrap()).unwrap();

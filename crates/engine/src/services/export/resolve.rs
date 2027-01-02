@@ -426,16 +426,6 @@ pub fn compile_visual_scene_for_export_with_options(
     Ok(scene)
 }
 
-/// Compile a graph or layout sheet for headless export, omitting hover metadata (`CB-1157`).
-#[allow(dead_code)]
-pub(super) fn compile_visual_scene_for_export_with_typography(
-    doc: &ProjectDocument,
-    id: &SheetId,
-    typography: &ExportTypography,
-) -> Result<ChartScene, EngineError> {
-    compile_visual_scene_for_export_with_options(doc, id, typography, &ExportSceneOptions::default())
-}
-
 pub(super) fn resolve_visual_scene_with_options(
     doc: &ProjectDocument,
     target: &ExportTarget,
@@ -462,15 +452,6 @@ pub(super) fn resolve_visual_scene_with_options(
                 .with_remediation("Create a graph or layout sheet before exporting a figure."))
         }
     }
-}
-
-#[allow(dead_code)]
-pub(super) fn resolve_visual_scene(
-    doc: &ProjectDocument,
-    target: &ExportTarget,
-    typography: &ExportTypography,
-) -> Result<(SheetId, ChartScene), EngineError> {
-    resolve_visual_scene_with_options(doc, target, typography, &ExportSceneOptions::default())
 }
 
 pub(super) fn check_raster_dim_bounds(w_f: f64, h_f: f64, dpi_val: u16, max_dim: u32) -> Result<(u32, u32), EngineError> {

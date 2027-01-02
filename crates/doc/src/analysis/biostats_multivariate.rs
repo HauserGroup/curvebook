@@ -108,24 +108,6 @@ pub enum CorrelationMethod {
     KendallTauB,
 }
 
-impl CorrelationMethod {
-    /// Resolve the active correlation coefficient from the optional [`CorrelationMethod`] override
-    /// and the legacy `spearman_rank` boolean (`Some(m)` takes precedence over `spearman_rank`).
-    #[must_use]
-    pub const fn resolve(spearman_rank: bool, method: Option<Self>) -> Self {
-        match method {
-            Some(m) => m,
-            None => {
-                if spearman_rank {
-                    Self::Spearman
-                } else {
-                    Self::Pearson
-                }
-            }
-        }
-    }
-}
-
 /// Exploratory multivariate analysis or Rubin multiple-imputation specification (`crates/stats::multivariate`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MultivariateSpec {
@@ -148,12 +130,9 @@ pub enum MultivariateSpec {
     },
     /// Pairwise correlation matrix across continuous columns (Pearson *r*, Spearman *rho*, or Kendall's *tau_b*) with two-sided *p*-values and BH FDR adjustment.
     CorrelationMatrix {
-        /// Legacy flag selecting Spearman rank-order correlation when `method` is `None`.
+        /// Correlation coefficient family (`Pearson`, `Spearman`, or `KendallTauB`; defaults to `Pearson`).
         #[serde(default)]
-        spearman_rank: bool,
-        /// Correlation coefficient family (`Pearson`, `Spearman`, or `KendallTauB`); when `None`, falls back to `spearman_rank` for backward compatibility.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        method: Option<CorrelationMethod>,
+        method: CorrelationMethod,
     },
     /// Agglomerative hierarchical clustering and optional *k*-means++ partitioning with silhouette diagnostics (Arthur & Vassilvitskii 2007; Rousseeuw 1987).
     Clustering {

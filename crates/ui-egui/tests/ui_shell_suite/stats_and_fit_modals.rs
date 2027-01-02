@@ -11,9 +11,9 @@ use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     ConfidenceLevel, ContingencyMethod, CoxTieMethod, DemingErrorSpec, ExtractColumnRef, IdentifiabilityMode, KappaWeighting, LeveneCenter,
     LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod,
-    ModelComparisonQuestion, ModelComparisonSpec, MultipleRowTestsSpec, MultiplicitySpec, NormalizeAnchor, PValueStackMethod, ParameterRule,
-    ParameterScope, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec, SplineLowessMethod,
-    SplineLowessSpec, SurvivalAnalysisSpec, SurvivalTable, WeightingScheme, WeightingSource,
+    ModelComparisonQuestion, MultipleRowTestsSpec, MultiplicitySpec, NormalizeAnchor, PValueStackMethod, ParameterRule, ParameterScope,
+    PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec,
+    SurvivalAnalysisSpec, SurvivalTable, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::list_builtin_equations;
 use curvebook_stats::power::PowerTestFamily as StatsPowerTestFamily;
@@ -128,8 +128,6 @@ fn cox_spec(time_column: usize, status_column: usize, predictor_columns: Vec<usi
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     })
@@ -399,8 +397,6 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -775,7 +771,6 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
     if let Some(d) = af.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
-        nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "straight_line".into() });
         nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "straight_line".into() });
         nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
         nl.parameter_rules.push(ParameterRule {
@@ -790,9 +785,7 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
     click_seq(&mut df, &["fit.tab.compare", "fit.cmp.aicc"])?;
     assert!(matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.comparison_method == Some(ModelComparisonMethod::Aicc)));
     df.click_widget_id("fit.cmp.none")?;
-    assert!(
-        matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.comparison.is_none() && nl.comparison_question.is_none() && nl.comparison_method.is_none())
-    );
+    assert!(matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.comparison_question.is_none() && nl.comparison_method.is_none()));
     click_seq(&mut df, &["fit.tab.model", "fit.eq.custom_toggle"])?;
     assert!(matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules.is_empty()));
     click_seq(&mut df, &["fit.eq.mode.builtin", "fit.tab.output", "fit.output.advanced_toggle"])?;
@@ -817,7 +810,7 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
     if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
-        nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("straight_line") });
+        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
         nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
     }
 
@@ -844,7 +837,7 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
         draft_kind(&driver),
         AnalysisKind::NonlinearRegression(nl)
             if nl.comparison_method == Some(ModelComparisonMethod::Aicc)
-                && matches!(&nl.comparison, Some(ModelComparisonSpec::Aicc { alternative_equation_id }) if alternative_equation_id == "straight_line")
+                && matches!(&nl.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id }) if alternative_equation_id == "straight_line")
     ));
 
     scroll_top(&mut driver)?;
@@ -854,8 +847,8 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
         AnalysisKind::NonlinearRegression(nl)
             if nl.comparison_method == Some(ModelComparisonMethod::LikelihoodRatioTest)
                 && matches!(
-                    &nl.comparison,
-                    Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id })
+                    &nl.comparison_question,
+                    Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })
                         if curvebook_fit::builtin_nesting_relation("one_phase_decay", alternative_equation_id).is_some()
                 )
     ));
@@ -878,7 +871,6 @@ fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> 
     {
         nl.weighting = WeightingScheme::RelativeSquare;
         nl.weighting_source = WeightingSource::PredictedY;
-        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("quadratic") });
         nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("quadratic") });
         nl.comparison_method = Some(ModelComparisonMethod::Aicc);
     }
@@ -2109,10 +2101,10 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Box
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal Welch's ANOVA"));
 
     driver.click_widget_id("edit.anova.rm")?;
-    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true });
+    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures);
 
     click_seq(&mut driver, &["edit.tab.repeated_measures", "edit.sphericity.geisser_greenhouse"])?;
-    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false });
+    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures);
     driver.click_widget_id("edit.rm.mixed_effects_reml")?;
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal mixed-effects REML"));
     if let AnalysisKind::OneWayAnova(a) = draft_kind(&driver) {
@@ -2124,7 +2116,7 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Box
     assert_disabled_reason(&driver, "edit.anova.lognormal", None)?;
 
     driver.click_widget_id("edit.assume_gaussian")?;
-    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false });
+    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures);
 
     click_seq(&mut driver, &["edit.anova.ordinary", "modal.ok"])?;
     let rs = result_sheet(&driver.state().app, &rs_id)?;
@@ -3419,7 +3411,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     let corr_rs_id = run_sheet_cmd(
         &mut driver.state_mut().app,
         "stats.run",
-        json!({ "source_sheet_id": col_id.as_str(), "kind": AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }) }),
+        json!({ "source_sheet_id": col_id.as_str(), "kind": AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }) }),
     )?;
     open_edit_params_driver(&mut driver, &corr_rs_id)?;
     assert_modal_parity(&driver, "EditParams CorrelationMatrix")?;
@@ -3464,7 +3456,10 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
         "stats.run",
         json!({
             "source_sheet_id": col_id.as_str(),
-            "kind": AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })),
+            "kind": AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
+            }),
         }),
     )?;
     let mut rm_app = driver.state().app.clone();
@@ -3490,7 +3485,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     assert_widget_enabled(&sp_driver, "edit.sphericity.geisser_greenhouse", true)?;
     sp_driver.click_widget_id("edit.sphericity.geisser_greenhouse")?;
     assert!(sp_driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind).is_some_and(
-        |k| matches!(k, AnalysisKind::OneWayAnova(a) if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })),
+        |k| matches!(k, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::RepeatedMeasures && a.sphericity_correction == curvebook_doc::RmSphericityCorrection::None),
     ));
     sp_driver.state_mut().app.canvas_dialogs.edit_params.paired_or_matched = false;
     sync_app_to_driver(&mut sp_driver);

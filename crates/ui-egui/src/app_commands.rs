@@ -744,7 +744,8 @@ impl UiApp {
     /// Replace the active [`Session`] (e.g. when loading a dropped project into an existing
     /// window) while preserving host security policies (`path_policy`, `human_path_only`), OS
     /// adapters (`clipboard_adapter`, `url_opener`, `egui_dispatch_hook`), and user preferences
-    /// (`theme`, `locale`, `shortcuts`, `host_draws_menu_bar`, `rulers_visible`).
+    /// (`theme`, `locale`, `shortcuts`, `host_draws_menu_bar`, `rulers_visible`, and the
+    /// default-handler tip's open count and threshold).
     pub fn replace_session_preserving_policies(&mut self, mut session: Session) {
         session.set_path_policy(self.session.path_policy().clone());
 
@@ -754,6 +755,8 @@ impl UiApp {
         let saved_export_figure_default = self.saved_export_figure_default().cloned();
         let saved_import_wizard_preset = self.saved_import_wizard_preset().cloned();
         let saved_stats_defaults = std::mem::take(&mut self.egui_views.stats_modals.saved_defaults);
+        let external_scientific_open_count = self.egui_views.center_stage.external_scientific_open_count;
+        let external_default_handler_tip_at_open = self.egui_views.center_stage.external_default_handler_tip_at_open;
         self.session = session;
         self.nav = WorkspaceNavState::default();
         self.grid = GridViewState::default();
@@ -773,6 +776,8 @@ impl UiApp {
         {
             self.egui_views = egui_shell::EguiShellViewState::default();
             self.egui_views.stats_modals.saved_defaults = saved_stats_defaults;
+            self.egui_views.center_stage.external_scientific_open_count = external_scientific_open_count;
+            self.egui_views.center_stage.external_default_handler_tip_at_open = external_default_handler_tip_at_open;
         }
         self.apply_workspace_layout_preferences(layout_prefs);
         self.set_saved_descriptive_default(saved_descriptive_default);

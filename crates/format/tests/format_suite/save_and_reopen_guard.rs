@@ -231,8 +231,6 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         status_codes: Some(curvebook_doc::SurvivalStatusCodes {
             event: Some(SurvivalStatusCode::Text(String::from("Dead"))),
             censored: Some(SurvivalStatusCode::Text(String::from("Alive"))),

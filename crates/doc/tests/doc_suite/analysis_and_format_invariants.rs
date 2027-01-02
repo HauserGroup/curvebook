@@ -869,7 +869,7 @@ fn result_sheet_clear_computed_outputs_preserves_annotations() {
     rs.scalars.push(ResultScalarEntry { key: String::from("mean"), data_set_index: None, value: 1.0, units: None });
     rs.checklist.push(ChecklistItem {
         assumption: String::from("a"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: None,
         explanation: String::from("ok"),
         remediation: None,
@@ -956,8 +956,6 @@ fn analysis_spec_validate_structural_bounds_titles_selections_and_nested_specs()
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: RegressionCiMethod::Wald,
-        event_code: None,
-        censored_code: None,
         treat_other_as: SurvivalOtherValuePolicy::default(),
         status_codes: None,
     };
@@ -981,11 +979,11 @@ fn analysis_spec_validate_structural_bounds_titles_selections_and_nested_specs()
 }
 
 #[test]
-fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() {
+fn survival_status_codes_round_trip_and_reject_invalid_tokens() {
     use curvebook_doc::{AnalysisKind, AnalysisSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalStatusCode, SurvivalStatusCodes};
 
-    // 1. Legacy v17 KM payload without `status_codes` preserves numeric codes verbatim and omits `status_codes` on re-serialize.
-    let legacy_json = serde_json::json!({
+    // 1. Default KM payload omits `status_codes` when None and resolves defaults (1.0 / 0.0).
+    let default_json = serde_json::json!({
         "KaplanMeier": {
             "log_rank_mantel_cox": true,
             "gehan_breslow_wilcoxon": false,
@@ -995,17 +993,15 @@ fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() 
                 "method": "None",
                 "threshold": 0.05,
                 "report_confidence_intervals": true
-            },
-            "event_code": 2.0,
-            "censored_code": 1.0
+            }
         }
     });
-    let parsed: SurvivalAnalysisSpec = serde_json::from_value(legacy_json).expect("legacy KM JSON");
-    let re_ser = serde_json::to_value(&parsed).expect("re-serialize legacy KM");
+    let parsed: SurvivalAnalysisSpec = serde_json::from_value(default_json).expect("default KM JSON");
+    let re_ser = serde_json::to_value(&parsed).expect("re-serialize default KM");
     let km_obj = re_ser.get("KaplanMeier").and_then(|v| v.as_object()).expect("KaplanMeier object");
-    assert_eq!(km_obj.get("event_code").and_then(|v| v.as_f64()), Some(2.0));
-    assert_eq!(km_obj.get("censored_code").and_then(|v| v.as_f64()), Some(1.0));
-    assert!(!km_obj.contains_key("status_codes"), "legacy KM must not inject status_codes when absent");
+    assert!(!km_obj.contains_key("status_codes"), "default KM must omit status_codes when None");
+    assert_eq!(SurvivalStatusCodes::effective_event(None), SurvivalStatusCode::Number(1.0));
+    assert_eq!(SurvivalStatusCodes::effective_censored(None), SurvivalStatusCode::Number(0.0));
 
     // 2. Typed text & numeric status codes round-trip cleanly.
     let typed = SurvivalStatusCodes {
@@ -1021,8 +1017,6 @@ fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() 
         mv_time_column: Some(0),
         mv_status_column: Some(1),
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         treat_other_as: SurvivalOtherValuePolicy::Exclude,
         status_codes: Some(typed.clone()),
         ratio_median_ci: false,
@@ -1053,8 +1047,6 @@ fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() 
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
             status_codes: Some(SurvivalStatusCodes { event: Some(bad), censored: None }),
             ratio_median_ci: false,

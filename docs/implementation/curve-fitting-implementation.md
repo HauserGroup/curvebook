@@ -134,7 +134,7 @@ $$\text{SS}_{\text{crit}} = \text{SS}(\hat{\theta}) \left(1 + \frac{F_{1, \text{
    - Standard error column visibility: omit asymptotic SEs by default when asymmetrical profile-likelihood CIs are selected, offering SE output only when symmetrical Wald CIs are chosen (or explicitly requested).
    - Midpoint extrapolation warning (`R13.1`): emit a factual diagnostics-only notice whenever a fitted `EC50`/`IC50`/`LogEC50`/`LogIC50` lies outside the dataset's analyzed $[X_{\min}, X_{\max}]$ span.
 2. **All four scientific model-comparison questions (`ModelComparisonQuestion`):**
-   - Extend `ModelComparisonSpec` beyond two-equation comparison (`AlternativeEquation { alternative_equation_id }`) to directly encode:
+   - Encode all four scientific model-comparison questions via `NonlinearFitSpec::{comparison_question: Option<ModelComparisonQuestion>, comparison_method: Option<ModelComparisonMethod>}` (the legacy `ModelComparisonSpec` / `NonlinearFitSpec::comparison` field was retired and migrated in schema `v20`), covering `AlternativeEquation { alternative_equation_id }` plus:
      - `ParameterInvarianceAcrossDatasets { shared_params: Vec<String> }`: tests whether selected parameters share a single global value across datasets ($H_0$) vs. differ per dataset ($H_1$, e.g., parallel Hill slopes),
      - `SingleGlobalCurveVsSeparate`: tests whether one global curve (all parameters `SharedGlobal`, $H_0$) fits all datasets as well as separate per-dataset curves ($H_1$),
      - `ParameterEqualsTheoretical { param: String, theoretical_value: f64 }`: tests whether constraining $\theta_p = c$ ($H_0$, e.g., `HillSlope = 1.0` or `EC50Ratio = 1.0`) degrades fit relative to free $\theta_p$ ($H_1$),

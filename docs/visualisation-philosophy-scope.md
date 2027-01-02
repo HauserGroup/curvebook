@@ -146,7 +146,7 @@ These changes can proceed alongside the first workflow. Preserve saved figures a
 | Baselines and scales · VPD4 | New linear amount bars and filled areas include zero. Declared log ratios use one. Preserve both endpoints of ranges. Offer dots for log amounts. A manual 10–60 frame clips geometry without redefining zero. Warn and offer restoration without moving the limits. |
 | Fit support · VPD5 | Use the predictor range actually fitted. Dash opt-in extensions or use a boundary tick or label when dashes identify series. Distinguish confidence and prediction bands. Pass both model-support checks. |
 | Comparison families · VPD9 / SPD19 | Keep every result. Never select a subset by default. A subset figure says “3 of 10 comparisons shown”. Repeat with eight estimable of ten planned. Preserve the actual test set when the display changes. Verify the rule and denominator in R38.14 before 1.0. Test filtering, no selected comparisons and unavailable family size. Never guess a denominator. |
-| Uncertainty · FD24 / FD25 | Name each series' measure, level and whisker rule. Distinguish variation from uncertainty. Flag unlabelled saved figures in export preflight without redrawing them. |
+| Uncertainty · FD24 | Name each series' measure, level and whisker rule. Distinguish variation from uncertainty. *(FD25 closed with pre-1.0 `LegacyV1` retirement.)* |
 | Known bounds · VP8.7 | Verify that smoothed densities stay inside declared support. Check mass near the boundary and retain the observations. Never impose bounds based on the sample extrema. |
 
 ### Phase 2 · Complete the four workflows
@@ -210,7 +210,7 @@ Record the current workflow before changing it. Compare required actions, interr
 | Example c · VPD2 | Without the project, find the largest observed gap at 4 nM, recover 60% and 35%, and report +25 percentage points. Reverse subtraction and check the sign. Two curves five units apart give a flat +5. |
 | Workflows 1, 3, 4 and model support · VPD1, VPD5–8 | Compare source membership, reported estimates, marks, caption, exact values and methods. Check empty, summary-only, stale and filtered inputs. |
 | Publication review | Inspect 89 mm figures and reduced layouts in colour, greyscale and simulated colour-vision deficiencies. Include dense ties, long translated labels, crossing curves and mixed intervals. Report what cannot be followed. |
-| Compatibility | Reopen prior LegacyV1 and UnifiedV1 graphs and layouts, save and reopen again. Check unchanged valid geometry and analytical choices under fixed conditions. Pair an invalid live mark with an unaffected figure and frozen snapshot under F2.11. Exercise explicit upgrades separately. |
+| Compatibility | Reopen prior `UnifiedV1` graphs and layouts (and pre-v12 migrated archives), save and reopen again. Check unchanged valid geometry and analytical choices under fixed conditions. Pair an invalid live mark with an unaffected figure and frozen snapshot under F2.11. |
 
 Keep numerical tests, visual inspection and actual assistive-technology checks separate. For each record the input, action, expected answer, observed answer, environment and remaining limits. A scene test cannot establish legibility. An internal review cannot establish ease of use for the wider population.
 
@@ -220,4 +220,4 @@ Keep numerical tests, visual inspection and actual assistive-technology checks s
 
 **Through 1.x**, extend comparison previews, inspector suggestions, nested and specialist workflows, advanced navigation, measurement status, layouts and export formats. The [roadmap](ROADMAP.md#scientific-figures-and-comparisons-r38) defines the release boundary. Phases group related work and can span releases.
 
-R38 owns comparison disclosure (SPD19 / VPD9) and uncertainty labelling (FD24 / FD25). The [development plan](development-plan.md) assigns the other figure capabilities and keeps residual R24 work separate. The [statistical](statistical-philosophy.md), [figure](figure-design.md) and [interaction](design-philosophy.md) specifications retain their respective rules.
+R38 owns comparison disclosure (SPD19 / VPD9) and uncertainty labelling (FD24; FD25 closed with pre-1.0 `LegacyV1` retirement). The [development plan](development-plan.md) assigns the other figure capabilities and keeps residual R24 work separate. The [statistical](statistical-philosophy.md), [figure](figure-design.md) and [interaction](design-philosophy.md) specifications retain their respective rules.

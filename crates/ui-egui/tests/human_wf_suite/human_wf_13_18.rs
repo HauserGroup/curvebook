@@ -12,8 +12,6 @@ use curvebook_doc::{
 use curvebook_engine::Session;
 use curvebook_testkit::wf_datasets;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
-use curvebook_ui_egui::egui_shell::top_chrome::effective_menu_item_enabled;
 use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
 use curvebook_ui_egui::power_wizard::PowerWizardStage;
 use curvebook_ui_egui::{AssumptionDiagnosticBanner, inspect_ui_tree_for_metrics};
@@ -88,9 +86,10 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     ensure(
         matches!(
             run.document().result_sheet(&rs_id).map(|r| &r.analysis.kind),
-            Some(AnalysisKind::OneWayAnova(a)) if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            Some(AnalysisKind::OneWayAnova(a))
+                if a.method == OneWayMethod::RepeatedMeasures && a.sphericity_correction == curvebook_doc::RmSphericityCorrection::None
         ),
-        "WF-13 expected RepeatedMeasures { geisser_greenhouse: false }",
+        "WF-13 expected RepeatedMeasures with sphericity_correction=None",
     )?;
 
     run.open_cmd_t()?;
@@ -101,9 +100,11 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     ensure(
         matches!(
             run.document().result_sheet(&rs_id).map(|r| &r.analysis.kind),
-            Some(AnalysisKind::OneWayAnova(a)) if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+            Some(AnalysisKind::OneWayAnova(a))
+                if a.method == OneWayMethod::RepeatedMeasures
+                    && a.sphericity_correction == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
         ),
-        "WF-13 expected RepeatedMeasures { geisser_greenhouse: true }",
+        "WF-13 expected RepeatedMeasures with sphericity_correction=GreenhouseGeisser",
     )?;
 
     let rm_tab_idx = run
@@ -122,9 +123,11 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     let ref_sheet = DataSheet::new("ref-rm", "RM Timecourse", TableArchetype::Column(col_tbl)).map_err(|e| e.to_string())?;
     ref_doc.add_data_sheet(ref_sheet).map_err(|e| e.to_string())?;
 
-    let gg_kind =
-        serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })))
-            .map_err(|e| e.to_string())?;
+    let gg_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
+    }))
+    .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-rm", "kind": gg_kind })).map(|_| ()).map_err(|e| e.to_string())
@@ -185,17 +188,8 @@ fn wf14_human_friedman_diagnostics_banner_and_cmd_t() -> TestRes {
     run.click("inspector.results.tab.methods")?;
     ensure(run.frame_meta().find_by_widget_id("result.diagnostic_banner.inspect").is_some(), "WF-14 banner inspect button missing on Methods")?;
     ensure(run.frame_meta().find_by_widget_id("result.diagnostic_banner.remediate").is_none(), "WF-14 QOL-7 banner must not render auto-remediate")?;
-    ensure(!effective_menu_item_enabled("ui.result.applyRemediation", true), "QOL-7 applyRemediation menu state must be disabled")?;
-    ensure(
-        filter_palette_commands(run.app(), "Remediation", 10).iter().all(|c| !c.enabled || c.id != "ui.result.applyRemediation"),
-        "QOL-7 command palette must disable/omit ui.result.applyRemediation",
-    )?;
     run.click("menu.analyze")?;
     ensure(run.frame_meta().find_by_widget_id("menu.ui.result.inspectDiagnostics").is_some(), "Analyze menu must expose inspectDiagnostics")?;
-    ensure(
-        run.frame_meta().find_by_widget_id("menu.ui.result.applyRemediation").is_none(),
-        "QOL-7 Analyze menu must omit deprecated applyRemediation",
-    )?;
     run.press_key("Escape", KeyModifiers::default())?;
 
     // Click banner inspectDiagnostics button and verify diagnostics tab opens cleanly and Interpret returns to Assumptions.
@@ -664,8 +658,9 @@ fn wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7() -> TestRes {
             ref_mv_sheet.set_cell(CellCoord::new(r, c, 0), Cell::number(v)).map_err(|e| e.to_string())?;
         }
     }
-    let corr_val = serde_json::to_value(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: None }))
-        .map_err(|e| e.to_string())?;
+    let corr_val =
+        serde_json::to_value(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Spearman }))
+            .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(corr_rs_id.clone(), move |sess| {
             let out = sess.execute("analysis.run", json!({ "source_sheet_id": "ref-mv-corr", "kind": corr_val })).map_err(|e| e.to_string())?;

@@ -48,50 +48,30 @@ impl SegmentedAxis {
     }
 
     #[doc(hidden)]
-    pub fn build_with_legacy_v1_mode(
+    pub fn build(
         spec: &AxisSpec,
         orientation: AxisOrientation,
         span_pt: (f64, f64),
         data_values: &[f64],
         include_zero_if_linear: bool,
         top_headroom_frac: f64,
-        legacy_v1_axis_mode: bool,
     ) -> Self {
         let mut warnings = Vec::new();
-        let resolved = ResolvedAxis::resolve_from_samples_with_policy(
-            spec,
-            orientation,
-            span_pt,
-            data_values,
-            crate::scales::SampleAxisPolicy { include_zero_if_linear, top_headroom_frac, legacy_v1_axis_mode },
-            &mut warnings,
-        );
+        let resolved =
+            ResolvedAxis::resolve_from_samples(spec, orientation, span_pt, data_values, include_zero_if_linear, top_headroom_frac, &mut warnings);
         Self::from_resolved(spec, resolved, warnings)
     }
 
-    #[cfg(test)]
-    pub(crate) fn build_exact(spec: &AxisSpec, orientation: AxisOrientation, span_start: f64, span_end: f64, exact_bounds: (f64, f64)) -> Self {
-        Self::build_exact_with_legacy_v1_mode(spec, orientation, span_start, span_end, exact_bounds, false)
+    pub(crate) fn build_categorical(spec: &AxisSpec, orientation: AxisOrientation, span_pt: (f64, f64), data_values: &[f64]) -> Self {
+        let mut warnings = Vec::new();
+        let resolved = ResolvedAxis::resolve_from_categorical_samples(spec, orientation, span_pt, data_values, &mut warnings);
+        Self::from_resolved(spec, resolved, warnings)
     }
 
     #[doc(hidden)]
-    pub fn build_exact_with_legacy_v1_mode(
-        spec: &AxisSpec,
-        orientation: AxisOrientation,
-        span_start: f64,
-        span_end: f64,
-        exact_bounds: (f64, f64),
-        legacy_v1_axis_mode: bool,
-    ) -> Self {
+    pub fn build_exact(spec: &AxisSpec, orientation: AxisOrientation, span_start: f64, span_end: f64, exact_bounds: (f64, f64)) -> Self {
         let mut warnings = Vec::new();
-        let resolved = ResolvedAxis::resolve_exact_with_legacy_v1_mode(
-            spec,
-            orientation,
-            (span_start, span_end),
-            exact_bounds,
-            legacy_v1_axis_mode,
-            &mut warnings,
-        );
+        let resolved = ResolvedAxis::resolve_exact(spec, orientation, (span_start, span_end), exact_bounds, &mut warnings);
         Self::from_resolved(spec, resolved, warnings)
     }
 
@@ -283,10 +263,9 @@ pub(crate) fn preview_y_ticks_for_axis(
     typography: &ExportTypography,
 ) -> Vec<(f64, String)> {
     let policy = LocaleNumberPolicy::default();
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let mut labels = y_axis.preview_tick_labels_with_multiplier(&policy, !legacy_v1, typography);
+    let mut labels = y_axis.preview_tick_labels_with_multiplier(&policy, true, typography);
     if !graph.spec.y_axis.additional_ticks.is_empty() {
-        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id), !legacy_v1);
+        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id), true);
         for t in add {
             if let Some(rich) = t.label {
                 labels.push(rich.plain_text());
@@ -400,8 +379,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
     let max_x_axis_frac = if extra_bottom_pt > 0.0 || rot_extra > 0.0 { 0.52 } else { 0.30 };
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let max_x_axis_h = if extra_bottom_pt > 0.0 && !legacy_v1 {
+    let max_x_axis_h = if extra_bottom_pt > 0.0 {
         // Slanted names may take all but the smallest plot area before they are cut off.
         (h * max_x_axis_frac).max(h - top - 40.0)
     } else {

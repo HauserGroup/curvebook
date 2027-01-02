@@ -196,7 +196,7 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
     };
     match &spec.kind {
         AnalysisKind::OneWayAnova(a) => {
-            matches!(a.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+            matches!(a.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures)
                 && (a.mixed_effects_reml
                     || a.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
@@ -255,11 +255,9 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
         AnalysisKind::OneWayAnova(spec) => {
             if assume_gaussian {
                 if matched {
-                    if !matches!(
-                        spec.method,
-                        curvebook_doc::OneWayMethod::RepeatedMeasures { .. } | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
-                    ) {
-                        spec.method = curvebook_doc::OneWayMethod::RepeatedMeasures { geisser_greenhouse: true };
+                    if !matches!(spec.method, curvebook_doc::OneWayMethod::RepeatedMeasures | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures)
+                    {
+                        spec.method = curvebook_doc::OneWayMethod::RepeatedMeasures;
                     }
                 } else if !matches!(
                     spec.method,

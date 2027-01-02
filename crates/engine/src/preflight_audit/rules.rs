@@ -466,7 +466,7 @@ fn result_ran_reml_mixed_model(res: &ResultSheet) -> bool {
 fn check_rm_anova_assuming_sphericity(res: &ResultSheet, source_ds: Option<&DataSheet>, findings: &mut Vec<AuditFinding>) {
     let (assumes_sphericity, levels) = match &res.analysis.kind {
         AnalysisKind::OneWayAnova(spec) => {
-            let is_rm = matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. });
+            let is_rm = matches!(spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures);
             if !is_rm || spec.mixed_effects_reml || result_ran_reml_mixed_model(res) {
                 return;
             }

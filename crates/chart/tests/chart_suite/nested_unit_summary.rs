@@ -300,7 +300,7 @@ fn nested_caption_names_every_error_bar_type_in_use() -> TestResult {
 #[test]
 fn nested_three_cultures_of_100_cells_separates_units_observations_and_declarations() -> TestResult {
     use curvebook_chart::{FigureCaptionFacts, ScenePrimitive, nested_graph_unit_summary_for_sheet};
-    use curvebook_doc::{FigureStyleProfile, SmallNErrorBars, StudyDeclaration, StudySourceRef, WhiskerMethod};
+    use curvebook_doc::{SmallNErrorBars, StudyDeclaration, StudySourceRef, WhiskerMethod};
 
     let mut nested = NestedTable::new(1, 3, 100)?;
     nested.row_titles = (1..=100).map(|r| format!("Cell {r}")).collect();
@@ -398,12 +398,6 @@ fn nested_three_cultures_of_100_cells_separates_units_observations_and_declarati
         );
         assert!(scene_dist.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "nested-subordinate-points")));
     }
-
-    // 5. LegacyV1 preserves saved scenes without injecting nested subordinate observation dots.
-    let mut gs_legacy = gs.clone();
-    gs_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let scene_legacy = compile_graph(&gs_legacy, &doc)?;
-    assert!(!scene_legacy.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "nested-subordinate-points")));
     Ok(())
 }
 

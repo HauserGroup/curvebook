@@ -181,7 +181,8 @@ fn listwise_anova_and_multifactor_report_exact_observation_accounting() {
         "rm1",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             mixed_effects_reml: false,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     );
     let reml_acc = rs(&session, "res-rm-reml").observation_accounting().unwrap();
@@ -210,7 +211,8 @@ fn listwise_anova_and_multifactor_report_exact_observation_accounting() {
         "rm1-complete",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             mixed_effects_reml: false,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     );
     let comp_acc = rs(&complete_rm_session, "res-rm-complete").observation_accounting().unwrap();
@@ -528,10 +530,11 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
+            }),
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -619,10 +622,11 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
+            }),
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -648,10 +652,11 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: RegressionCiMethod::default(),
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
+            }),
         }),
     );
     for id in ["res-km-mv", "res-cox"] {

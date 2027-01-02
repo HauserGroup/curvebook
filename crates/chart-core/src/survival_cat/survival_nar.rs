@@ -22,19 +22,18 @@ pub(super) fn draw_number_at_risk_table(
     typography: &curvebook_text::ExportTypography,
 ) {
     let paper = scene.background.unwrap_or(Rgba8::WHITE);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let label_right_x = if legacy_v1 { r.x - 6.0 } else { r.x - 12.0 };
+    let label_right_x = r.x - 12.0;
     let n_rows = cohorts.len();
     let avail_h = (scene.height_pt - 2.0 - r.bottom()).max(14.0);
     let default_rows_h = if n_rows > 0 { 13.0 + ((n_rows - 1) as f64) * 12.5 } else { 0.0 };
-    let default_total = 40.0 + default_rows_h + (style.survival_nar_pt * 0.28).max(2.0);
+    let default_total = 40.0 + default_rows_h + (style.dense_pt * 0.28).max(2.0);
     let (top_y, first_gap, row_step, font_pt) = if default_total <= avail_h {
-        (r.bottom() + 40.0, 13.0, 12.5, style.survival_nar_pt)
+        (r.bottom() + 40.0, 13.0, 12.5, style.dense_pt)
     } else {
         let top_y = r.bottom() + 40.0_f64.min((avail_h - (n_rows as f64 + 1.0) * 6.5).max(16.0)).min((avail_h - 6.0).max(6.0));
         let rem_h = (scene.height_pt - 2.0 - top_y).max(4.0);
-        let scale = (rem_h / (default_rows_h + (style.survival_nar_pt * 0.28).max(2.0)).max(1.0)).clamp_or_lo(0.35, 1.0);
-        let font_pt = (style.survival_nar_pt * scale).clamp_or_lo(4.5, style.survival_nar_pt);
+        let scale = (rem_h / (default_rows_h + (style.dense_pt * 0.28).max(2.0)).max(1.0)).clamp_or_lo(0.35, 1.0);
+        let font_pt = (style.dense_pt * scale).clamp_or_lo(4.5, style.dense_pt);
         let usable = (rem_h - (font_pt * 0.28).max(1.5)).max(1.0);
         let row_step = (12.5 * scale).min(usable / if n_rows > 0 { 1.04 + ((n_rows - 1) as f64) } else { 1.0 });
         (top_y, (13.0 * scale).min(row_step * 1.04), row_step, font_pt)
@@ -42,14 +41,12 @@ pub(super) fn draw_number_at_risk_table(
     let max_label_w = (label_right_x - 2.0).max(8.0);
     let mut heading_rich = parse_markup("<b>Number at risk</b>");
     let mut heading_font = font_pt;
-    if !legacy_v1 {
-        let hw = measure_text_pt_with_typography(&heading_rich, font_pt, typography, None).width_pt;
-        if hw > max_label_w && hw > 0.0 {
-            heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt);
-        }
-        if measure_text_pt_with_typography(&heading_rich, heading_font, typography, None).width_pt > max_label_w {
-            heading_rich = RichText::plain(truncate_plain_to_width_pt("Number at risk", max_label_w, heading_font, typography));
-        }
+    let hw = measure_text_pt_with_typography(&heading_rich, font_pt, typography, None).width_pt;
+    if hw > max_label_w && hw > 0.0 {
+        heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt);
+    }
+    if measure_text_pt_with_typography(&heading_rich, heading_font, typography, None).width_pt > max_label_w {
+        heading_rich = RichText::plain(truncate_plain_to_width_pt("Number at risk", max_label_w, heading_font, typography));
     }
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: heading_rich,
@@ -80,29 +77,27 @@ pub(super) fn draw_number_at_risk_table(
             cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before)
         }
     };
-    if !legacy_v1 {
-        // Keep the times whose column clears the one before it, also across an axis break.
-        let mut last_right = f64::NEG_INFINITY;
-        tick_points.retain(|&(t_val, x_pt)| {
-            let texts = std::iter::once(format_point_value(t_val)).chain(cohorts.iter().map(|c| format!("{}", at_risk(c, t_val))));
-            let half_w =
-                0.5 * texts.map(|t| measure_text_pt_with_typography(&RichText::plain(t), font_pt, typography, None).width_pt).fold(0.0, f64::max);
-            let clear = x_pt - half_w >= last_right + 2.0;
-            if clear {
-                last_right = x_pt + half_w;
-            }
-            clear
-        });
-        for &(t_val, x_pt) in &tick_points {
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(format_point_value(t_val)),
-                anchor_pt: PointPt::new(x_pt, top_y),
-                anchor: TextAnchor::Middle,
-                font_size_pt: font_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::rgb(70, 76, 84),
-            }));
+    // Keep the times whose column clears the one before it, also across an axis break.
+    let mut last_right = f64::NEG_INFINITY;
+    tick_points.retain(|&(t_val, x_pt)| {
+        let texts = std::iter::once(format_point_value(t_val)).chain(cohorts.iter().map(|c| format!("{}", at_risk(c, t_val))));
+        let half_w =
+            0.5 * texts.map(|t| measure_text_pt_with_typography(&RichText::plain(t), font_pt, typography, None).width_pt).fold(0.0, f64::max);
+        let clear = x_pt - half_w >= last_right + 2.0;
+        if clear {
+            last_right = x_pt + half_w;
         }
+        clear
+    });
+    for &(t_val, x_pt) in &tick_points {
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(format_point_value(t_val)),
+            anchor_pt: PointPt::new(x_pt, top_y),
+            anchor: TextAnchor::Middle,
+            font_size_pt: font_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(70, 76, 84),
+        }));
     }
     for (idx, cohort) in cohorts.iter().enumerate() {
         let row_y = top_y + first_gap + (idx as f64) * row_step;
@@ -113,7 +108,7 @@ pub(super) fn draw_number_at_risk_table(
             anchor: TextAnchor::End,
             font_size_pt: font_pt,
             rotation_deg: 0.0,
-            color: if legacy_v1 { cohort.color } else { cohort.color.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK) },
+            color: cohort.color.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK),
         }));
         for &(t_val, x_pt) in &tick_points {
             let n_risk = at_risk(cohort, t_val);
@@ -246,12 +241,11 @@ pub(super) fn greenwood_se_series_from_nar(nar_rows: &[NarRow]) -> Vec<(f64, f64
 
 pub(super) fn resolve_km_status_coding(surv: &SurvivalTable, km_result: Option<&ResultSheet>) -> ResolvedSurvivalStatusCoding {
     if let Some(res) = km_result
-        && let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, treat_other_as, status_codes, .. }) =
-            &res.analysis.kind
+        && let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { treat_other_as, status_codes, .. }) = &res.analysis.kind
     {
-        return ResolvedSurvivalStatusCoding::for_survival_table(surv, *event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
+        return ResolvedSurvivalStatusCoding::for_survival_table(surv, status_codes.as_ref(), *treat_other_as);
     }
-    ResolvedSurvivalStatusCoding::for_survival_table(surv, None, None, None, SurvivalOtherValuePolicy::Exclude)
+    ResolvedSurvivalStatusCoding::for_survival_table(surv, None, SurvivalOtherValuePolicy::Exclude)
 }
 
 pub(super) fn cohort_observations_with_coding(
@@ -404,10 +398,11 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: Some(2.0),
-            censored_code: Some(1.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+            }),
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -471,8 +466,6 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
             status_codes: Some(curvebook_doc::SurvivalStatusCodes {
                 event: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
@@ -508,8 +501,6 @@ mod tests {
             surv_txt.cohorts[0].cells[r][0] = Cell::text(st);
         }
         let coding_txt = super::ResolvedSurvivalStatusCoding::from_spec(
-            None,
-            None,
             Some(&curvebook_doc::SurvivalStatusCodes {
                 event: Some(curvebook_doc::SurvivalStatusCode::Text(String::from("dead"))),
                 censored: Some(curvebook_doc::SurvivalStatusCode::Text(String::from("alive"))),
@@ -557,10 +548,8 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
             treat_other_as: SurvivalOtherValuePolicy::Censor,
-            status_codes: None,
+            status_codes: Some(SurvivalStatusCodes { event: Some(SurvivalStatusCode::Number(1.0)), censored: Some(SurvivalStatusCode::Number(0.0)) }),
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -626,8 +615,6 @@ mod tests {
 
         // Contrast: when a text status code IS configured, other text values follow treat_other_as.
         let coding_text_censor = super::ResolvedSurvivalStatusCoding::from_spec(
-            None,
-            None,
             Some(&SurvivalStatusCodes {
                 event: Some(SurvivalStatusCode::Text(String::from("dead"))),
                 censored: Some(SurvivalStatusCode::Text(String::from("alive"))),

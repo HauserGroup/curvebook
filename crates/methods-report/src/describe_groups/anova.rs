@@ -63,7 +63,7 @@ pub(super) fn describe_posthoc_with_dunnett_fallback(eff_mult: &MultiplicitySpec
 }
 
 fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEstimator {
-    if !matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) {
+    if !matches!(s.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures) {
         return RmEstimator::None;
     }
     if is_unstructured_shrinkage_fallback(res) {
@@ -124,7 +124,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::BrownForsytheAndWelch => vec![plain(
             "Groups with potentially unequal variances were compared using Welch's ANOVA (W) and the Brown-Forsythe F* ANOVA without assuming variance homogeneity.",
         )],
-        OneWayMethod::RepeatedMeasures { .. } => describe_rm_one_way_header(s, res, s.effective_sphericity_correction()),
+        OneWayMethod::RepeatedMeasures => describe_rm_one_way_header(s, res, s.effective_sphericity_correction()),
         OneWayMethod::KruskalWallis => {
             let p_desc = match res.runtime_p_value_method() {
                 Some(RuntimePValueMethod::ExactConditionalPermutation) => {
@@ -160,7 +160,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::LognormalWelchBf => vec![plain(
             "Strictly positive group observations were natural-logarithm transformed and compared using Welch and Brown-Forsythe heteroscedastic one-way ANOVA, reporting back-transformed geometric mean ratios.",
         )],
-        OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::LognormalRepeatedMeasures => {
             let df_lbl = df_method_label(s.df_method);
             match resolve_one_way_rm_estimator(s, res) {
                 RmEstimator::Ar1Reml => vec![plain(format!(
@@ -234,7 +234,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
                 }
             }));
         }
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures => {
             let rm_est = resolve_one_way_rm_estimator(s, res);
             let is_reml_or_shrinkage = matches!(
                 rm_est,
@@ -372,7 +372,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci));
             }
         }
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures => {
             if matches!(
                 eff_mult.method,
                 MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3 | MultiplicityMethod::DunnRankSum

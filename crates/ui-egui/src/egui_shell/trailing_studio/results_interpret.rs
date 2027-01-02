@@ -37,8 +37,7 @@ fn checklist_badge(status: ChecklistStatus, tokens: &Tokens) -> ChecklistIconSpe
         ChecklistStatus::Violated => {
             ChecklistIconSpec { icon: IconId::XCircle, name: "Violated", tooltip: "Assumption check violated", color: tokens.error }
         }
-        // Reopened legacy `Pass` items render cleanly as informational (`SP7.3`, decision 17).
-        ChecklistStatus::Pass | ChecklistStatus::Info => {
+        ChecklistStatus::Info => {
             ChecklistIconSpec { icon: IconId::InfoCircle, name: "Info", tooltip: "Informational diagnostic note", color: tokens.text_muted }
         }
     }
@@ -362,7 +361,7 @@ pub(super) fn render_results_interpret_studio(
     };
     let violated_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Violated).count();
     let warn_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Warn).count();
-    let info_n = rs.checklist.iter().filter(|c| matches!(c.status, ChecklistStatus::Info | ChecklistStatus::Pass)).count();
+    let info_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Info).count();
     let panel_w = ui.available_width().max(120.0);
 
     let cur_tab_idx = match state.results_tab {
@@ -1002,7 +1001,7 @@ mod tests {
         use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
 
         // Classical RM ANOVA + unadjusted Fisher LSD must NOT include REML+KR or FWER rationales.
-        let mut rm_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+        let mut rm_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
         rm_spec.mixed_effects_reml = false;
         rm_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() };
         let spec = AnalysisSpec::new("res-rm", "ds-1", AnalysisKind::OneWayAnova(rm_spec)).expect("spec");
@@ -1014,7 +1013,7 @@ mod tests {
         assert!(ids.contains(&"confidence_95"));
 
         // Executed mixed-effects REML + Tukey HSD (with REML & Adjusted P tabs) DOES include both REML+KR and FWER rationales.
-        let mut reml_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+        let mut reml_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures);
         reml_spec.mixed_effects_reml = true;
         reml_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() };
         let spec2 = AnalysisSpec::new("res-reml", "ds-1", AnalysisKind::OneWayAnova(reml_spec)).expect("spec");

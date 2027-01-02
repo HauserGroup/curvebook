@@ -650,8 +650,8 @@ pub(super) fn render_multivariate_design_controls(
         MultivariateSpec::Pca { .. } => {
             render_pca_design_controls(&mut form, MultivariateDesignCtx { doc, ep, spec, mv, locale_preset }, state, intents);
         }
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
+        MultivariateSpec::CorrelationMatrix { method } => {
+            let resolved = *method;
             form.section_title_with_tooltip(
                 "Correlation Coefficient",
                 "Choose Pearson (linear), Spearman (monotonic rank), or Kendall tau-b (concordance with ties).",
@@ -665,9 +665,8 @@ pub(super) fn render_multivariate_design_controls(
                 |&m| resolved == m,
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: sr, method: m }) = kind {
-                        *sr = chosen == CorrelationMethod::Spearman;
-                        *m = Some(chosen);
+                    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: m }) = kind {
+                        *m = chosen;
                     }
                 });
             }
@@ -739,7 +738,7 @@ mod tests {
         xy.data_sets[1].title = String::from("KO");
         doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).expect("ds")).expect("add");
 
-        let mv_spec = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None };
+        let mv_spec = MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson };
         let spec = AnalysisSpec::new("res-corr", "xy-1", AnalysisKind::Multivariate(mv_spec.clone())).expect("spec");
         let ep = EditAnalysisParametersState::default();
         let mut state = StatsModalsEguiState::default();

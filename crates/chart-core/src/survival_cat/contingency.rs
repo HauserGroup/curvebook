@@ -9,7 +9,6 @@ use super::shared::{
     PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, resolve_fresh_data_sheet_or_upstream,
     solid_stroke,
 };
-use crate::markers::MarkerSizingMode;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, RectPt};
 
@@ -239,12 +238,7 @@ pub(super) fn compile_contingency(
             &legend_entries,
             doc,
             info_id,
-            LegendPlacement {
-                outside_right: true,
-                marker_sizing: MarkerSizingMode::from_profile(style.profile),
-                style: Some(style),
-                ..Default::default()
-            },
+            LegendPlacement { outside_right: true, style: Some(style), ..Default::default() },
             scene,
             typography,
         );
@@ -374,11 +368,10 @@ fn lookup_contingency_series(graph: &GraphSheet, idx: usize, allow_positional_fa
 }
 
 fn series_pattern_or_palette(graph: &GraphSheet, idx: usize, total: usize, allow_positional_fallback: bool) -> FillPattern {
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series = lookup_contingency_series(graph, idx, allow_positional_fallback);
     let explicit = series.map_or(FillPattern::Solid, |s| s.fill_pattern);
     let slot = series.and_then(|s| s.palette_slot).unwrap_or(idx);
-    crate::hatching::resolve_fill_pattern(explicit, graph.spec.palette, slot, total, legacy_v1)
+    crate::hatching::resolve_fill_pattern(explicit, graph.spec.palette, slot, total)
 }
 
 fn series_color_or_palette(graph: &GraphSheet, idx: usize, allow_positional_fallback: bool) -> Rgba8 {
@@ -480,8 +473,8 @@ mod tests {
         );
 
         gs.spec.set_palette(PaletteId::MonochromePrint);
-        let want_pat = crate::hatching::resolve_fill_pattern(FillPattern::Solid, gs.spec.palette, 4, 2, false);
-        let wrong_pat = crate::hatching::resolve_fill_pattern(FillPattern::Solid, gs.spec.palette, 1, 2, false);
+        let want_pat = crate::hatching::resolve_fill_pattern(FillPattern::Solid, gs.spec.palette, 4, 2);
+        let wrong_pat = crate::hatching::resolve_fill_pattern(FillPattern::Solid, gs.spec.palette, 1, 2);
         assert_ne!(want_pat, wrong_pat, "MonochromePrint slot 4 and slot 1 should resolve distinct hatch patterns");
         assert_eq!(series_pattern_or_palette(&gs, 1, 2, false), want_pat, "contingency hatching must use palette_slot 4, not 1");
     }

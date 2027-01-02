@@ -10,7 +10,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ConfidenceLevel, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DataSheet,
-    FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope,
+    FitMethod, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope,
     RelationalConstraint, RelationalConstraintOp, ReplicateFitMode, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype,
     TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource, XyTable,
 };
@@ -467,7 +467,9 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
                 s.weighting = WeightingScheme::Relative;
                 s.weighting_source = WeightingSource::PredictedY;
                 s.profile_likelihood_ci = false;
-                s.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("two_phase_decay") });
+                s.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
+                s.comparison_question =
+                    Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("two_phase_decay") });
                 s
             },
             95.0,
@@ -572,7 +574,9 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
         ("nl-robust-cauchy-cmp", "xy-rout", {
             let mut s = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
             s.method = FitMethod::RobustCauchy;
-            s.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
+            s.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
+            s.comparison_question =
+                Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
             s
         }),
         ("nl-constraints-combo", "xy-4pl", {
@@ -610,7 +614,9 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
         ("nl-cmp-nested-f", "xy-4pl", {
             let mut s = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
             s.profile_likelihood_ci = false;
-            s.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
+            s.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
+            s.comparison_question =
+                Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
             s
         }),
         ("nl-cmp-non-nested-f", "xy-dec", {

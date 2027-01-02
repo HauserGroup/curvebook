@@ -4,14 +4,14 @@ use curvebook_doc::FigureStyleProfile;
 #[test]
 fn composer_preserves_style_profile_and_share_linked_grid_labels() {
     let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
-    spec.style_profile = FigureStyleProfile::LegacyV1;
+    spec.style_profile = FigureStyleProfile::UnifiedV1;
     spec.share_linked_grid_labels = false;
-    let layout = LayoutSheet::new(SheetId::new("lay-1"), "Legacy Layout", spec).expect("layout");
+    let layout = LayoutSheet::new(SheetId::new("lay-1"), "Unified Layout", spec).expect("layout");
 
     let mut composer = PageLayoutComposerState::default();
     composer.sync_from_layout(&layout);
     let out = composer.to_layout_spec();
-    assert_eq!(out.style_profile, FigureStyleProfile::LegacyV1);
+    assert_eq!(out.style_profile, FigureStyleProfile::UnifiedV1);
     assert!(!out.share_linked_grid_labels);
 }
 

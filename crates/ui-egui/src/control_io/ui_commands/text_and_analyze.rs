@@ -1,6 +1,6 @@
 //! Result diagnostics/report commands, rich text annotation styling, and quick analysis dispatch.
 
-use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_engine::EngineError;
 use curvebook_text::edit::{StyleToggle, range_has_style, rich_len};
 use serde_json::{Value, json};
@@ -49,24 +49,6 @@ pub(super) fn dispatch_ui_result_copy_methods_report(app: &mut UiApp, params: &V
         "report": report,
         "clipboard_status": clipboard_status,
     }))
-}
-
-pub(super) fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    let _ = opt_non_empty_str_param(params, &["result_sheet_id"])?;
-    let _ = resolve_sheet_id_param(params)?;
-    let rs_id = resolve_target_result_sheet_id(app.document(), params).ok();
-    Err(EngineError::with_code(
-        ErrorCode::Conflict,
-        "automatic assumption remediation is disabled under QOL-7 diagnostics-only policy (diagnostics_only_policy); zero document mutation performed",
-    )
-    .with_details(json!({
-        "code": "diagnostics_only_policy",
-        "policy": "QOL-7",
-        "result_sheet_id": rs_id.as_ref().map(SheetId::as_str),
-        "mutated": false,
-    }))
-    .with_remediation("Use `ui.result.inspectDiagnostics` to inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.")
-    .into())
 }
 
 pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, ControlCallError> {
@@ -626,7 +608,7 @@ mod tests {
         use curvebook_doc::OneWayMethod;
 
         for (hint, columns, expected) in [
-            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
+            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures),
             (ColumnDesignHint::UnpairedReplicates, 3, OneWayMethod::WelchAnova),
         ] {
             let mut doc = ProjectDocument::new("Quick").unwrap();

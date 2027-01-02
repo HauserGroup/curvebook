@@ -244,13 +244,12 @@ fn wf_human_survival_km_custom_status_coding_and_ratio_median_ci() -> TestRes {
                 &rs.analysis.kind,
                 AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
                     mv_group_column: Some(2),
-                    event_code: Some(ev),
-                    censored_code: Some(cen),
                     treat_other_as: SurvivalOtherValuePolicy::Censor,
-                    status_codes: None,
+                    status_codes: Some(sc),
                     ratio_median_ci: true,
                     ..
-                }) if (*ev - 0.0).abs() < 1e-12 && (*cen - 1.0).abs() < 1e-12
+                }) if matches!(sc.event, Some(curvebook_doc::SurvivalStatusCode::Number(ev)) if (ev - 0.0).abs() < 1e-12)
+                    && matches!(sc.censored, Some(curvebook_doc::SurvivalStatusCode::Number(cen)) if (cen - 1.0).abs() < 1e-12)
             ),
             format!("unexpected KM spec: {:?}", rs.analysis.kind),
         )?;
@@ -280,10 +279,11 @@ fn wf_human_survival_km_custom_status_coding_and_ratio_median_ci() -> TestRes {
         mv_time_column: Some(0),
         mv_status_column: Some(1),
         mv_group_column: Some(2),
-        event_code: Some(0.0),
-        censored_code: Some(1.0),
         treat_other_as: SurvivalOtherValuePolicy::Censor,
-        status_codes: None,
+        status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+            event: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),
+            censored: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+        }),
         ratio_median_ci: true,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

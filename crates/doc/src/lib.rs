@@ -95,9 +95,9 @@ pub use analysis::{
     FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily,
     GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec, IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter,
     LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, ManovaSpec, MathTransformPreset, MixedModelDfMethod,
-    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec,
-    MonteCarloTrackedScalar, MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec,
-    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec,
+    ModelComparisonMethod, ModelComparisonQuestion, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar,
+    MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec,
+    NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec,
     PairedTrimmedEstimand, ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule, PharmacologyTransformPreset, PotencyRatioDirection,
     PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProportionCiMethod,
     QuantileEstimator, RegressionCiMethod, RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
@@ -124,7 +124,7 @@ pub use archetypes::{
     XColumnMode, XyTable, default_column_label, natural_case_insensitive_cmp,
 };
 pub use cell::{
-    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
+    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
     infer_number_separators, is_leading_zero_integer_token, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators,
     strip_asterisk_exclusion, strip_thousands_grouping,
 };
@@ -612,7 +612,8 @@ mod tests {
 
         // In-place parameter update dynamically re-derives the default sheet title.
         spec.update_kind(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: super::RmSphericityCorrection::GreenhouseGeisser,
             ..OneWayAnovaSpec::default()
         }));
         assert_eq!(spec.effective_title(), "RM one-way ANOVA");

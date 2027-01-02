@@ -639,7 +639,6 @@ pub(crate) fn subset_archetype_rows(arch: &TableArchetype, indices: &[usize]) ->
             row_titles: retain_strings(&t.row_titles, indices),
             row_numeric_spacing: t.row_numeric_spacing.as_ref().map(|spacing| indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect()),
             subcolumn_mode: t.subcolumn_mode,
-            replicate_stacking: t.replicate_stacking,
             three_way_grouping: t.three_way_grouping.clone(),
             data_sets: t.data_sets.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
         })),

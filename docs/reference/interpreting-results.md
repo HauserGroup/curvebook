@@ -1,8 +1,8 @@
 # Interpreting P values, confidence intervals, and S-values
 
-<!-- Audience: Tier 1 Scientist Guide (explanation) — plain-language statistical guide to interpreting effect sizes, confidence/compatibility intervals, exact P values, and S-values; put exhaustive per-test formulas in analyses.md. -->
+<!-- Audience: Tier 1 Scientist Guide (explanation) — plain-language statistical guide to interpreting effect sizes, confidence/compatibility intervals, numeric P values, and S-values; put exhaustive per-test formulas in analyses.md. -->
 
-CurveBook leads results with **effect sizes, confidence intervals, and exact *P* values** by default rather than splitting results into "significant" (`*`) and "not significant" (`ns`) at $P = 0.05$. This page explains why, how to read the numbers CurveBook displays, and how to use the **S-value** shown when you hover over a *P* value in a results table.
+CurveBook leads results with **effect sizes, confidence intervals, and numeric *P* values** by default rather than splitting results into "significant" (`*`) and "not significant" (`ns`) at $P = 0.05$. This page explains why, how to read the numbers CurveBook displays, and how to use the **S-value** shown when you hover over a *P* value in a results table.
 
 ---
 
@@ -15,7 +15,7 @@ Treating $P = 0.049$ and $P = 0.051$ as opposite conclusions exaggerates tiny nu
 - Dichotomizing results at 0.05 encourages selective reporting. It also leads researchers to mistake a lack of evidence for evidence of absence (Wasserstein & Lazar, 2016; Amrhein, Greenland, & McShane, 2019).
 - Checking whether one group is "significant" while another is "not significant" is a statistical error (Gelman & Stern, 2006; see [Comparing two results directly](#comparing-two-results)).
 
-If a journal, lab template, or collaborator requires significance stars (`*`–`****` / `ns`), you can enable them per analysis in **Analyze › Change Analysis Parameters…** (under **Show significance stars (* / ns)**). You can also switch pairwise graph brackets from exact *P*/*q* values to **Stars** in the Graph Inspector.
+If a journal, lab template, or collaborator requires significance stars (`*`–`****` / `ns`), you can enable them per analysis in **Analyze › Change Analysis Parameters…** (under **Show significance stars (* / ns)**). You can also switch pairwise graph brackets from numeric *P*/*q* values to **Stars** in the Graph Inspector.
 
 ---
 
@@ -43,15 +43,15 @@ A 95% confidence interval is best read as a **compatibility interval** (Amrhein 
 
 A common mistake is concluding that two treatments, subgroups, or experiments disagree because one crosses a significance cutoff and the other does not. **The difference between "significant" and "not significant" is not itself statistically significant** (Gelman & Stern, 2006):
 
-- **Opposite significance, small difference:** Two independent experiments yielding $25 \pm 10$ ($P \approx 0.01$) and $10 \pm 10$ ($P \approx 0.32$) look contradictory by star count. Yet their difference is $15 \pm 14$ ($P \approx 0.28$, $\text{SE} = \sqrt{10^2 + 10^2}$).
-- **Matching significance, different effects:** A much larger third study yielding $2.5 \pm 1.0$ reaches the exact same *P* value as $25 \pm 10$. Its effect size is ten times smaller and much closer to the "non-significant" $10 \pm 10$ study.
+- **Opposite significance, small difference:** Two independent experiments yield estimates of $25$ ($\text{SE} = 10$, $P \approx 0.01$) and $10$ ($\text{SE} = 10$, $P \approx 0.32$). They look contradictory by star count, yet their difference is $15$ ($\text{SE} = 14 = \sqrt{10^2 + 10^2}$, $P \approx 0.28$).
+- **Matching significance, different effects:** A larger third study yields $2.5$ ($\text{SE} = 1.0$) and reaches the same *P* value as $25$ ($\text{SE} = 10$). Its effect size is ten times smaller and closer to the "non-significant" $10$ ($\text{SE} = 10$) study.
 - **Test the difference or interaction directly:** To claim that Treatment A outperforms Treatment B, or that an effect differs across subgroups, estimate the **difference** or **interaction term** directly with its confidence interval. Plot estimates with their intervals instead of starring only "significant" bars. Avoid reducing confidence intervals to a binary check of whether each interval crosses zero.
 
 When simple-effect comparisons in two-way ANOVA cross $\alpha$ in one slice but not another while the interaction *P* value is large, CurveBook adds a factual note pointing to the interaction test. Similarly, non-rejecting ANOVA assumption checks stay quietly in the **Interpret Result** pane, while warnings (such as zero-variance groups or contingency percentages summing to 100) stay prominent.
 
 ---
 
-## Reading exact *P* values and S-values {#p-values-and-s-values}
+## Reading numeric *P* values and S-values {#p-values-and-s-values}
 
 A *P* value is the probability of observing a test statistic at least as extreme as yours **if the null hypothesis and every model assumption hold**. It is **not** the probability that the null hypothesis is true. Likewise, $1 - P$ is **not** the probability that your hypothesis is true (Wasserstein & Lazar, 2016).
 
@@ -61,7 +61,7 @@ $$S = -\log_2(P)$$
 
 An S-value converts a *P* value into a coin-flip scale. An S-value of $S$ bits carries roughly the same refutational information against the test model as seeing **$S$ heads in a row** on a fair coin.
 
-| Exact *P* value | S-value | Coin-flip intuition (fair coin) |
+| Numeric *P* value | S-value | Coin-flip intuition (fair coin) |
 |---|---|---|
 | 0.50 | 1.0 bits | 1 head in a row (no surprise) |
 | 0.10 | 3.3 bits | ~3 heads in a row |

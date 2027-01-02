@@ -40,7 +40,7 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str, allow_inactive_ui_dis
         return Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params });
     }
     match command_id {
-        "ui.event.dispatch" | "ui.screenshot" | "ui.result.applyRemediation" => None,
+        "ui.event.dispatch" | "ui.screenshot" => None,
         "ui.canvas.applyPreset" => {
             let sid = active_renderable_sheet_id(doc).filter(|id| !doc.is_sheet_frozen(id))?;
             Some(PaletteCommandRoute::UiCommand {
@@ -251,9 +251,6 @@ fn resolve_engine_route_with_policy(app: &UiApp, command_id: &str, allow_palette
     {
         return None;
     }
-    if command_id == "graph.updateFigureStyle" && active_renderable_sheet_id(doc).filter(|id| !doc.is_sheet_frozen(id)).is_none() {
-        return None;
-    }
     if matches!(
         command_id,
         "layout.alignOrigins"
@@ -337,7 +334,7 @@ fn resolve_engine_route_with_policy(app: &UiApp, command_id: &str, allow_palette
 /// out of the catalog parity sweep in `bilingual_search`).
 pub(super) fn is_palette_command_listed(app: &UiApp, command_id: &str, is_ui_command: bool) -> bool {
     if is_ui_command {
-        if matches!(command_id, "ui.event.dispatch" | "ui.screenshot" | "ui.result.applyRemediation") {
+        if matches!(command_id, "ui.event.dispatch" | "ui.screenshot") {
             return false;
         }
         if command_id == "ui.sheet.find" {

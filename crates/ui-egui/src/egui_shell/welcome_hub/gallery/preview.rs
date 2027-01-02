@@ -268,16 +268,25 @@ fn draw_vector_plot_preview(painter: &egui::Painter, rect: Rect, arch: WelcomeAr
     let c2 = tokens.graph_thumb_secondary;
     match arch {
         WelcomeArchetypeChoice::Xy => {
-            let pts = [(0.15, 0.25), (0.35, 0.55), (0.60, 0.72), (0.85, 0.88)];
-            let screen_pts: Vec<Pos2> =
-                pts.iter().map(|&(tx, ty)| Pos2::new(plot.left() + plot.width() * tx, plot.bottom() - plot.height() * ty)).collect();
-            for pair in screen_pts.windows(2) {
-                painter.line_segment([pair[0], pair[1]], Stroke::new(1.6, c1));
+            // Individual replicate points + smooth trend curve (and optional CI whiskers),
+            // matching CurveBook's observations-first XY default (SP2.1 / VP1.1).
+            let means = [(0.14_f32, 0.22_f32), (0.38, 0.48), (0.62, 0.72), (0.86, 0.86)];
+            let curve_pts: Vec<Pos2> =
+                means.iter().map(|&(tx, ty)| Pos2::new(plot.left() + plot.width() * tx, plot.bottom() - plot.height() * ty)).collect();
+            for pair in curve_pts.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(1.4, c1));
             }
-            for &p in &screen_pts {
-                painter.circle_filled(p, 2.8, c1);
-                if schema.y_subcolumn_kind > 0 || schema.x_mode_kind == 1 {
-                    painter.vline(p.x, (p.y - 6.0)..=(p.y + 6.0), Stroke::new(1.0, c1));
+            let show_replicates = schema.y_subcolumn_kind > 0 || schema.x_mode_kind == 1;
+            for &(tx, ty) in &means {
+                let cx = plot.left() + plot.width() * tx;
+                let cy = plot.bottom() - plot.height() * ty;
+                if show_replicates {
+                    for (dx, dy) in [(-2.6_f32, -4.0_f32), (0.0, 0.5), (2.6, 3.8)] {
+                        painter.circle_filled(Pos2::new(cx + dx, cy + dy), 1.9, c1);
+                    }
+                    painter.vline(cx, (cy - 6.0)..=(cy + 6.0), Stroke::new(0.9, c2));
+                } else {
+                    painter.circle_filled(Pos2::new(cx, cy), 2.6, c1);
                 }
             }
         }
@@ -291,16 +300,52 @@ fn draw_vector_plot_preview(painter: &egui::Painter, rect: Rect, arch: WelcomeAr
                     painter.circle_filled(b, 2.5, c2);
                 }
             } else {
-                for (i, h) in [0.42_f32, 0.78, 0.58].iter().enumerate() {
-                    let bw = plot.width() * 0.18;
-                    let x = plot.left() + plot.width() * (0.16 + i as f32 * 0.28);
-                    let top = plot.bottom() - plot.height() * *h;
-                    let bar = Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + bw, plot.bottom()));
-                    painter.rect_filled(bar, CornerRadius::same(2), if i == 1 { c2 } else { c1 });
+                // Individual observations + mean crossbar + 95% CI whisker (SP2.2 / VP1.1 default).
+                let groups: &[(f32, f32, &[f32])] =
+                    &[(0.22, 0.42, &[0.31, 0.39, 0.46, 0.52]), (0.52, 0.72, &[0.60, 0.69, 0.76, 0.83]), (0.82, 0.56, &[0.45, 0.53, 0.59, 0.67])];
+                let half_bar = (plot.width() * 0.08).clamp_or_lo(4.0, 9.0);
+                for (i, &(gx, mean_y, pts)) in groups.iter().enumerate() {
+                    let cx = plot.left() + plot.width() * gx;
+                    let col = if i == 1 { c2 } else { c1 };
+                    let ci_half = plot.height() * 0.11;
+                    let my = plot.bottom() - plot.height() * mean_y;
+                    for (j, &py) in pts.iter().enumerate() {
+                        let jitter = ((j as f32) - 1.5) * 2.2;
+                        let pt = Pos2::new(cx + jitter, plot.bottom() - plot.height() * py);
+                        painter.circle_filled(pt, 2.0, col);
+                    }
+                    painter.vline(cx, (my - ci_half)..=(my + ci_half), Stroke::new(1.1, tokens.text_strong));
+                    painter.hline((cx - half_bar)..=(cx + half_bar), my, Stroke::new(1.8, tokens.text_strong));
                 }
             }
         }
-        WelcomeArchetypeChoice::Grouped | WelcomeArchetypeChoice::Contingency => {
+        WelcomeArchetypeChoice::Grouped => {
+            // Interleaved individual observations + mean crossbar + CI whisker (SP2.2 / VP1.1 default).
+            let half_bar = (plot.width() * 0.045).clamp_or_lo(3.0, 6.0);
+            for g in 0..3 {
+                let gx = plot.left() + plot.width() * (0.19 + g as f32 * 0.30);
+                for s in 0..2 {
+                    let cx = gx + (s as f32 - 0.5) * (plot.width() * 0.11);
+                    let mean_y = (0.36 + ((g + s * 2) as f32 * 0.11)).min(0.82);
+                    let my = plot.bottom() - plot.height() * mean_y;
+                    let ci_half = plot.height() * 0.09;
+                    let col = if s == 0 { c1 } else { c2 };
+                    for (j, dy) in [-0.08_f32, -0.02, 0.04, 0.09].iter().enumerate() {
+                        let jitter = ((j as f32) - 1.5) * 1.4;
+                        let pt = Pos2::new(cx + jitter, plot.bottom() - plot.height() * (mean_y + dy).clamp_or_lo(0.08, 0.94));
+                        if s == 0 {
+                            painter.circle_filled(pt, 1.8, col);
+                        } else {
+                            let sq = Rect::from_center_size(pt, Vec2::splat(3.4));
+                            painter.rect_filled(sq, CornerRadius::ZERO, col);
+                        }
+                    }
+                    painter.vline(cx, (my - ci_half)..=(my + ci_half), Stroke::new(1.0, tokens.text_strong));
+                    painter.hline((cx - half_bar)..=(cx + half_bar), my, Stroke::new(1.5, tokens.text_strong));
+                }
+            }
+        }
+        WelcomeArchetypeChoice::Contingency => {
             for g in 0..3 {
                 let gx = plot.left() + plot.width() * (0.12 + g as f32 * 0.30);
                 let bw = plot.width() * 0.10;

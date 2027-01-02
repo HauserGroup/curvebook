@@ -81,7 +81,7 @@ fn build_xy_case() -> Result<GalleryCase, String> {
     gs.spec.y_axis.title = String::from("Response (%)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
-    Ok(GalleryCase { id: "01_xy", title: "XY Scatter & Error", family: "GraphKind::Xy", doc, graph: finish_graph(gs, "Dose Response") })
+    Ok(GalleryCase { id: "01_xy", title: "XY Scatter (Replicates)", family: "GraphKind::Xy", doc, graph: finish_graph(gs, "Dose Response") })
 }
 
 fn build_column_ds(id: &str) -> Result<DataSheet, String> {
@@ -102,12 +102,13 @@ fn build_column_ds(id: &str) -> Result<DataSheet, String> {
 fn build_column_case() -> Result<GalleryCase, String> {
     let ds = build_column_ds("fd4-col")?;
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("fd4-g-col"), &ds).map_err(|e| e.to_string())?;
+    gs.spec.x_axis.title = String::from("Treatment Group");
     gs.spec.y_axis.title = String::from("Signal (AU)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase {
         id: "02_column",
-        title: "Column Bar + Replicates",
+        title: "Column Points + 95% CI",
         family: "GraphKind::Column",
         doc,
         graph: finish_graph(gs, "Treatment Groups"),
@@ -126,7 +127,9 @@ fn build_grouped_case() -> Result<GalleryCase, String> {
         ds1.cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.1), Cell::number(7.6)]].into();
     }
     let ds = DataSheet::new(SheetId::new("fd4-grp"), "Grouped", TableArchetype::Grouped(grp)).map_err(|e| e.to_string())?;
-    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("fd4-g-grp"), &ds).map_err(|e| e.to_string())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("fd4-g-grp"), &ds).map_err(|e| e.to_string())?;
+    gs.spec.x_axis.title = String::from("Timepoint (Day)");
+    gs.spec.y_axis.title = String::from("Signal (AU)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase { id: "03_grouped", title: "Grouped Two-Way", family: "GraphKind::Grouped", doc, graph: finish_graph(gs, "Timepoint Comparison") })
@@ -144,7 +147,9 @@ fn build_contingency_case() -> Result<GalleryCase, String> {
         ds1.cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]].into();
     }
     let ds = DataSheet::new(SheetId::new("fd4-cont"), "Contingency", TableArchetype::Contingency(cont)).map_err(|e| e.to_string())?;
-    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("fd4-g-cont"), &ds).map_err(|e| e.to_string())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("fd4-g-cont"), &ds).map_err(|e| e.to_string())?;
+    gs.spec.x_axis.title = String::from("Outcome");
+    gs.spec.y_axis.title = String::from("Subjects (n)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase {
@@ -198,7 +203,9 @@ fn build_survival_case() -> Result<GalleryCase, String> {
     }
     let ds = DataSheet::new(SheetId::new("fd4-surv"), "Survival", TableArchetype::Survival(surv)).map_err(|e| e.to_string())?;
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("fd4-g-surv"), &ds).map_err(|e| e.to_string())?;
-    gs.spec.survival_number_at_risk = false;
+    gs.spec.survival_number_at_risk = true;
+    gs.spec.x_axis.title = String::from("Time (Days)");
+    gs.spec.y_axis.title = String::from("Survival Probability");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase {
@@ -226,6 +233,8 @@ fn build_histogram_case() -> Result<GalleryCase, String> {
     gs.spec.histogram.display_style = HistogramDisplayStyle::Bars;
     gs.spec.histogram.show_gaussian_overlay = true;
     gs.spec.legend.visible = false;
+    gs.spec.x_axis.title = String::from("Measurement (AU)");
+    gs.spec.y_axis.title = String::from("Count (n)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase {
@@ -274,6 +283,8 @@ fn build_mv_bubble_case() -> Result<GalleryCase, String> {
         show_convex_hulls: false,
         show_confidence_ellipses: false,
     });
+    gs.spec.x_axis.title = String::from("Predictor X (AU)");
+    gs.spec.y_axis.title = String::from("Response Y (AU)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase {
@@ -302,6 +313,8 @@ fn build_mv_cat_case() -> Result<GalleryCase, String> {
         show_convex_hulls: false,
         show_confidence_ellipses: false,
     });
+    gs.spec.x_axis.title = String::from("Genotype");
+    gs.spec.y_axis.title = String::from("Response Y (AU)");
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
     Ok(GalleryCase {

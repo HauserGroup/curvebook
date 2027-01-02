@@ -133,7 +133,7 @@ pub(crate) fn run_rm_one_way_reml(
             MixedModelDfMethod::Satterthwaite => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Satterthwaite df", df_resid),
         }
     };
-    let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
+    let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures);
     let sph_corr = anova_spec.effective_sphericity_correction();
     let unapplied_sphericity_under_cs =
         (sph_corr != RmSphericityCorrection::None && anova_spec.residual_covariance == ResidualCovariance::CompoundSymmetry).then_some(sph_corr);
@@ -342,7 +342,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
 ) -> Result<ResultSheet, StatsError> {
     let col_tab = match &sheet.archetype {
         TableArchetype::Column(col_tab) => col_tab,
-        TableArchetype::Grouped(grouped) if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { .. }) => {
+        TableArchetype::Grouped(grouped) if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures) => {
             return run_grouped_run_blocked_anova_sheet(grouped, out, anova_spec, confidence, p_fmt);
         }
         _ => return Err(StatsError::IncompatibleTable { analysis: "RM one-way ANOVA", actual: sheet.archetype.kind() }),
@@ -357,7 +357,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
         indices.retain(|&c| data_set_has_value(&col_tab.data_sets[c]));
     }
     let mut scan = scan_rm_one_way_column_table(col_tab, &indices);
-    let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
+    let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures);
     if is_lognormal {
         if let Some(&bad) = scan.y_vec.iter().find(|&&v| !v.is_finite() || v <= 0.0) {
             return Err(StatsError::InvalidParameter { name: "lognormal_x", value: bad });
@@ -372,7 +372,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
         }
     }
 
-    if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) {
+    if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures) {
         validate_rm_parametric_multiplicity(anova_spec.multiplicity.method)?;
         let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(&anova_spec.multiplicity)?;
         if scan.y_vec.is_empty() {
@@ -391,14 +391,14 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     let blocks = &scan.blocks;
 
     let rm_analysis_name = match anova_spec.method {
-        OneWayMethod::RepeatedMeasures { .. } => "Repeated-measures one-way ANOVA",
-        OneWayMethod::LognormalRepeatedMeasures { .. } => "Lognormal repeated-measures one-way ANOVA",
+        OneWayMethod::RepeatedMeasures => "Repeated-measures one-way ANOVA",
+        OneWayMethod::LognormalRepeatedMeasures => "Lognormal repeated-measures one-way ANOVA",
         OneWayMethod::Friedman => "Friedman test",
         _ => "Repeated-measures analysis",
     };
 
     match anova_spec.method {
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures => {
             let (rm, rm_scale) = rm_one_way_anova_with_scale(blocks)?;
             let sph_corr = anova_spec.effective_sphericity_correction();
             check_rm_ss_overflow(&rm, sph_corr, "rm_anova_ss_overflow")?;
@@ -555,7 +555,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                 out,
                 blocks,
                 indices.len(),
-                matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. }),
+                matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures),
                 confidence.alpha(),
             );
         }

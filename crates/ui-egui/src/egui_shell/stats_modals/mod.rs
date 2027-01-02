@@ -470,10 +470,7 @@ impl StatsModalPredicateCache {
         };
         match &spec.kind {
             curvebook_doc::AnalysisKind::OneWayAnova(a) => {
-                if !matches!(
-                    a.method,
-                    curvebook_doc::OneWayMethod::RepeatedMeasures { .. } | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
-                ) {
+                if !matches!(a.method, curvebook_doc::OneWayMethod::RepeatedMeasures | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures) {
                     return false;
                 }
                 if a.mixed_effects_reml || a.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry {

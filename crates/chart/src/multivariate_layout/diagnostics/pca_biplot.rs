@@ -500,38 +500,15 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
     warn_hidden_marks(scene, hidden_scores, "point");
     scene.record_scatter_layer_if_dense(&graph.spec, "pca-scores", scatter_start, emitted_count, r, Some(r));
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut spread_labels: Vec<SpreadLabel> = Vec::new();
     for (px, py, label) in pending_obs_labels {
-        if !legacy_v1 {
-            spread_labels.push(SpreadLabel {
-                anchor_pt: PointPt::new(px, py),
-                text: label.to_owned(),
-                font_size_pt: style.pca_obs_label_pt,
-                color: Rgba8::rgb(70, 76, 86),
-                priority: 0.0,
-            });
-            continue;
-        }
-        let lbl_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(label), style.pca_obs_label_pt, typography, None).width_pt;
-        let (lbl_x, anchor) = if px + 4.0 + lbl_w <= max_x {
-            ((px + 4.0).max(min_x), TextAnchor::Start)
-        } else if px - 4.0 - lbl_w >= min_x {
-            ((px - 4.0).min(max_x), TextAnchor::End)
-        } else {
-            (crate::clamp_f64_safe(px + 4.0, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
-        };
-        let y_lo = (r.y + style.pca_obs_label_pt).min(max_y);
-        let y_hi = (r.bottom() - 2.0).min(max_y).max(y_lo);
-        let lbl_y = crate::clamp_f64_safe(py - 3.5, y_lo, y_hi);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(label),
-            anchor_pt: PointPt::new(lbl_x, lbl_y),
-            anchor,
-            font_size_pt: style.pca_obs_label_pt,
-            rotation_deg: 0.0,
+        spread_labels.push(SpreadLabel {
+            anchor_pt: PointPt::new(px, py),
+            text: label.to_owned(),
+            font_size_pt: style.dense_pt,
             color: Rgba8::rgb(70, 76, 86),
-        }));
+            priority: 0.0,
+        });
     }
 
     // 3. Scaled variable loading vectors (shared F2.12 arrow routine + variable labels).
@@ -556,55 +533,13 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             let len = dx.hypot(dy);
             if len > 2.0 {
                 crate::scales::draw_arrow(&mut scene.primitives, origin, tip, arrow_color, style.arrow_pt, LineDashStyle::Solid, Some(r));
-                if !legacy_v1 {
-                    spread_labels.push(SpreadLabel {
-                        anchor_pt: tip,
-                        text: load.label.clone(),
-                        font_size_pt: style.pca_loading_label_pt,
-                        color: arrow_color,
-                        priority: 1.0,
-                    });
-                    continue;
-                }
-                let ux = dx / len;
-                let uy = dy / len;
-                let lbl_w =
-                    curvebook_text::measure_text_pt_with_typography(&RichText::plain(&load.label), style.pca_loading_label_pt, typography, None)
-                        .width_pt;
-                let raw_x = tx + ux * 5.0;
-                let (lbl_x, anchor) = if ux > 0.25 {
-                    if raw_x + lbl_w <= max_x {
-                        (raw_x.max(min_x), TextAnchor::Start)
-                    } else if tx - 5.0 - lbl_w >= min_x {
-                        ((tx - 5.0).min(max_x), TextAnchor::End)
-                    } else {
-                        (crate::clamp_f64_safe(raw_x, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
-                    }
-                } else if ux < -0.25 {
-                    if raw_x - lbl_w >= min_x {
-                        (raw_x.min(max_x), TextAnchor::End)
-                    } else if tx + 5.0 + lbl_w <= max_x {
-                        ((tx + 5.0).max(min_x), TextAnchor::Start)
-                    } else {
-                        (crate::clamp_f64_safe(raw_x, (min_x + lbl_w).min(max_x), max_x), TextAnchor::End)
-                    }
-                } else {
-                    let half = 0.5 * lbl_w;
-                    let lo = (min_x + half).min(max_x);
-                    let hi = (max_x - half).max(lo);
-                    (crate::clamp_f64_safe(raw_x, lo, hi), TextAnchor::Middle)
-                };
-                let y_lo = (r.y + style.pca_loading_label_pt).min(max_y);
-                let y_hi = (r.bottom() - 4.0).min(max_y).max(y_lo);
-                let lbl_y = crate::clamp_f64_safe(ty + uy * 5.0, y_lo, y_hi);
-                scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                    rich: RichText::plain(load.label.clone()),
-                    anchor_pt: PointPt::new(lbl_x, lbl_y),
-                    anchor,
-                    font_size_pt: style.pca_loading_label_pt,
-                    rotation_deg: 0.0,
+                spread_labels.push(SpreadLabel {
+                    anchor_pt: tip,
+                    text: load.label.clone(),
+                    font_size_pt: style.annotation_pt,
                     color: arrow_color,
-                }));
+                    priority: 1.0,
+                });
             } else if len > 1e-6 {
                 let arrow_stroke = solid_stroke(arrow_color, style.arrow_pt, LineDashStyle::Solid);
                 scene.primitives.push(ScenePrimitive::Path {

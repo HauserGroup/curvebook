@@ -1,6 +1,6 @@
 //! Direct line-end series labelling with deterministic vertical collision nudging (`F5.8`, `FD7`).
 
-use curvebook_doc::{FigureStyleProfile, GraphSpec, LegendMode, ProjectDocument, SheetId};
+use curvebook_doc::{GraphSpec, LegendMode, ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{ExportTypography, measure_text_pt_with_typography, parse_markup};
@@ -28,11 +28,10 @@ pub(crate) struct DirectLabelCandidate {
 pub(crate) const DIRECT_LABEL_MIN_SERIES: usize = 2;
 pub(crate) const DIRECT_LABEL_MAX_SERIES: usize = 4;
 
-/// Returns `true` when `spec` and `style` allow automatic direct line-end series labels (`F5.8`, `F2.11`).
+/// Returns `true` when `spec` allows automatic direct line-end series labels (`F5.8`).
 #[must_use]
-pub(crate) fn direct_labels_eligible(spec: &GraphSpec, style: &ResolvedFigureStyle, candidate_count: usize) -> bool {
-    style.profile == FigureStyleProfile::UnifiedV1
-        && spec.legend.visible
+pub(crate) fn direct_labels_eligible(spec: &GraphSpec, _style: &ResolvedFigureStyle, candidate_count: usize) -> bool {
+    spec.legend.visible
         && spec.legend.mode == LegendMode::DirectIfFits
         && spec.legend.position_pt.is_none()
         && (DIRECT_LABEL_MIN_SERIES..=DIRECT_LABEL_MAX_SERIES).contains(&candidate_count)

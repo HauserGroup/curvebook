@@ -507,7 +507,10 @@ pub fn default_analysis_kind_for_table(id: &str, table_kind: Option<TableKind>, 
         return Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: curvebook_doc::TwoGroupMethod::PairedT, ..TwoGroupSpec::default() }));
     }
     if id == "stats.one_way_anova" && (is_matched || table_kind == Some(TableKind::Grouped)) {
-        return Some(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })));
+        return Some(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
+        }));
     }
     default_analysis_kind_for_id(id)
 }
@@ -597,8 +600,6 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -620,8 +621,6 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: Default::default(),
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
         })),
@@ -642,7 +641,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             emit_extra_matrices: false,
         })),
         "stats.corr_matrix" | "stats.correlation" => {
-            Some(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }))
+            Some(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }))
         }
         "stats.clustering" => Some(AnalysisKind::Multivariate(MultivariateSpec::Clustering {
             k_means_k: None,

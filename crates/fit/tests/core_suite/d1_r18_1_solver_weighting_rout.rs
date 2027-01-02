@@ -17,8 +17,8 @@
 use super::common;
 
 use curvebook_doc::{
-    Cell, CiBound, ConvergenceStrictness, DataSheet, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec,
-    MultipleVariablesTable, OutlierHandling, ReplicateFitMode, ResultStatus, SheetId, TableArchetype, VariableRole, WeightingScheme, WeightingSource,
+    Cell, CiBound, ConvergenceStrictness, DataSheet, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, MultipleVariablesTable,
+    OutlierHandling, ReplicateFitMode, ResultStatus, SheetId, TableArchetype, VariableRole, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::{
     DataPoint, DatasetSeries, FitError, FitStatus, HookContext, InferenceAvailability, LikelihoodCriteriaAvailability, ModelComparisonOutcome,
@@ -367,7 +367,7 @@ fn d1_r18_1_rout_union_of_outliers_model_comparison_matches_r_oracle() {
     assert_ne!(o1, o2, "expected distinct ROUT outlier sets O1={o1:?} vs O2={o2:?}");
     assert!(o2.contains(&3) && o2.contains(&18), "expected quadratic to flag both 3 and 18, got {o2:?}");
 
-    let sync_cmp = |spec: &ModelComparisonSpec| {
+    let sync_cmp = |method: ModelComparisonMethod| {
         compare_models_synchronized(&SynchronizedComparisonRequest {
             primary_model: m1.as_ref(),
             primary_fit: &fit1,
@@ -375,17 +375,17 @@ fn d1_r18_1_rout_union_of_outliers_model_comparison_matches_r_oracle() {
             datasets: std::slice::from_ref(&ds),
             hooks: &HookContext::default(),
             config: &cfg,
-            spec,
+            method,
         })
         .unwrap()
     };
-    let (eff1, comp_f) = sync_cmp(&ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".to_owned() });
+    let (eff1, comp_f) = sync_cmp(ModelComparisonMethod::ExtraSumOfSquaresF);
     assert_eq!((eff1.n_obs, comp_f.alternative_fit.n_obs, eff1.n_outliers_excluded), (19, 19, 2));
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f) = &comp_f.outcome else { panic!("expected F outcome: {:?}", comp_f.outcome) };
     oracles.assert_assertion(case_id, "f_stat", f.f_stat);
     assert!(f.p_value < 1e-20, "expected p_value < 1e-20, got {}", f.p_value);
 
-    let (_, comp_aicc) = sync_cmp(&ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".to_owned() });
+    let (_, comp_aicc) = sync_cmp(ModelComparisonMethod::Aicc);
     let ModelComparisonOutcome::Aicc(a) = &comp_aicc.outcome else { panic!("expected AICc outcome: {:?}", comp_aicc.outcome) };
     oracles.assert_assertion(case_id, "delta_aicc", a.delta_aicc);
 }
@@ -530,20 +530,16 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     assert_eq!((fit_lin.datasets[0].aic_c, fit_lin.datasets[0].bic), (None, None));
     assert_eq!(fit_lin.inference_availability, InferenceAvailability::Available);
 
-    for cmp_spec in [
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() },
-        ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() },
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "quadratic".into() },
-    ] {
-        let err = compare_models(&fit_lin, m_quad.as_ref(), &ds, &HookContext::default(), &cfg_py, &cmp_spec).unwrap_err();
+    for cmp_method in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::Aicc, ModelComparisonMethod::LikelihoodRatioTest] {
+        let err = compare_models(&fit_lin, m_quad.as_ref(), &ds, &HookContext::default(), &cfg_py, cmp_method).unwrap_err();
         assert!(
             matches!(err, FitError::InvalidParameter { name: "comparison", .. }),
-            "expected Predicted-Y IRLS rejection for {cmp_spec:?}: {err:?}"
+            "expected Predicted-Y IRLS rejection for {cmp_method:?}: {err:?}"
         );
-        let checked_out = compare_models_checked(&fit_lin, m_quad.as_ref(), &ds, &HookContext::default(), &cfg_py, &cmp_spec).unwrap().outcome;
+        let checked_out = compare_models_checked(&fit_lin, m_quad.as_ref(), &ds, &HookContext::default(), &cfg_py, cmp_method).unwrap().outcome;
         assert!(
             matches!(checked_out, ModelComparisonOutcome::NotApplicableInPredictedYIrls { .. }),
-            "expected NotApplicableInPredictedYIrls for {cmp_spec:?}, got {checked_out:?}"
+            "expected NotApplicableInPredictedYIrls for {cmp_method:?}, got {checked_out:?}"
         );
         assert_eq!(checked_out.likelihood_criteria_availability(), LikelihoodCriteriaAvailability::WithheldInPredictedYIrls);
         assert!(!checked_out.is_applicable());
@@ -642,15 +638,8 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
     };
     let primary_id = fit_with(m_lin.as_ref(), &ds11, &cfg_id);
     assert_eq!(primary_id.n_outliers_excluded, 0);
-    let (_, out_id) = compare_models(
-        &primary_id,
-        m_quad.as_ref(),
-        &ds11,
-        &HookContext::default(),
-        &cfg_id,
-        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() },
-    )
-    .unwrap();
+    let (_, out_id) =
+        compare_models(&primary_id, m_quad.as_ref(), &ds11, &HookContext::default(), &cfg_id, ModelComparisonMethod::ExtraSumOfSquaresF).unwrap();
     assert!(matches!(out_id, ModelComparisonOutcome::ExtraSumOfSquaresF(_)));
     let cfg_el =
         SolverConfig { method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, outlier_handling: OutlierHandling::Eliminate, ..cfg_fast() };
@@ -748,13 +737,9 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     let ds_py = [series_xy(0, "Het", &xs_py, &ys_py)];
     let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     let fit_py = fit_with(m_lin.as_ref(), &ds_py, &cfg_py);
-    for (spec_cmp, method_cmp) in [
-        (ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() }, ModelComparisonMethod::ExtraSumOfSquaresF),
-        (ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() }, ModelComparisonMethod::Aicc),
-        (ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "quadratic".into() }, ModelComparisonMethod::LikelihoodRatioTest),
-    ] {
-        let err = compare_models(&fit_py, m_quad.as_ref(), &ds_py, &HookContext::default(), &cfg_py, &spec_cmp).unwrap_err();
-        assert!(matches!(err, FitError::InvalidParameter { .. }), "expected PredictedY IRLS rejection for {spec_cmp:?}, got {err:?}");
+    for method_cmp in [ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonMethod::Aicc, ModelComparisonMethod::LikelihoodRatioTest] {
+        let err = compare_models(&fit_py, m_quad.as_ref(), &ds_py, &HookContext::default(), &cfg_py, method_cmp).unwrap_err();
+        assert!(matches!(err, FitError::InvalidParameter { .. }), "expected PredictedY IRLS rejection for {method_cmp:?}, got {err:?}");
         let out = compare_models_question(&ModelComparisonQuestionRequest {
             primary_model: m_lin.as_ref(),
             primary_fit: &fit_py,
@@ -1109,16 +1094,9 @@ fn d1_r30_11_predicted_y_irls_strict_mle_gap_and_consistent_withholding() {
     let f_rob_py = fit_with(m_lin.as_ref(), &ds_sl, &cfg_rob_py);
     assert_eq!(f_rob_py.likelihood_criteria_availability, LikelihoodCriteriaAvailability::NotApplicableInRobustMode);
     let m_quad = get_builtin_model("quadratic").unwrap();
-    let rob_out = compare_models_checked(
-        &f_rob_py,
-        m_quad.as_ref(),
-        &ds_sl,
-        &HookContext::default(),
-        &cfg_rob_py,
-        &ModelComparisonSpec::Aicc { alternative_equation_id: "quadratic".into() },
-    )
-    .unwrap()
-    .outcome;
+    let rob_out = compare_models_checked(&f_rob_py, m_quad.as_ref(), &ds_sl, &HookContext::default(), &cfg_rob_py, ModelComparisonMethod::Aicc)
+        .unwrap()
+        .outcome;
     assert!(matches!(rob_out, ModelComparisonOutcome::NotApplicableInRobustMode { .. }));
 
     let cfg_obs = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::ObservedY, ..cfg_fast() };

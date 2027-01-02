@@ -19,7 +19,6 @@ use super::{analysis_kind_schema, create_linked_graph_for_result, is_mv_numeric_
 use crate::services::{SaveUserEquationRequest, UserEquationLibrary, clone_builtin_equation_template};
 use crate::{CommandOutcome, EngineError, ExternalPathPolicy};
 
-#[allow(dead_code)]
 mod overrides;
 
 pub(in crate::cmd::analysis) use overrides::{

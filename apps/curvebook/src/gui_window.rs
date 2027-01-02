@@ -588,6 +588,7 @@ impl CurveBookNativeApp {
                 }
             }
         }
+        self.drain_macos_apple_events(Some(ctx));
         let _ = self.drain_os_open_files(Some(ctx));
         let active_window_id = self.active_window_id();
         if self.frame.pending_workspace_layout_persist && !ctx.input(|i| i.pointer.any_down()) {

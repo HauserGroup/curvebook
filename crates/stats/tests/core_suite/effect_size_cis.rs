@@ -377,7 +377,7 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
     let mv_spec = AnalysisSpec::new(
         "a-mv",
         mv_corr.id.clone(),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }),
     )
     .expect("mv spec");
     assert!(matches!(run_analysis_cancellable(&mv_corr, &mv_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
@@ -396,8 +396,6 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,

@@ -346,7 +346,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
                 rich: RichText::plain(format!("Cut h = {}", format_point_value(ch))),
                 anchor_pt: PointPt::new(r.right() - 4.0, (py_cut - 4.0).max(r.y + 10.0)),
                 anchor: TextAnchor::End,
-                font_size_pt: style.threshold_label_pt,
+                font_size_pt: style.annotation_pt,
                 rotation_deg: 0.0,
                 color: accent,
             }));

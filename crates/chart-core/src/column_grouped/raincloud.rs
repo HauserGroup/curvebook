@@ -44,7 +44,6 @@ pub struct RaincloudRenderCfg<'a> {
     pub val_axis: &'a SegmentedAxis,
     pub series_label: &'a str,
     pub is_horizontal: bool,
-    pub legacy_v1: bool,
     pub cached_unclipped_kde: Option<&'a [(f64, f64)]>,
 }
 
@@ -56,7 +55,7 @@ pub(super) fn render_raincloud_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1, style, .. } = flags;
+    let ItemRenderFlags { is_horizontal, style, .. } = flags;
     let GraphicalDataObject::Raincloud { fill_color, stroke_color, whiskers, clip_to_observed_range, point_style, marker } = item.gdo else {
         return None;
     };
@@ -82,7 +81,6 @@ pub(super) fn render_raincloud_item_oriented(
                     val_axis,
                     series_label: &item.match_label,
                     is_horizontal,
-                    legacy_v1,
                     cached_unclipped_kde: item.cached_unclipped_kde.as_deref(),
                 },
             )
@@ -164,7 +162,6 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
             right_scale: violin_span,
             val_axis,
             is_horizontal,
-            legacy_v1: cfg.legacy_v1,
             clip,
         };
         if let Some(cloud_ext) = emit_segmented_violin_contours(scene, &contour_cfg, |scene, path, seg_clip| {
@@ -218,14 +215,13 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
         MarkerStyle { size_pt, ..m }
     } else {
         let dot_size_pt = 3.2_f64.min(max_dot_size_pt);
-        let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (stroke_color, 0.0) };
         MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: MarkerFillMode::Filled,
             size_pt: dot_size_pt,
             fill_color: cfg.fill_color.with_alpha(255),
-            stroke_color: dot_stroke_color,
-            stroke_width_pt: dot_stroke_width,
+            stroke_color,
+            stroke_width_pt: 0.0, // design-token-exempt: unstroked filled raincloud replicate dot
         }
     };
     let dots_max_half_w = (dots_band_half - 0.5 * dot_style.size_pt).max(0.0);

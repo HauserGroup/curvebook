@@ -514,8 +514,6 @@ H06\tHighDose\t90\t0";
                 mv_time_column: Some(2),
                 mv_status_column: Some(3),
                 mv_group_column: Some(1),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,

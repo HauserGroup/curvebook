@@ -795,8 +795,6 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: curvebook_doc::RegressionCiMethod::Wald,
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     };
@@ -846,8 +844,6 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
         mv_time_column: Some(2),
         mv_status_column: Some(3),
         mv_group_column: Some(0),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
         ratio_median_ci: false,

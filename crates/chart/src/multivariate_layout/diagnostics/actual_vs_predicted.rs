@@ -17,7 +17,7 @@ use super::{
     find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result, ols_diag_points, resolve_source_data_sheet_checked,
     result_cell_num, warn_linked_result_without_diagnostic,
 };
-use crate::markers::{MarkerSizingMode, emit_marker};
+use crate::markers::emit_marker;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, PlottedPointMeta, PointPt, SourceCellId};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke};
@@ -199,12 +199,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
             &entries,
             doc,
             info_id,
-            LegendPlacement {
-                outside_right: true,
-                marker_sizing: MarkerSizingMode::from_profile(style.profile),
-                style: Some(style),
-                ..Default::default()
-            },
+            LegendPlacement { outside_right: true, style: Some(style), ..Default::default() },
             scene,
             typography,
         );

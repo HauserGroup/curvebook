@@ -74,10 +74,7 @@ fn render_design_controls_left(
     );
     let is_lognormal = matches!(
         rc.anova.method,
-        OneWayMethod::LognormalOrdinary
-            | OneWayMethod::LognormalWelch
-            | OneWayMethod::LognormalWelchBf
-            | OneWayMethod::LognormalRepeatedMeasures { .. }
+        OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures
     );
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let lognormal_en = r2_one_way_lognormal_allowed_for_method(rc.ep.assume_gaussian, rc.anova.method, rc.doc, src_id);
@@ -114,8 +111,8 @@ fn render_design_controls_left(
                     (OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch, false) => "welch",
                     (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, true) => "lognormal_welch_bf",
                     (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, false) => "brown_forsythe",
-                    (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, true) => "lognormal_rm",
-                    (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, false) => "rm",
+                    (OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures, true) => "lognormal_rm",
+                    (OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures, false) => "rm",
                     (_, true) => "lognormal_ordinary",
                     (_, false) => "ordinary",
                 };
@@ -153,7 +150,7 @@ fn render_design_controls_left(
             "edit.anova.rm",
             "RM ANOVA",
             if is_lognormal { "lognormal_rm" } else { "rm" },
-            matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }),
+            matches!(rc.anova.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures),
         )
         .with_enablement(paired_en.clone())
         .with_tooltip("Repeated-measures ANOVA or Mixed-Effects REML for matched subject blocks.")
@@ -377,7 +374,7 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     } else {
         r1_sphericity_or_reml_control(parametric_rm)
     };
-    let is_rm_method = matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. });
+    let is_rm_method = matches!(rc.anova.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures);
     let eff_sphericity = rc.anova.effective_sphericity_correction();
     let gg_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
     let hf_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::HuynhFeldt && !reml_active;
@@ -402,12 +399,7 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     {
         edit_analysis_draft(spec, intents, |kind| {
             if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
-                a.sphericity_correction = Some(curvebook_doc::RmSphericityCorrection::HuynhFeldt);
-                if let OneWayMethod::RepeatedMeasures { geisser_greenhouse } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } =
-                    &mut a.method
-                {
-                    *geisser_greenhouse = true;
-                }
+                a.sphericity_correction = curvebook_doc::RmSphericityCorrection::HuynhFeldt;
             }
         });
     }

@@ -310,7 +310,6 @@ fn hash_source_table(
                 row_titles,
                 row_numeric_spacing,
                 subcolumn_mode,
-                replicate_stacking,
                 three_way_grouping,
                 data_sets,
             } = grouped;
@@ -319,9 +318,7 @@ fn hash_source_table(
             hasher.write_str_slice(row_titles);
             hasher.write_json(row_numeric_spacing)?;
             hasher.write_json(subcolumn_mode)?;
-            if include_transform_display_meta {
-                hasher.write_json(replicate_stacking)?;
-            }
+            let _ = include_transform_display_meta;
             hasher.write_json(three_way_grouping)?;
             if can_scope_columns {
                 let cols = analyzed_column_indices(source_ds, &existing.analysis);
