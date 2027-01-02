@@ -708,6 +708,9 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
     }
     let mv_chain = collect_mv_chain(doc, sheet_id);
     for rs in &mut doc.result_sheets {
+        if rs.frozen {
+            continue;
+        }
         if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| mv_chain.contains(src))
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, roles, .. }) =
                 &mut rs.analysis.kind

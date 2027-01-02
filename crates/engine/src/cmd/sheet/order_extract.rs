@@ -69,6 +69,10 @@ fn parse_optional_color_tag(raw: Option<&Value>) -> Result<Option<Rgba8>, Engine
 pub(crate) fn exec_sheet_set_color_tag(ctx: &mut Ctx<'_>, parsed: SetSheetColorTagParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let color = parse_optional_color_tag(parsed.color.as_ref())?;
+    if ctx.session.doc.is_sheet_frozen(&id) {
+        return Err(EngineError::with_code(ErrorCode::FrozenSheet, format!("sheet `{id}` is frozen and cannot change its color tag"))
+            .with_remediation("Unfreeze the sheet via `sheet.unfreeze` before changing its color tag."));
+    }
     let previous_color = ctx.session.doc.set_sheet_color_tag(&id, color)?;
     let message = if color.is_some() { "set sheet color tag" } else { "cleared sheet color tag" };
     Ok(CommandOutcome::mutated(

@@ -423,5 +423,17 @@ fn ui_nudge_cancelled_on_checkpoint_restore_and_history_jump() -> BoxRes {
         Some(orig_bounds),
         "F4: pending canvas nudge survived project.restoreCheckpoint and overwrote restored panel bounds"
     );
+
+    // F9: project.openExample must also cancel any pending canvas nudge.
+    driver.state_mut().views.canvas_view.selected_panel_index = Some(0);
+    driver.state_mut().app.egui_views.canvas_view.selected_panel_index = Some(0);
+    driver.run_settled();
+    driver.press_egui_key(egui::Key::ArrowRight, egui::Modifiers::NONE);
+    driver.advance_time(0.1);
+    driver.state_mut().app.execute_command("project.openExample", json!({ "example_id": "dose-response-4pl", "mode": "starter" }))?;
+    assert!(
+        driver.state().app.egui_views.canvas_view.active_nudge.is_none(),
+        "F9: project.openExample must clear pending canvas nudge via reset_ephemeral_project_state"
+    );
     Ok(())
 }

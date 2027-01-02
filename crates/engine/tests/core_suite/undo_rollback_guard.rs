@@ -616,6 +616,87 @@ fn undo_rollback_atomic_batch_and_failure_invariance() -> Result<(), String> {
     s.execute("edit.redo", json!({})).map_err(|e| e.to_string())?;
     assert_eq!(s.document(), &post_group_doc, "1 redo after atomic group must restore exact post-group doc");
     assert!(s.is_dirty());
+
+    // 3. F6: Atomic group containing [project.save, table.setCell] ends dirty; undoing a later
+    //    edit back to that unsaved post-group state must stay dirty=true.
+    let save_path_f6 = dir.child("f6_atomic.curvebook");
+    s.execute_atomic_group(|sess| -> Result<(), EngineError> {
+        sess.execute("project.save", json!({ "path": save_path_f6 }))?;
+        sess.execute("table.setCell", json!({ "sheet_id": "col-1", "row": 0, "col": 0, "value": 888.0 }))?;
+        Ok(())
+    })
+    .map_err(|e| format!("F6 atomic group failed: {e}"))?;
+    assert!(s.is_dirty(), "F6: [save, setCell] atomic group must end dirty");
+    s.execute("table.setCell", json!({ "sheet_id": "col-1", "row": 0, "col": 0, "value": 999.0 })).map_err(|e| e.to_string())?;
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert!(s.is_dirty(), "F6: undoing back to unsaved [save, setCell] state must remain dirty=true");
+
+    // 4. F7: execute_batch_atomic divergent-save rollback must clear clean_undo_depth so editing
+    //    and undoing back to baseline stays dirty=true (disk now holds the divergent save).
+    let save_path_f7 = dir.child("f7_batch.curvebook");
+    s.execute("project.save", json!({ "path": save_path_f7 })).map_err(|e| e.to_string())?;
+    assert!(!s.is_dirty());
+    let batch_res = s.execute_batch_atomic(
+        &[
+            curvebook_engine::services::BatchCommandStep::new("table.setCell", json!({ "sheet_id": "col-1", "row": 0, "col": 0, "value": 321.0 })),
+            curvebook_engine::services::BatchCommandStep::new("project.save", json!({ "path": save_path_f7 })),
+            curvebook_engine::services::BatchCommandStep::new("sheet.rename", json!({ "sheet_id": "missing", "title": "Fail" })),
+        ],
+        Caller::Ui,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    assert!(batch_res.is_err(), "F7 batch must fail on step 3");
+    assert!(s.is_dirty(), "F7: divergent same-path save rollback must mark session dirty");
+    s.execute("table.setCell", json!({ "sheet_id": "col-1", "row": 0, "col": 0, "value": 654.0 })).map_err(|e| e.to_string())?;
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert!(s.is_dirty(), "F7: edit+undo after divergent-save rollback must stay dirty=true");
+
+    // 5. F13: SingleCellDelta fast-path undo/redo must restore active_sheet_id selection.
+    s.execute("sheet.select", json!({ "sheet_id": "col-2" })).map_err(|e| e.to_string())?;
+    assert_eq!(s.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("col-2"));
+    s.execute("table.setCell", json!({ "sheet_id": "col-1", "row": 0, "col": 0, "value": 123.0 })).map_err(|e| e.to_string())?;
+    s.execute("sheet.select", json!({ "sheet_id": "col-1" })).map_err(|e| e.to_string())?;
+    assert_eq!(s.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("col-1"));
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert_eq!(
+        s.document().active_sheet_id.as_ref().map(SheetId::as_str),
+        Some("col-2"),
+        "F13: SingleCellDelta undo must restore prior active_sheet_id"
+    );
+    Ok(())
+}
+
+/// Guards F11 & F12: upstream MV recodeLevels, column rename, column insert, and sheet rename must
+/// never mutate frozen downstream `ResultSheet`s or frozen downstream `DataSheet`s.
+#[test]
+fn undo_rollback_upstream_edits_never_mutate_frozen_dependents() -> Result<(), String> {
+    let mut s = seed_undo_fixture()?;
+    s.execute(
+        "transform.run",
+        json!({
+            "sheet_id": "res-mv-frozen",
+            "source_sheet_id": "mv-1",
+            "kind": "select_and_transform",
+            "filter_formula": "[Cohort] == \"Low\" && [Score] > 0"
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute("sheet.freeze", json!({ "sheet_id": "res-mv-frozen" })).map_err(|e| e.to_string())?;
+    let frozen_before =
+        s.document().result_sheet(&SheetId::new("res-mv-frozen")).ok_or_else(|| String::from("missing res-mv-frozen"))?.analysis.clone();
+
+    s.execute("table.recodeLevels", json!({ "sheet_id": "mv-1", "col": 0, "mappings": { "Low": "Ctrl" } })).map_err(|e| e.to_string())?;
+    s.execute("table.setTitles", json!({ "sheet_id": "mv-1", "titles": ["Arm", "ScoreVal", "Scaled"] })).map_err(|e| e.to_string())?;
+    s.execute("table.insertColumn", json!({ "sheet_id": "mv-1", "at_col": 0, "title": "Inserted", "role": "Continuous" }))
+        .map_err(|e| e.to_string())?;
+    s.execute("sheet.rename", json!({ "sheet_id": "mv-1", "title": "Renamed Cohort" })).map_err(|e| e.to_string())?;
+
+    let frozen_after =
+        s.document().result_sheet(&SheetId::new("res-mv-frozen")).ok_or_else(|| String::from("missing res-mv-frozen"))?.analysis.clone();
+    assert_eq!(
+        frozen_after, frozen_before,
+        "F11/F12: upstream recodeLevels/setTitles/insertColumn/rename must never mutate a frozen downstream ResultSheet's AnalysisSpec"
+    );
     Ok(())
 }
 
@@ -685,9 +766,13 @@ fn undo_rollback_frozen_data_and_result_sheet_refusal() -> Result<(), String> {
         ("table.importCsv", json!({ "sheet_id": "col-1", "csv": "1,2\n3,4\n", "replace": false, "has_header": false })),
         ("info.linkToDataSheet", json!({ "data_sheet_id": "col-1", "info_sheet_id": "info-1" })),
         ("sheet.clearOrigin", json!({ "sheet_id": "xy-1" })),
+        ("sheet.setColorTag", json!({ "sheet_id": "xy-1", "color": "#FF0000" })),
         // Result sheet mutations
         ("sheet.rename", json!({ "sheet_id": "res-anova-seed", "title": "Hacked Result" })),
         ("sheet.delete", json!({ "sheet_id": "res-anova-seed", "cascade": false })),
+        ("sheet.clearOrigin", json!({ "sheet_id": "res-anova-seed" })),
+        ("sheet.setColorTag", json!({ "sheet_id": "res-anova-seed", "color": "#FF0000" })),
+        ("sheet.addFloatingNote", json!({ "sheet_id": "res-anova-seed", "body_markdown": "blocked result note" })),
         ("analysis.updateParams", json!({ "sheet_id": "res-anova-seed", "confidence_percent": 99.0 })),
         ("analysis.retargetData", json!({ "sheet_id": "res-anova-seed", "source_sheet_id": "col-2" })),
         ("analysis.updateParams", json!({ "sheet_id": "res-fit-seed", "confidence_percent": 99.0 })),

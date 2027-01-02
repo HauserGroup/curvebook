@@ -799,7 +799,7 @@ impl Session {
             }
             self.redo_stack.clear();
             if saved_or_opened_clean {
-                self.clean_undo_depth = Some(self.undo_stack.len());
+                self.clean_undo_depth = (!self.dirty).then_some(self.undo_stack.len());
             } else {
                 self.dirty = true;
             }
@@ -810,7 +810,7 @@ impl Session {
             self.redo_stack = baseline.redo_stack;
             self.baseline_verified = baseline.baseline_verified;
             if saved_or_opened_clean {
-                self.clean_undo_depth = Some(self.undo_stack.len());
+                self.clean_undo_depth = (!self.dirty).then_some(self.undo_stack.len());
             } else {
                 self.dirty = baseline.dirty;
                 self.clean_undo_depth = baseline.clean_undo_depth;
@@ -1004,14 +1004,18 @@ impl Session {
             let before_active = self.doc.active_sheet_id.clone();
             let before_anchor = self.doc.family_anchor_sheet_id.clone();
             let before_path = self.file_path.clone();
+            let before_fingerprint = self.file_fingerprint.clone();
             let before_dirty = self.dirty;
+            let before_clean_undo_depth = self.clean_undo_depth;
             let before_clean_epoch = self.clean_epoch;
             let res = invoke_typed_command(self, command, caller, cancelled)?;
             if let Err(hook_err) = after_commit(self, &res) {
                 self.doc.active_sheet_id = before_active;
                 self.doc.family_anchor_sheet_id = before_anchor;
                 self.file_path = before_path;
+                self.file_fingerprint = before_fingerprint;
                 self.dirty = before_dirty;
+                self.clean_undo_depth = before_clean_undo_depth;
                 self.clean_epoch = before_clean_epoch;
                 return Err(hook_err);
             }
@@ -1318,6 +1322,8 @@ impl Session {
                 exclusion_notes: prev_exclusion_notes,
                 plate_well_origins: prev_plate_well_origins,
                 result_sheets: prev_result_sheets,
+                active_sheet_id: self.doc.active_sheet_id.clone(),
+                family_anchor_sheet_id: self.doc.family_anchor_sheet_id.clone(),
             };
             let metadata = UndoMetadata::from_cell_delta(spec, &delta);
             self.push_undo_entry(UndoEntry::from_cell_delta(
@@ -1389,6 +1395,7 @@ impl Session {
         let before_path = self.file_path.clone();
         let before_fingerprint = self.file_fingerprint.clone();
         let before_dirty = self.dirty;
+        let before_clean_undo_depth = self.clean_undo_depth;
         let before_authorized = self.authorized_external_link_paths.clone();
         let before_cached_text_bytes = self.cached_cell_text_bytes;
         let restore_before = |session: &mut Self, mut before_doc: ProjectDocument, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
@@ -1402,6 +1409,7 @@ impl Session {
             session.file_path = path;
             session.file_fingerprint = fingerprint;
             session.dirty = before_dirty;
+            session.clean_undo_depth = before_clean_undo_depth;
             session.authorized_external_link_paths = before_authorized;
             session.cached_cell_text_bytes = before_cached_text_bytes;
             session.recalc_fingerprints.clear();

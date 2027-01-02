@@ -547,7 +547,14 @@ impl UiApp {
         }
         if matches!(
             command_id,
-            "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "project.instantiateTemplate" | "edit.undo" | "edit.redo"
+            "project.new"
+                | "file.new"
+                | "project.open"
+                | "project.openExample"
+                | "project.restoreCheckpoint"
+                | "project.instantiateTemplate"
+                | "edit.undo"
+                | "edit.redo"
         ) {
             self.reset_ephemeral_project_state();
         }
@@ -556,7 +563,7 @@ impl UiApp {
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
             self.sync_external_link_baselines();
             self.arm_reopen_rollup_if_needed();
-        } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+        } else if matches!(command_id, "project.new" | "file.new" | "project.openExample" | "project.instantiateTemplate") {
             self.shell.appended_cluster_columns.clear();
             self.clear_reopen_rollup();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
