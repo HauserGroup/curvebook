@@ -1005,6 +1005,12 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
     let session = &mut *ctx.session;
     let (deleted_ids, prune_warnings) = prune_deleted_sheets_with_warnings(&mut session.doc, &to_delete);
     crate::cmd::graph::poison_deleted_sheet_caption_bindings(&mut session.doc);
+    let deleted_sheet_ids: Vec<SheetId> = deleted_ids.iter().map(SheetId::new).collect();
+    for ds in &mut session.doc.data_sheets {
+        if let Some(sd) = &mut ds.study_design {
+            sd.poison_deleted_sheet_ids(&deleted_sheet_ids);
+        }
+    }
     let recalc_result = if deleted_any_info || matches!(section, SheetSection::Data | SheetSection::Analyses) {
         Some(recalculate_dirty_with_links_and_warnings(
             &mut session.doc,
