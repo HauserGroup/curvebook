@@ -940,6 +940,15 @@ pub(super) fn graph_references_family(gs: &GraphSheet, id_map: &BTreeMap<SheetId
             GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::Shape { .. } | GraphAnnotation::EmbeddedImage { .. } => false,
         })
         || spec.inline_hooks().iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id)))
+        || spec.caption.as_ref().is_some_and(|caption| {
+            let mut found = false;
+            caption.visit_referenced_sheet_ids(|id| {
+                if id_map.contains_key(id) {
+                    found = true;
+                }
+            });
+            found
+        })
         || text_hooks_any_sheet(&spec.title, id_map)
         || text_hooks_any_sheet(&spec.x_axis.title, id_map)
         || text_hooks_any_sheet(&spec.y_axis.title, id_map)

@@ -716,23 +716,9 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     for res in &mut out.result_sheets {
         res.frozen = false;
         res.status = ResultStatus::Dirty;
-        res.analyzable_data = None;
-        res.tabs.clear();
-        res.scalars.clear();
-        res.pairwise_comparisons.clear();
-        res.comparison_cells.clear();
+        res.clear_computed_outputs();
         // Level names are data; the numbers alone say which control or pairs were chosen.
         res.analysis.level_numbering.clear();
-        res.fitted_curves.clear();
-        res.eliminated_outliers.clear();
-        res.fit_precision_classes.clear();
-        res.fitted_curve_support.clear();
-        res.bootstrap_distributions.clear();
-        res.checklist.clear();
-        res.cell_details.clear();
-        res.observation_accounting = None;
-        res.p_value_method = None;
-        res.producer_revision = None;
         res.origin = None;
     }
     let mut dropped_graph_ids: HashSet<SheetId> = HashSet::new();
@@ -767,14 +753,41 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         }
         true
     });
+    if !dropped_result_ids.is_empty() || !dropped_graph_ids.is_empty() {
+        let surviving_sheets: std::collections::BTreeSet<SheetId> = out
+            .data_sheets
+            .iter()
+            .map(|s| s.id.clone())
+            .chain(out.info_sheets.iter().map(|s| s.id.clone()))
+            .chain(out.result_sheets.iter().map(|s| s.id.clone()))
+            .chain(out.graph_sheets.iter().map(|s| s.id.clone()))
+            .chain(out.layout_sheets.iter().map(|s| s.id.clone()))
+            .collect();
+        for graph in &mut out.graph_sheets {
+            if let Some(ref mut caption) = graph.spec.caption {
+                caption.poison_missing_sheets(&surviving_sheets);
+            }
+        }
+    }
     for layout in &mut out.layout_sheets {
         layout.origin = None;
         if !dropped_result_ids.is_empty() || !dropped_graph_ids.is_empty() {
-            layout.spec.items.retain(|item| match item {
-                LayoutItem::LiveTable { source_sheet_id, .. } => !dropped_result_ids.contains(source_sheet_id),
-                LayoutItem::LiveGraph { graph_sheet_id, .. } => !dropped_graph_ids.contains(graph_sheet_id),
-                _ => true,
+            let mut removed_item_ids: HashSet<String> = HashSet::new();
+            layout.spec.items.retain(|item| {
+                let keep = match item {
+                    LayoutItem::LiveTable { source_sheet_id, .. } => !dropped_result_ids.contains(source_sheet_id),
+                    LayoutItem::LiveGraph { graph_sheet_id, .. } => !dropped_graph_ids.contains(graph_sheet_id),
+                    _ => true,
+                };
+                if !keep {
+                    removed_item_ids.insert(item.id().to_owned());
+                }
+                keep
             });
+            if !removed_item_ids.is_empty() {
+                layout.spec.protrusion_grid.placements.retain(|p| !removed_item_ids.contains(&p.item_id));
+                layout.spec.keep_own_axis_label_panel_ids.retain(|id| !removed_item_ids.contains(id));
+            }
         }
     }
     let _ = out.clear_dangling_selection_ids();
