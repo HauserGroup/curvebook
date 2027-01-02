@@ -311,18 +311,80 @@ fn names_of_many_rows_and_columns_do_not_overlap() {
                 }
                 r.cases += 1;
                 let case = format!("{option}, {rows} rows, {cols} columns, {angle}");
-                let mut found = Report::default();
-                check_text(&mut found, &case, &scene(&s, "g"));
-                if let Some((rule, case, detail)) = found.violations.into_iter().next() {
-                    assert!(preflight(&s).contains("text_overlap"), "{case}: the figure check does not say that {detail}");
-                    r.push(rule, case, detail);
+                let sc = scene(&s, "g");
+                check_text(&mut r, &case, &sc);
+                // A name that has no room may be missing, but the figure says how many are.
+                if option == "diag.heatmap" {
+                    let drawn = texts(&sc).iter().filter(|t| t.rich.plain_text().starts_with("Treatment ")).count();
+                    let said = sc
+                        .warnings
+                        .iter()
+                        .find(|w| w.message.contains("column names are left out"))
+                        .map_or(0, |w| w.message.split(' ').next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0));
+                    if drawn + said != cols {
+                        r.push("SILENT_NAMES", case, format!("{drawn} of {cols} column names are drawn and {said} are announced as missing"));
+                    }
                 }
             }
         }
     }
-    // F23: every name is drawn however many rows there are, and two older tests rely on it.
-    let open = |case_contains, expected_count| ExpectedFinding { id: "F23", rule: "TEXT_OVERLAP", case_contains, expected_count };
-    r.finish("many names", &[open("diag.heatmap, ", 12), open("diag.param_corr_heatmap, ", 3)]);
+    r.finish("many names", &[]);
+}
+
+/// A group without its name cannot be identified, so names of many groups stand upright instead.
+#[test]
+fn names_of_many_groups_stand_upright_and_are_all_there() {
+    let mut r = Report::default();
+    for option in ["col.scatter_bar", "col.box_tukey", "grouped.interleaved"] {
+        for n in [8, 12, 16, 20, 24] {
+            let mut s = Session::new();
+            let cols: Vec<Col> = (0..n).map(|k| some(&[3.0 + k as f64, 5.0, 6.0 + k as f64, 8.0])).collect();
+            let names: Vec<String> = (1..=n).map(|k| format!("Group {k}")).collect();
+            if option.starts_with("col") {
+                column_table(&mut s, "d", &cols);
+                ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": names }));
+            } else {
+                grouped_table(&mut s, "d", &[vec![(0..n).map(|k| Some(4.0 + k as f64)).collect()]]);
+                ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": names }));
+            }
+            graph(&mut s, "g", "d", None, Some(option));
+            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "legend": { "visible": false } }));
+            let sc = scene(&s, "g");
+            let case = format!("{option}, {n} groups");
+            r.cases += 1;
+            check_text(&mut r, &case, &sc);
+            for name in names.iter().filter(|name| !texts(&sc).iter().any(|t| t.rich.plain_text() == **name)) {
+                r.push("NAME_MISSING", case.clone(), format!("{name} is not in the figure"));
+            }
+            // Names beside each other touch long before they overlap by as much as other texts may.
+            let boxes: Vec<_> = texts(&sc).into_iter().filter(|t| names.contains(&t.rich.plain_text())).flat_map(line_boxes).collect();
+            let touching = boxes.windows(2).filter(|w| overlap(&w[0], &w[1]) > 0.1).count();
+            if touching > 0 {
+                r.push("NAMES_TOUCH", case, format!("{touching} pairs of names touch"));
+            }
+        }
+    }
+    r.finish("many groups", &[]);
+}
+
+/// Black text on dark paper cannot be read, which the check before export has to say.
+#[test]
+fn the_figure_check_reports_text_on_dark_paper() {
+    let mut r = Report::default();
+    let paper = |v: u8| json!({ "r": v, "g": v, "b": v, "a": 255 });
+    for (fill, is_dark) in [(Value::Null, false), (paper(255), false), (paper(200), false), (paper(128), false), (paper(60), true), (paper(0), true)]
+    {
+        for option in PRESETS {
+            let mut s = long_names(option, 3, (252.0, 180.0), "Concentration (nmol/L)");
+            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "paper_fill": fill }));
+            r.cases += 1;
+            let said = preflight(&s).contains("text_on_dark_background");
+            if said != is_dark {
+                r.push("DARK_PAPER", format!("{option}, paper {fill}"), format!("reported: {said}"));
+            }
+        }
+    }
+    r.finish("dark paper", &[]);
 }
 
 /// Survival curves of `arms` groups, with the table of numbers at risk below.

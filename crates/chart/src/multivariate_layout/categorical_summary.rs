@@ -329,9 +329,9 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
             _ => false,
         };
         let lost = match (marks_center, error_bar.is_some()) {
-            (true, true) => Some("its summary line and error bar are"),
+            (true, true) => Some("its summary line and that part of its error bar are"),
             (true, false) => Some("its summary line is"),
-            (false, true) => Some("its error bar is"),
+            (false, true) => Some("that part of its error bar is"),
             (false, false) => None,
         };
         if let Some(lost) = lost {

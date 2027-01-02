@@ -3,13 +3,13 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::LocaleNumberPolicy;
 
-use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_interval};
+use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_interval, emit_mapped_polyline};
 use super::cumming_data::{CummingData, CummingGroup, extract_cumming_data};
-use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
+use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon, warn_hidden_summary};
 use crate::markers::emit_marker;
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use crate::survival_cat::{PlotMarginConfig, fit_names_under_axis, solid_stroke, text_metrics, update_plot_rect_for_labels};
-use crate::xy::{ChromeAxes, SegmentedAxis, render_cartesian_chrome_full};
+use crate::xy::{ChromeAxes, SegmentedAxis, is_log_like, render_cartesian_chrome_full, warn_cut_error_bar};
 
 // ============================================================================
 // Cumming Multi-Group & Standardized Contrast Estimation Layout (R26.7)
@@ -174,6 +174,7 @@ fn emit_cumming_paired_trajectories(
         return;
     }
     let slope_stroke = solid_stroke(Rgba8::rgba(95, 105, 118, 155), 0.85, LineDashStyle::Solid);
+    let val_axis = if is_horizontal { x_axis } else { y_axis };
     for traj in &data.paired_trajectories {
         let mut pts = Vec::with_capacity(traj.len());
         for &(gi, v) in traj {
@@ -186,6 +187,21 @@ fn emit_cumming_paired_trajectories(
             if let Some(((_, px), (_, py))) = mapped {
                 pts.push((gi, PointPt::new(px, py)));
             }
+        }
+        if pts.len() < traj.len() || val_axis.segments.len() > 1 {
+            // A value off the axis ends the line at the edge of the panel.
+            let coords: Vec<(usize, (f64, f64))> = traj
+                .iter()
+                .filter_map(|&(gi, v)| data.groups.get(gi).map(|g| (gi, if is_horizontal { (v, g.x_pos) } else { (g.x_pos, v) })))
+                .collect();
+            for win in coords.windows(2) {
+                if let &[(g0, p0), (g1, p1)] = win
+                    && g1 == g0 + 1
+                {
+                    emit_mapped_polyline(scene, x_axis, y_axis, [p0, p1].into_iter(), slope_stroke);
+                }
+            }
+            continue;
         }
         // Break RM subject trajectory lines across missing intermediate conditions (`F4.9`).
         for win in pts.windows(2) {
@@ -337,7 +353,7 @@ fn compile_cumming_horizontal(
     }
     let union_r = scene.plot_rect_pt;
     let mut left_graph = frame_cfg.clone();
-    left_graph.spec.x_axis.segments = vec![AxisSegment::default()];
+    left_graph.spec.x_axis.segments = value_segments(graph);
     left_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     let raw_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
         &left_graph.spec.x_axis,
@@ -423,17 +439,35 @@ fn compile_cumming_horizontal(
     scene.plot_rect_pt = union_r;
 }
 
-/// Both panels scale themselves to all their data. Say so when the user asked for something else.
+/// True when the user set the limits, the scale or a break of `axis`.
+fn is_customized(axis: &AxisSpec) -> bool {
+    axis.segments.len() > 1 || axis.segments.iter().any(|s| s.min.is_some() || s.max.is_some() || s.scale != AxisSegment::default().scale)
+}
+
+/// Limits, scale and breaks of the panel with the values. Older figures always show all values.
+fn value_segments(graph: &GraphSheet) -> Vec<AxisSegment> {
+    let axis = if graph.spec.orientation == CartesianOrientation::Horizontal { &graph.spec.x_axis } else { &graph.spec.y_axis };
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    if legacy_v1 || !is_customized(axis) { vec![AxisSegment::default()] } else { axis.segments.clone() }
+}
+
+/// The panels always show all groups, and the differences have an automatic axis. Say so when the user
+/// asked for something else.
 fn warn_ignored_axis_settings(graph: &GraphSheet, scene: &mut ChartScene) {
-    let asked = |axis: &AxisSpec| {
-        axis.segments.len() > 1 || axis.segments.iter().any(|s| s.min.is_some() || s.max.is_some() || s.scale != AxisSegment::default().scale)
+    let (x, y) = (&graph.spec.x_axis, &graph.spec.y_axis);
+    let message = if matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+        if !is_customized(x) && !is_customized(y) {
+            return;
+        }
+        "two-panel estimation plot always shows all values on automatic linear axes; ignoring the axis limits, scale or breaks"
+    } else {
+        let groups = if graph.spec.orientation == CartesianOrientation::Horizontal { y } else { x };
+        if !is_customized(groups) {
+            return;
+        }
+        "two-panel estimation plot always shows all groups; ignoring the limits, scale or breaks of the group axis"
     };
-    if asked(&graph.spec.x_axis) || asked(&graph.spec.y_axis) {
-        scene.warnings.push(ChartWarning::new(
-            "estimation_plot_axis_settings_ignored",
-            "two-panel estimation plot always shows all values on automatic linear axes; ignoring the axis limits, scale or breaks",
-        ));
-    }
+    scene.warnings.push(ChartWarning::new("estimation_plot_axis_settings_ignored", message));
 }
 
 pub(super) fn compile_cumming_estimation(
@@ -450,7 +484,11 @@ pub(super) fn compile_cumming_estimation(
         );
     };
     warn_ignored_axis_settings(graph, scene);
-    let (raw_bounds, eff_bounds, contrast_title) = compute_cumming_bounds(&data);
+    let (mut raw_bounds, eff_bounds, contrast_title) = compute_cumming_bounds(&data);
+    if value_segments(graph).iter().any(|s| is_log_like(s.scale)) && raw_bounds.0 <= 0.0 {
+        let positive = data.groups.iter().flat_map(|g| &g.obs).map(|o| o.value).filter(|v| *v > 0.0);
+        raw_bounds.0 = positive.fold(raw_bounds.1, f64::min) / 1.15;
+    }
     let raw_y_title = if graph.spec.y_axis.title == "Y" || graph.spec.y_axis.title.trim().is_empty() {
         String::from("Value")
     } else {
@@ -469,7 +507,7 @@ pub(super) fn compile_cumming_estimation(
     preview_spec.y_axis.title = raw_y_title.clone();
     preview_spec.x_axis.title.clear();
     let y_raw_preview = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &AxisSpec::linear(&raw_y_title),
+        &AxisSpec { segments: value_segments(graph), ..AxisSpec::linear(&raw_y_title) },
         crate::scales::AxisOrientation::Vertical,
         scene.height_pt - 40.0,
         20.0,
@@ -520,7 +558,7 @@ pub(super) fn compile_cumming_estimation(
     let mut top_graph = graph.clone();
     top_graph.spec.y2_axis = None;
     top_graph.spec.y_axis.title = raw_y_title;
-    top_graph.spec.y_axis.segments = vec![AxisSegment::default()];
+    top_graph.spec.y_axis.segments = value_segments(graph);
     top_graph.spec.x_axis.title.clear();
     top_graph.spec.x_axis.show_tick_labels = false;
     top_graph.spec.x_axis.segments = vec![AxisSegment::default()];
@@ -655,46 +693,28 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
 
     let gap_half = 2.2_f64;
     let bar_stroke = StrokePaint::solid(Rgba8::rgb(35, 40, 48), 1.4);
-    let Some((_, v_c)) = slot.val_axis.map_value(slot.group.center) else {
-        return;
-    };
-    let Some((_, v_lo)) = slot.val_axis.map_value(slot.group.spread_lo) else {
-        return;
-    };
-    let Some((_, v_hi)) = slot.val_axis.map_value(slot.group.spread_hi) else {
-        return;
-    };
-    if slot.is_horizontal {
-        let bar_y = (slot.center_coord - if slot.paired { 7.0 } else { slot.slot_half_span + 4.0 }).max(slot.clip.y + 3.0);
-        if v_lo < v_c - gap_half {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(v_lo, bar_y), PointPt::new(v_c - gap_half, bar_y)),
-                fill: None,
-                stroke: Some(bar_stroke),
-                clip: Some(slot.clip),
-            });
-        }
-        if v_hi > v_c + gap_half {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(v_c + gap_half, bar_y), PointPt::new(v_hi, bar_y)),
-                fill: None,
-                stroke: Some(bar_stroke),
-                clip: Some(slot.clip),
-            });
-        }
+    let CummingGroup { label, center, spread_lo, spread_hi, .. } = slot.group;
+    let center_pt = slot.val_axis.map_value(*center).map(|(_, v)| v);
+    warn_hidden_summary(&mut scene.warnings, slot.val_axis, label, *center, "its mark is");
+    if [spread_lo, spread_hi].into_iter().any(|v| v.is_finite() && slot.val_axis.map_value(*v).is_none()) {
+        warn_cut_error_bar(&mut scene.warnings);
+    }
+    let cross_pt = if slot.is_horizontal {
+        (slot.center_coord - if slot.paired { 7.0 } else { slot.slot_half_span + 4.0 }).max(slot.clip.y + 3.0)
     } else {
-        let bar_x = (slot.center_coord + if slot.paired { 7.0 } else { slot.slot_half_span + 4.0 }).min(slot.clip.right() - 3.0);
-        if v_hi < v_c - gap_half {
+        (slot.center_coord + if slot.paired { 7.0 } else { slot.slot_half_span + 4.0 }).min(slot.clip.right() - 3.0)
+    };
+    let at = |along: f64| if slot.is_horizontal { PointPt::new(along, cross_pt) } else { PointPt::new(cross_pt, along) };
+    for span in slot.val_axis.map_interval(*spread_lo, *spread_hi) {
+        let (from, to) = (span.start_pt.min(span.end_pt), span.start_pt.max(span.end_pt));
+        // The gap in the line marks the centre of the group.
+        let parts = match center_pt.filter(|c| *c >= from && *c <= to) {
+            Some(c) => vec![(from, c - gap_half), (c + gap_half, to)],
+            None => vec![(from, to)],
+        };
+        for (p0, p1) in parts.into_iter().filter(|(p0, p1)| p1 > p0) {
             scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(bar_x, v_hi), PointPt::new(bar_x, v_c - gap_half)),
-                fill: None,
-                stroke: Some(bar_stroke),
-                clip: Some(slot.clip),
-            });
-        }
-        if v_lo > v_c + gap_half {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(bar_x, v_c + gap_half), PointPt::new(bar_x, v_lo)),
+                path: Path2D::line(at(p0), at(p1)),
                 fill: None,
                 stroke: Some(bar_stroke),
                 clip: Some(slot.clip),

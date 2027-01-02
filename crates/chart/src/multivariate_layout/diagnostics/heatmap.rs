@@ -197,6 +197,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
             col_order: &col_order,
             color: &color_spec,
             lbl_spec,
+            keep_all_names: legacy_v1,
             max_gap_frac: 0.4,
             cell_border_alpha: 160,
             cell_text: HeatmapCellTextStyle {

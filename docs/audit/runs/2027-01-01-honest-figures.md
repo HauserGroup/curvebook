@@ -1,8 +1,8 @@
 # 2027-01-01 · honest-figures
 
-**Now:** finished, waiting for review of the draft pull request · updated 20:43 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 38 found, 35 fixed, 3 left
-**Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)? · may names be left out when there is no room for all (F23, F38)? · should a forest plot use the ratio scale by itself when the column is called "Hazard ratio" (F34)? · should the figure check warn about black text on dark paper? · is it right that cropped figures in the old style are corrected too? · is it right that a strict export stops when text overlaps?
+**Now:** finished. The maintainer answered all seven decisions on 2027-01-02, and the five that needed code are built in a second pull request
+**So far:** guard proven (18 of 18 known bugs) · 38 found, 38 fixed
+**Decisions for you:** none open. The answers are at the end of this file
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
 
@@ -129,7 +129,9 @@ Fixed: labels use six decimals as before, and more only when six would move a la
 ### F7: a group's mean line and error bar disappear without a warning
 P2, fixed. Smallest case: values 1, 1, 1, 1, 60 (mean 12.8) on an axis broken from 10 to 40. All points are visible, so nothing tells the reader that the mean is missing.
 
-Fixed: a warning names the group, its summary value and what is missing. The marks themselves are still left out; see the decision below.
+Fixed: a warning names the group, its summary value and what is missing.
+
+Since 2027-01-02 (decision 2) the visible part of the error bar is drawn, and the warning says which part is missing. A mean at or below zero on a log axis still has no error bar.
 
 ### F8: on a page, two series with the same name lose their different looks
 P3, fixed. Smallest case: a graph with circles and squares, both labelled "Control". Alone it shows both symbols; on a page both series are circles.
@@ -157,7 +159,9 @@ Fixed: XY bars are cut off too. The warning was there before and stays.
 ### F13: an estimation plot with two panels ignores the axis limits without saying so
 P3, fixed. Plots with three or more groups, standardized effects or horizontal orientation always show all values on automatic linear axes. Smallest case: three groups and a Y axis from 10 to 40 gives the same figure as no limits.
 
-Fixed: a warning says that the limits, scale or breaks are ignored. Whether they should work is a decision for the maintainer.
+Fixed: a warning says that the limits, scale or breaks are ignored.
+
+Since 2027-01-02 (decision 1) the panel with the values follows the limits, the scale and the breaks of its axis. The panel with the differences stays automatic. Limits of the group axis are still ignored, with a warning, and so are all limits in figures of the old style.
 
 ### F14: lines with one end off the axis disappear whole
 P3, fixed. In estimation plots the lines that join pairs and the confidence intervals; in PCA plots the loading arrows. Smallest case: a pair of 12 and 31 on an axis from 20 to 40.
@@ -195,7 +199,9 @@ P3, fixed. Contrast 2.96 to 1 on the slate paper. The label now gets a darker sh
 P2, fixed. Volcano, Bland-Altman, forest, PCA, dendrogram and gap statistic plots that are drawn straight from a table. Smallest case: 8 rows, one blank cell, the figure shows 7 points and no warning. Now "1 row(s) left out of the figure because a value is missing or excluded". Result sheets already said so.
 
 ### F23: the names of a heatmap's rows and columns are printed over each other
-P3, partly fixed. Column names that do not fit side by side are now slanted or vertical. Row names (from about 25 rows on a standard page) and very many column names still overlap, and the check before export says so. Leaving out some of the names fixes it, but two older tests expect every name (`delta_heatmap_truncation_never_silently_reclusters_user_clustering`, `delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap`). Strict expected failure `F23` in the guard. Needs a decision.
+P3, fixed on 2027-01-02. In the first version, column names that do not fit side by side became slanted or vertical, but row names (from about 25 rows on a standard page) and very many column names still overlapped. Leaving out some of the names fixes it, but two older tests expect every name (`delta_heatmap_truncation_never_silently_reclusters_user_clustering`, `delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap`). 
+
+Decision 3: every second or third name and so on is drawn, and a warning counts the missing ones. The two older tests keep all their assertions and draw their heatmaps on a page with room for every name.
 
 ### F24: a pie from a column table drops negative values without a message
 P3, fixed. 40, 30, -10, 30 gave three slices that add up to 100 %. A parts-of-whole table with a negative value draws nothing and now says why.
@@ -228,7 +234,9 @@ P3, fixed. Found by the blind searcher. The type now gets smaller, down to 6 pt.
 P3, fixed. Found by the blind searcher. The fourth group of the default palette had a contrast of 1.7 to 1. The names now get a darker shade of their colour.
 
 ### F34: a forest plot of a "Hazard ratio" column marks 0 as "no effect"
-P2, announced. Found by the blind searcher. The pooled estimate is also calculated on the scale of differences. The figure now says so and names the setting. Whether such a column should switch the ratio scale on by itself is a change of default, so it needs a decision.
+P2, fixed on 2027-01-02. Found by the blind searcher. The pooled estimate is also calculated on the scale of differences. The first version only said so in a warning.
+
+Decision 4: a new forest plot uses the ratio scale when the column is named after a ratio and all values are above zero. Saved forest plots keep their scale and the warning.
 
 ### F35: a box plot whose median is in an axis break does not say which group
 P3, fixed. Found by the reviewer. Values 5, 10, 30, 60, 70 with a break from 20 to 40: the median line is missing, and the message only said "clipped quantile/bound". It now names the group and the value. Same for rain clouds and for tables that hold a centre with limits.
@@ -240,7 +248,9 @@ P3, fixed. Found by the reviewer. With 15 cluster counts on a small page the plo
 P2, fixed. Found by the reviewer. Smallest case: two groups called "Untreated control mice" and "High dose treated mice" at the standard page size. The left name was cut off at the edge of the page, and in a two-group estimation plot both names were printed over the line "Δ = 0.5 (...)". The room for names was estimated for a much wider plot. Axis titles that are too long now get smaller type or a second line.
 
 ### F38: the names of very many groups overlap
-P3, left. 24 columns at the standard page size print their names over each other. The check before export says so, and the guard tests that it does. Fixing it means leaving out names, see F23. Needs the same decision.
+P3, fixed on 2027-01-02. 24 columns at the standard page size printed their names over each other.
+
+Decision 3: a group plot never leaves out a name. The names stand upright, in type down to 6 pt when they are crowded. With far more groups than the page can hold they still overlap, and the check before export says so.
 
 ### Reported by the reviewer and left
 - The warning about hidden points in a before-after graph also counts points whose line is still partly visible.
@@ -269,3 +279,14 @@ Decisions for you:
 Not done: F23, F34 and F38 wait for decisions 3 and 4. Axis titles typed longer than the page are only reported. Two small points from the reviewer are listed in the run file. Random combinations of settings are not tested.
 Next class: fresh-recalc
 ```
+
+## Decisions of the maintainer, 2027-01-02
+1. A two-panel estimation plot follows typed limits in the panel with the values (F13). Built.
+2. The visible part of an error bar is drawn when its mean is off the axis, and the warning stays (F7). Built.
+3. Heatmaps may leave out names when there is no room, with a warning that counts them. Group plots may not, and turn their names upright instead (F23, F38). Built.
+4. A new forest plot of a column called "Hazard ratio" uses the ratio scale by itself (F34). Built.
+5. The check before export warns about text that is lost on a dark background. Built.
+6. Figures in the old style are corrected too when they have typed limits or breaks. Accepted as it is.
+7. A strict export stops when text overlaps. Accepted as it is.
+
+The guard has a new file, `estimation_panels.rs`, and no expected failure any more. Nine of its tests fail on the code before these changes.

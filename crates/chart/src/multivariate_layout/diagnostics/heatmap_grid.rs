@@ -230,6 +230,8 @@ pub(super) struct HeatmapGridSpec<'a> {
     pub(super) col_order: &'a [usize],
     pub(super) color: &'a ContinuousColorSpec,
     pub(super) lbl_spec: HeatmapLabelSpec,
+    /// Older figures keep every name, also where names run into each other.
+    pub(super) keep_all_names: bool,
     pub(super) max_gap_frac: f64,
     pub(super) cell_border_alpha: u8,
     pub(super) cell_text: HeatmapCellTextStyle,
@@ -240,6 +242,44 @@ pub(super) struct HeatmapColorbarSpec<'a> {
     pub(super) title: &'a str,
     pub(super) y_inset_pt: f64,
     pub(super) height_inset_pt: f64,
+}
+
+/// The least `k` with which every `k`-th name clears the next one, when names stand `pitch_pt` apart.
+fn name_step(pitch_pt: f64, needed_pt: f64) -> usize {
+    (1..1000).find(|k| (*k as f64) * pitch_pt >= needed_pt).unwrap_or(1000)
+}
+
+/// Every how many rows and columns a name is drawn. A warning counts the names that are left out.
+fn resolve_name_steps(
+    scene: &mut ChartScene,
+    spec: &HeatmapGridSpec<'_>,
+    cell_w: f64,
+    cell_h: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> (usize, usize) {
+    if spec.keep_all_names {
+        return (1, 1);
+    }
+    let line_pt = 0.85 * HEATMAP_LABEL_PT;
+    let row_step = if spec.lbl_spec.row_labels == HeatmapRowLabelMode::None { 1 } else { name_step(cell_h, line_pt) };
+    let widest = || spec.resolved_col_labels.iter().map(|l| text_metrics(l, HEATMAP_LABEL_PT, typography).width_pt).fold(0.0_f64, f64::max);
+    let col_step = match spec.lbl_spec.column_angle {
+        _ if spec.resolved_col_labels.is_empty() => 1,
+        HeatmapColumnLabelAngle::Horizontal0 => name_step(cell_w, widest() + 2.0),
+        HeatmapColumnLabelAngle::Angled45 => name_step(cell_w, line_pt * std::f64::consts::SQRT_2),
+        HeatmapColumnLabelAngle::Vertical90 => name_step(cell_w, line_pt),
+    };
+    let left_out = |n: usize, step: usize| n - n.div_ceil(step);
+    for (n, step, what, remedy) in [(spec.row_order.len(), row_step, "row", "taller"), (spec.col_order.len(), col_step, "column", "wider")] {
+        let missing = left_out(n, step);
+        if missing > 0 {
+            scene.warnings.push(ChartWarning::new(
+                "heatmap_names_omitted",
+                format!("{missing} of {n} {what} names are left out because there is no room for them; make the figure {remedy} to show all"),
+            ));
+        }
+    }
+    (row_step, col_step)
 }
 
 fn draw_heatmap_tile(
@@ -315,6 +355,8 @@ pub(super) fn draw_heatmap_tiles_and_labels(
     let show_cell_values =
         spec.cell_text.enabled && spec.cell_text.min_tile_size.is_none_or(|(min_w, min_h)| (cell_w - gap) >= min_w && (cell_h - gap) >= min_h);
 
+    let (row_step, col_step) = resolve_name_steps(scene, spec, cell_w, cell_h, typography);
+
     let mut non_positive_log_count = 0_usize;
     for (vis_row, &orig_row) in spec.row_order.iter().enumerate() {
         let Some(row_vals) = spec.values.get(orig_row) else { continue };
@@ -327,6 +369,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
         }
 
         let row_label_text = match spec.lbl_spec.row_labels {
+            _ if vis_row % row_step != 0 => None,
             HeatmapRowLabelMode::RowTitles => Some(spec.row_labels.get(orig_row).map(String::as_str).unwrap_or("").to_owned()),
             HeatmapRowLabelMode::RowNumbers => Some(format!("{}", orig_row + 1)),
             HeatmapRowLabelMode::None => None,
@@ -345,7 +388,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
         }
     }
 
-    for (vis_col, lbl) in spec.col_order.iter().filter_map(|&c| spec.resolved_col_labels.get(c)).enumerate() {
+    for (vis_col, lbl) in spec.col_order.iter().filter_map(|&c| spec.resolved_col_labels.get(c)).enumerate().step_by(col_step) {
         let cx = grid.x + ((vis_col as f64) + 0.5) * cell_w;
         let (anchor_pt, anchor, rotation_deg, max_w) = match spec.lbl_spec.column_angle {
             HeatmapColumnLabelAngle::Horizontal0 => {
