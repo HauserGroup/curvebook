@@ -159,8 +159,6 @@ fn occluded_viewport_marks_window_hidden_and_pauses_hang_beacon() -> Result<(), 
 
 #[test]
 fn modal_text_edit_routes_native_edit_commands_without_touching_datasheet() -> Result<(), String> {
-    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
-
     let mut session = Session::new();
     session
         .execute("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Assay", "kind": "column", "cols": 1, "rows": 2 }))
@@ -174,7 +172,8 @@ fn modal_text_edit_routes_native_edit_commands_without_touching_datasheet() -> R
         let sheet_id = curvebook_doc::SheetId::from("ds-1");
         win.app_mut().grid.select_single_for_sheet(&sheet_id, curvebook_ui_egui::GridCellCoord::new(0, 0, 0));
     }
-    assert!(app.execute_menu_command_with_params(None, win_id, "ui.sheet.rename.open", &json!({})));
+    assert!(app.execute_menu_command_with_params(None, win_id, "ui.graph.create.open", &json!({})));
+    app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().canvas_dialogs.create_graph.y_axis_title = String::from("Assay");
     let undo_depth_before = app.runtime.window(win_id).map_err(|e| e.to_string())?.app().session().undo_depth();
     let redo_depth_before = app.runtime.window(win_id).map_err(|e| e.to_string())?.app().session().redo_depth();
     assert!(undo_depth_before > 0, "DataSheet must have non-empty undo history before modal edit routing test");
@@ -191,22 +190,19 @@ fn modal_text_edit_routes_native_edit_commands_without_touching_datasheet() -> R
         out
     };
     let rename_draft = |app: &CurveBookNativeApp| -> Result<String, String> {
-        match app.runtime.window(win_id).map_err(|e| e.to_string())?.app().egui_views.app_modals.shell_action.as_ref() {
-            Some(ShellActionModal::RenameSheet { title, .. }) => Ok(title.clone()),
-            other => Err(format!("expected RenameSheet modal, got {other:?}")),
-        }
+        Ok(app.runtime.window(win_id).map_err(|e| e.to_string())?.app().canvas_dialogs.create_graph.y_axis_title.clone())
     };
 
-    // Render modal until settled, then click the Rename Sheet TextEdit across frames so it acquires focus.
+    // Render modal until settled, then click the Create Graph Y-axis Title TextEdit across frames so it acquires focus.
     let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
     let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
     let input_center = app
         .inspect_meta()
         .entries
         .iter()
-        .find(|e| e.widget_id == "dialog.sheet.rename.input")
+        .find(|e| e.widget_id == "create_graph.y_axis_title")
         .map(|e| e.clipped_rect.center())
-        .ok_or("missing dialog.sheet.rename.input in inspect_meta")?;
+        .ok_or("missing create_graph.y_axis_title in inspect_meta")?;
     let _ = step_frame(&mut app, &ctx, &mut time_secs, vec![egui::Event::PointerMoved(input_center)]);
     let _ = step_frame(
         &mut app,

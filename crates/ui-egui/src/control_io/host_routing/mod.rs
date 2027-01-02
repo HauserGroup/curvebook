@@ -29,7 +29,7 @@ pub use sheet_targets::{
     resolve_info_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id,
     resolve_uninit_or_graph_sheet_id, sheet_id_obj_or_empty,
 };
-pub(crate) use sheet_targets::{is_sheet_stage_interactive, resolve_sheet_target};
+pub(crate) use sheet_targets::{has_blocking_stage_modal, is_sheet_stage_interactive, resolve_sheet_target};
 
 #[cfg(test)]
 mod tests {

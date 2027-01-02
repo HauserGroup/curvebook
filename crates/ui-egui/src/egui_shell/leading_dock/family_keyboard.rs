@@ -191,7 +191,7 @@ pub(super) fn begin_family_inline_rename(
         return;
     }
     reveal_sheet_in_navigator(ui, app, state, sheet_id.clone(), intents);
-    begin_inline_rename(app, state, sheet_id.clone());
+    begin_inline_rename(app.document(), state, sheet_id.clone());
     state.rename_reveal_pending = true;
     state.rename_return_pane = Some(ActiveWorkspacePane::FamilyStrip);
     state.rename_return_family_target = Some(FamilyFocusTarget::Row(sheet_id));

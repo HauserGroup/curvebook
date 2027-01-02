@@ -515,7 +515,6 @@ fn build_family_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.family.goToDownstream", None);
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "sheet.setColorTag", None);
-    push_action(&mut nodes, app, "ui.sheet.reorder.open", None);
     CuratedMenuSection { menu_key: "menu.family", title: app.tr("menu.family"), nodes }
 }
 

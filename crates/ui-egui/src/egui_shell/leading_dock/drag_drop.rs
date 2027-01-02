@@ -140,7 +140,7 @@ pub(super) fn handle_navigator_row_interaction(
         });
     }
     if resp.double_clicked() && !entry.is_frozen {
-        begin_inline_rename(app, state, entry.sheet_id.clone());
+        begin_inline_rename(app.document(), state, entry.sheet_id.clone());
         return;
     }
     if !resp.clicked() || state.dragging_sheet_id.is_some() {

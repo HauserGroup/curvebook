@@ -277,22 +277,14 @@ fn app_dialogs_footer_order_enter_polarity_disabled_reasons_and_target_sizes() -
     let (mut base_app, xy_id) = crate::helpers::seed_xy_app(&[10.0, 20.0, 30.0], &[100.0, 200.0, 100.0]);
     base_app.sync_views();
 
-    // 1. RenameSheet uses commit-and-close "OK" (not "Apply") and ReorderSheets gives disabled_reason on Move Up.
+    // 1. Navigator context-menu Move Up exposes disabled_reason at section top (replacing retired ReorderSheets modal).
     {
         let mut app = base_app.clone();
-        let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": xy_id.as_str() }))?;
         app.sync_views();
-        let drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
-        let ok = drv.frame_meta().find_by_widget_id("modal.ok").ok_or("missing rename modal.ok")?;
-        assert_eq!(ok.label, "OK", "RenameSheet primary commit-and-close button must be OK");
-        assert_trailing_pair(&drv, "modal.cancel", "modal.ok", "RenameSheet")?;
-    }
-    {
-        let mut app = base_app.clone();
-        let _ = ui_cmd(&mut app, "ui.sheet.reorder.open", json!({}))?;
-        app.sync_views();
-        let drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
-        let up = drv.frame_meta().find_by_widget_id("dialog.sheet.reorder.up").ok_or("missing reorder up")?;
+        let mut drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        drv.click_widget_id(&format!("nav.sheet.{}", xy_id.as_str()))?;
+        drv.press_egui_key(egui::Key::F10, egui::Modifiers::SHIFT);
+        let up = drv.frame_meta().find_by_widget_id("nav.ctx.move_up").ok_or("missing nav.ctx.move_up")?;
         assert!(!up.enabled && up.disabled_reason.as_deref().is_some_and(|r| !r.is_empty()), "disabled Move Up must expose disabled_reason");
     }
 

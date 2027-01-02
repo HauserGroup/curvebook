@@ -48,7 +48,7 @@ pub use fill_series::{FillSeriesModalState, FillSeriesTargetChoice, build_fill_s
 pub use insert_popover::{InsertColRowsPopoverState, build_insert_col_or_rows_popover, render_insert_col_rows_popover};
 pub(crate) use print::commit_print_dialog_ok_action;
 pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
-pub use shell_actions::{ShellActionModal, build_recode_levels_modal, build_rename_sheet_modal, build_reorder_sheets_modal};
+pub use shell_actions::{ShellActionModal, build_recode_levels_modal};
 
 use about_cite::render_cite_modal;
 use checkpoints::render_checkpoints_modal;

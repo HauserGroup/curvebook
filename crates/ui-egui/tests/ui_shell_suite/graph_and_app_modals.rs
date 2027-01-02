@@ -4669,16 +4669,20 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
     assert!(cell_is_empty(data_sheet(&app, "xy-cmd")?, 1, 0));
     exec(&mut app, "edit.undo", json!({}))?;
 
-    // 2. Rename, Reorder, Decimal Format, Insert Column/Rows, Recode Levels, Help > Manual
+    // 2. Inline Rename, Navigator Reorder, Decimal Format, Insert Column/Rows, Recode Levels, Help > Manual
     {
         let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": "xy-cmd" }))?;
         let mut drv = ShellFixture::driver_at(app, 1280.0, 800.0);
-        set_textbox(&mut drv, "dialog.sheet.rename.input", "Dose Renamed")?;
-        drv.click_widget_id("modal.ok")?;
+        set_textbox(&mut drv, "nav.rename_input", "Dose Renamed")?;
+        drv.press_egui_key(Key::Enter, Modifiers::NONE);
         assert_eq!(data_sheet(&drv.state().app, "xy-cmd")?.title, "Dose Renamed");
+        drv.click_widget_id("nav.sheet.xy-cmd")?;
+        drv.press_egui_key(Key::F10, Modifiers::SHIFT);
+        if drv.frame_meta().find_by_widget_id("nav.ctx.move_up").is_some_and(|e| e.enabled) {
+            drv.click_widget_id("nav.ctx.move_up")?;
+        }
 
         for (cmd, params, click_before, textbox) in [
-            ("ui.sheet.reorder.open", json!({}), Some("dialog.sheet.reorder.up"), None),
             ("ui.table.decimalFormat.open", json!({ "sheet_id": "xy-cmd" }), None, None),
             ("ui.table.insertColumnOrRows.open", json!({ "sheet_id": "xy-cmd" }), None, None),
             ("ui.table.recodeLevels.open", json!({ "sheet_id": mv_id.as_str() }), None, Some(("dialog.table.recode_levels.to.0", "Control Renamed"))),
@@ -4990,7 +4994,7 @@ fn decimal_format_live_popover_commits_and_dismisses_cleanly() -> TestRes {
 }
 
 #[test]
-fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
+fn rename_sheet_inline_confirms_on_return_key() -> TestRes {
     let mut app = UiApp::new();
     exec_batch(
         &mut app,
@@ -5003,27 +5007,23 @@ fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
             ("sheet.select", json!({ "sheet_id": "ds-ren" })),
         ],
     )?;
+    app.egui_views.leading_collapsed_rail = true;
     app.sync_views();
-
-    let ds_id = SheetId::new("ds-ren");
+    let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": "ds-ren" }))?;
+    assert!(!app.egui_views.leading_collapsed_rail && app.egui_views.app_modals.shell_action.is_none());
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    let modal = curvebook_ui_egui::egui_shell::app_modals::build_rename_sheet_modal(driver.state().app.document(), &ds_id)
-        .ok_or("expected RenameSheet modal")?;
-    driver.state_mut().views.app_modals.shell_action = Some(modal);
     driver.step_single_frame();
-    driver.step_single_frame();
-    match &mut driver.state_mut().views.app_modals.shell_action {
-        Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) => title.clear(),
-        _ => return Err("CB-1983: expected RenameSheet".into()),
-    }
-    driver.step_single_frame();
+    assert!(has_widget(&driver, "nav.rename_input"));
+    driver.state_mut().views.leading_dock.rename_draft.clear();
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(driver.state().views.app_modals.shell_action.is_some(), "empty rename draft must stay open on Return");
     assert_eq!(data_sheet(&driver.state().app, "ds-ren")?.title, "Original");
-    driver.click_widget_id("dialog.sheet.rename.input")?;
+    let _ = ui_cmd(&mut driver.state_mut().app, "ui.sheet.rename.open", json!({ "sheet_id": "ds-ren" }))?;
+    sync_app_to_driver(&mut driver);
+    driver.state_mut().views.leading_dock.rename_draft.clear();
+    driver.click_widget_id("nav.rename_input")?;
     driver.type_text("Renamed Sheet")?;
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(driver.state().views.app_modals.shell_action.is_none(), "RenameSheet modal must close on Return");
+    assert!(driver.state().views.leading_dock.renaming_sheet_id.is_none());
     assert_eq!(data_sheet(&driver.state().app, "ds-ren")?.title, "Renamed Sheet");
     Ok(())
 }

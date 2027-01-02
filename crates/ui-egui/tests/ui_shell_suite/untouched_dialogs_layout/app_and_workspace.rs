@@ -2,7 +2,7 @@
 //! - `Preferences` (all 4 tabs: General, Appearance, Language, Keyboard Shortcuts; OK + Cancel; non-default prefs)
 //! - `ManageVariables` (non-default titles/units, locked roles, level orders, ref levels; all filters, columns & compact detail tabs; OK + Cancel)
 //! - `ShellActionModal::DecimalFormat` (DataTable uniform & mixed per-column decimals; ResultSheet sig_digits & custom PValueFormat)
-//! - `ShellActionModal::RenameSheet`, `ReorderSheets` (visiting all 5 sections), `RecodeLevels`
+//! - Navigator inline rename (`ui.sheet.rename.open`) and `ShellActionModal::RecodeLevels`
 //! - `ChangeDataAnalyzed` (2 compatible tables, untouched confirm!)
 //! - `ExportFigure` (saved non-default export settings round-trip + More Options disclosure, both locales)
 //! - `ExportPptx`, `ExportDocx`, `CsvExportOptions`, `Print` (document & settings untouched)
@@ -437,64 +437,20 @@ fn sheet_rename_reorder_recode_and_change_data_analyzed_untouched() {
 
     let mut failures = Vec::new();
 
-    // 1. RenameSheet: open on non-default title, confirm OK + Cancel.
+    // 1. Inline Rename (`ui.sheet.rename.open`): open on non-default title, confirm Enter + Escape.
     {
         let before = serde_json::to_value(doc.data_sheet(&SheetId::new("ds-1")).unwrap()).unwrap();
-        for action in ["modal.ok", "modal.cancel"] {
+        for key in [egui::Key::Enter, egui::Key::Escape] {
             let mut app = UiApp::from_session(Session::from_document(doc.clone()));
             let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": "ds-1" }));
             app.sync_views();
             let mut driver = make_guard_driver(app);
             driver.run_settled();
-            let lbl = format!("RenameSheet {action}");
-            if let Err(e) = click_modal_action(&mut driver, action, &lbl) {
+            let lbl = format!("InlineRename {key:?}");
+            driver.press_egui_key(key, egui::Modifiers::NONE);
+            let after = serde_json::to_value(driver.state().app.document().data_sheet(&SheetId::new("ds-1")).unwrap()).unwrap();
+            if let Err(e) = check_json_identical(&lbl, &before, &after) {
                 failures.push(e);
-            } else {
-                let after = serde_json::to_value(driver.state().app.document().data_sheet(&SheetId::new("ds-1")).unwrap()).unwrap();
-                if let Err(e) = check_json_identical(&lbl, &before, &after) {
-                    failures.push(e);
-                }
-            }
-        }
-    }
-
-    // 2. ReorderSheets: visit all 5 section radios, confirm OK + Cancel -> sheet orders identical.
-    {
-        let section_orders = |d: &ProjectDocument| -> Value {
-            json!({
-                "data": d.data_sheets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-                "info": d.info_sheets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-                "analyses": d.result_sheets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-                "graphs": d.graph_sheets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-                "layouts": d.layout_sheets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            })
-        };
-        let before = section_orders(&doc);
-        for action in ["modal.ok", "modal.cancel"] {
-            let mut app = UiApp::from_session(Session::from_document(doc.clone()));
-            let _ = ui_cmd(&mut app, "ui.sheet.reorder.open", json!({}));
-            app.sync_views();
-            let mut driver = make_guard_driver(app);
-            driver.run_settled();
-            for sec_wid in [
-                "dialog.sheet.reorder.sec.info",
-                "dialog.sheet.reorder.sec.analyses",
-                "dialog.sheet.reorder.sec.graphs",
-                "dialog.sheet.reorder.sec.layouts",
-                "dialog.sheet.reorder.sec.data",
-            ] {
-                if !matches!(try_click_modal_widget(&mut driver, sec_wid), Ok(true)) {
-                    failures.push(format!("ReorderSheets {action}: section `{sec_wid}` missing or disabled"));
-                }
-            }
-            let lbl = format!("ReorderSheets {action}");
-            if let Err(e) = click_modal_action(&mut driver, action, &lbl) {
-                failures.push(e);
-            } else {
-                let after = section_orders(driver.state().app.document());
-                if let Err(e) = check_json_identical(&lbl, &before, &after) {
-                    failures.push(e);
-                }
             }
         }
     }
@@ -936,22 +892,22 @@ fn reorder_and_rename_sheets_untouched_ok_emit_zero_undo() {
     doc.active_sheet_id = Some(SheetId::new("ds-1"));
     let mut failures = Vec::new();
 
-    // 1. ReorderSheets untouched OK -> zero undo
+    // 1. Navigator Alt+ArrowUp at top boundary -> zero undo
     {
         let mut app = UiApp::from_session(Session::from_document(doc.clone()));
         let undo_before = app.session().undo_depth();
-        ui_cmd(&mut app, "ui.sheet.reorder.open", json!({})).unwrap();
         app.sync_views();
         let mut driver = make_guard_driver(app);
         driver.run_settled();
-        click_modal_action(&mut driver, "modal.ok", "ReorderSheets untouched OK").unwrap();
+        driver.click_widget_id("nav.sheet.ds-1").unwrap();
+        driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::ALT);
         let undo_after = driver.state().app.session().undo_depth();
         if undo_after != undo_before {
-            failures.push(format!("ReorderSheets untouched OK grew undo_depth {undo_before} -> {undo_after}"));
+            failures.push(format!("Navigator Alt+Up at top grew undo_depth {undo_before} -> {undo_after}"));
         }
     }
 
-    // 2. RenameSheet untouched OK -> zero undo
+    // 2. Inline Rename untouched Enter -> zero undo
     {
         let mut app = UiApp::from_session(Session::from_document(doc));
         let undo_before = app.session().undo_depth();
@@ -959,10 +915,10 @@ fn reorder_and_rename_sheets_untouched_ok_emit_zero_undo() {
         app.sync_views();
         let mut driver = make_guard_driver(app);
         driver.run_settled();
-        click_modal_action(&mut driver, "modal.ok", "RenameSheet untouched OK").unwrap();
+        driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
         let undo_after = driver.state().app.session().undo_depth();
         if undo_after != undo_before {
-            failures.push(format!("RenameSheet untouched OK grew undo_depth {undo_before} -> {undo_after}"));
+            failures.push(format!("Inline rename untouched Enter grew undo_depth {undo_before} -> {undo_after}"));
         }
     }
 

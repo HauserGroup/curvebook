@@ -23,7 +23,7 @@ use super::dialog_params::{
 };
 pub(super) use super::dialog_params::{
     dispatch_ui_app_manual, dispatch_ui_decimal_format_open, dispatch_ui_fill_series_open, dispatch_ui_insert_col_or_rows_open,
-    dispatch_ui_recode_levels_open, dispatch_ui_sheet_rename_open, dispatch_ui_sheet_reorder_open,
+    dispatch_ui_recode_levels_open, dispatch_ui_sheet_rename_open,
 };
 
 const CREATE_GRAPH_ID_KEYS: &[&str] = &["data_sheet_id", "source_sheet_id", "sheet_id", "sheetId"];

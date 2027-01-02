@@ -288,15 +288,35 @@ pub(super) fn is_sheet_frozen(doc: &ProjectDocument, sheet_id: &SheetId) -> bool
     doc.is_sheet_frozen(sheet_id)
 }
 
-pub(super) fn begin_inline_rename(app: &UiApp, state: &mut LeadingDockEguiState, sheet_id: SheetId) {
-    if is_sheet_frozen(app.document(), &sheet_id) {
+pub(crate) fn begin_inline_rename(doc: &ProjectDocument, state: &mut LeadingDockEguiState, sheet_id: SheetId) {
+    if is_sheet_frozen(doc, &sheet_id) {
         return;
     }
-    let title = doc_sheet_title(app.document(), &sheet_id).unwrap_or(sheet_id.as_str()).to_owned();
+    let title = doc_sheet_title(doc, &sheet_id).unwrap_or(sheet_id.as_str()).to_owned();
     state.renaming_sheet_id = Some(sheet_id);
     state.rename_draft = title.clone();
     state.rename_initial_title = title;
     state.rename_just_started = true;
+}
+
+/// Compute the final 0-based section index for moving `sheet_id` one slot up (`move_down == false`)
+/// or down (`move_down == true`) within its own section, delegating to
+/// [`curvebook_ui_nav::full_section_reorder_index`]. Returns `None` when `sheet_id` is already at
+/// the section boundary or missing.
+#[must_use]
+pub(super) fn section_sheet_move_target(doc: &ProjectDocument, sheet_id: &SheetId, move_down: bool) -> Option<usize> {
+    let section = doc.sheet_section(sheet_id)?;
+    let ids: Vec<&SheetId> = match section {
+        SheetSection::Data => doc.data_sheets.iter().map(|s| &s.id).collect(),
+        SheetSection::Info => doc.info_sheets.iter().map(|s| &s.id).collect(),
+        SheetSection::Analyses => doc.result_sheets.iter().map(|s| &s.id).collect(),
+        SheetSection::Graphs => doc.graph_sheets.iter().map(|s| &s.id).collect(),
+        SheetSection::Layouts => doc.layout_sheets.iter().map(|s| &s.id).collect(),
+    };
+    let pos = ids.iter().position(|id| *id == sheet_id)?;
+    let neighbor_id = if move_down { *ids.get(pos.checked_add(1)?)? } else { *ids.get(pos.checked_sub(1)?)? };
+    let above_index = curvebook_ui_nav::full_section_reorder_index(doc, sheet_id, neighbor_id)?;
+    Some(if move_down { above_index.saturating_add(1) } else { above_index })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,10 +509,22 @@ pub(super) fn handle_navigator_keyboard(
     if !ctx_in.enabled || blocked_by_text_input || !(ctx_in.focused || tree_item_has_egui_focus) || visible_nodes.is_empty() {
         return;
     }
-    let down = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowDown);
-    let up = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowUp);
-    let right = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowRight);
-    let left = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowLeft);
+    let consume_bare = |key: Key| -> bool {
+        let exact_bare = ui.ctx().input(|i| {
+            i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key { key: ev_key, pressed: true, modifiers, .. }
+                        if *ev_key == key && modifiers.matches_exact(Modifiers::NONE)
+                )
+            })
+        });
+        exact_bare && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, key)
+    };
+    let down = consume_bare(Key::ArrowDown);
+    let up = consume_bare(Key::ArrowUp);
+    let right = consume_bare(Key::ArrowRight);
+    let left = consume_bare(Key::ArrowLeft);
     if !down && !up && !right && !left {
         return;
     }
@@ -575,7 +607,7 @@ pub(super) fn handle_navigator_keyboard(
     }
 }
 
-pub(super) fn entry_matches_query(entry: &NavigatorEntry, query_lower: &str) -> bool {
+pub(crate) fn entry_matches_query(entry: &NavigatorEntry, query_lower: &str) -> bool {
     query_lower.is_empty()
         || entry.title.to_lowercase().contains(query_lower)
         || entry.sheet_id.as_str().to_lowercase().contains(query_lower)

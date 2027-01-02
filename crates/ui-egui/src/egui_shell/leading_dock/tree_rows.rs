@@ -27,7 +27,7 @@ use super::family_pane::build_sheet_hover_summary;
 use super::section_headers::{draw_disclosure_triangle, render_folder_header};
 use super::state::{
     FamilyFocusTarget, FolderHeaderSpec, InlineRenameRowSpec, NavFrameSignals, NavigatorContextMenuState, NavigatorKindChip, NavigatorRowSpec,
-    NavigatorTreeCtx, NavigatorTreeNode, entry_matches_query, focus_nav_tree_item, sync_nav_row_keyboard_focus,
+    NavigatorTreeCtx, NavigatorTreeNode, entry_matches_query, focus_nav_tree_item, section_sheet_move_target, sync_nav_row_keyboard_focus,
 };
 
 pub(super) fn render_folder_navigator_tree(
@@ -799,6 +799,10 @@ fn render_navigator_row(
         });
     }
 
+    if nav_focused_this_row {
+        handle_nav_row_alt_reorder(ui, app, &resp, &entry.sheet_id, parent_node.as_ref(), state, intents);
+    }
+
     let wid = format!("nav.sheet.{}", entry.sheet_id.as_str());
     let a11y_lbl = title.to_owned();
     let is_selected = entry.is_active || state.selected_sheet_ids.contains(&entry.sheet_id);
@@ -841,6 +845,56 @@ fn render_navigator_row(
             full_label: ellipsized.then_some(title),
         },
     );
+}
+
+fn handle_nav_row_alt_reorder(
+    ui: &egui::Ui,
+    app: &UiApp,
+    resp: &Response,
+    sheet_id: &SheetId,
+    parent_node: Option<&NavigatorTreeNode>,
+    state: &mut LeadingDockEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let tree_item_has_egui_focus = resp.has_focus() || state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let blocked_by_text_input =
+        crate::egui_shell::ui_kit::is_text_edit_focused(ui.ctx()) || (ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus);
+    if app.active_modal_kind().is_some() || blocked_by_text_input {
+        return;
+    }
+    let move_dir = if consume_alt_arrow(ui, true, Key::ArrowUp) {
+        Some(false)
+    } else if consume_alt_arrow(ui, true, Key::ArrowDown) {
+        Some(true)
+    } else {
+        None
+    };
+    if let Some(move_down) = move_dir
+        && let Some(target_index) = section_sheet_move_target(app.document(), sheet_id, move_down)
+    {
+        intents.push_engine("sheet.reorder", json!({ "sheet_id": sheet_id.as_str(), "index": target_index }));
+        state.focus_cursor = Some(NavigatorTreeNode::Sheet(sheet_id.clone()));
+        state.focus_cursor_parent = parent_node.cloned();
+        state.keyboard_focus_sync_pending = true;
+        state.request_scroll_to_sheet(sheet_id.clone());
+        ui.ctx().request_repaint();
+    }
+}
+
+fn consume_alt_arrow(ui: &egui::Ui, enabled: bool, key: Key) -> bool {
+    if !enabled || !ui.is_enabled() {
+        return false;
+    }
+    let has_alt_arrow = ui.ctx().input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key { key: ev_key, pressed: true, modifiers, .. }
+                    if *ev_key == key && modifiers.alt && !modifiers.ctrl && !modifiers.shift && !modifiers.command && !modifiers.mac_cmd
+            )
+        })
+    });
+    has_alt_arrow && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, key)
 }
 
 fn finish_inline_rename(ui: &egui::Ui, sheet_id: &SheetId, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
@@ -889,7 +943,9 @@ fn render_inline_rename_row(
     });
     if enabled && state.rename_just_started {
         edit_resp.request_focus();
-        state.rename_just_started = false;
+        if !ui.ctx().will_discard() {
+            state.rename_just_started = false;
+        }
     }
 
     if enabled {

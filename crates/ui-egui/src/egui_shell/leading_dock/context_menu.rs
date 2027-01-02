@@ -15,7 +15,7 @@ use crate::tr;
 
 use super::LeadingDockEguiState;
 use super::family_keyboard::{begin_family_inline_rename, reveal_sheet_in_navigator};
-use super::state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, begin_inline_rename, is_sheet_frozen};
+use super::state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, begin_inline_rename, is_sheet_frozen, section_sheet_move_target};
 
 #[derive(Clone, Copy)]
 enum NavCtxAction {
@@ -23,6 +23,8 @@ enum NavCtxAction {
     RevealInNav,
     CompareSplit,
     Rename,
+    MoveUp,
+    MoveDown,
     Duplicate,
     DuplicateFamily,
     ToggleFreeze,
@@ -376,6 +378,8 @@ pub(super) fn render_navigator_context_menu(
     let freeze_cmd = if menu.is_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let active_tag = doc.sheet_color_tag(&menu.sheet_id).flatten();
     let single_swatches = build_highlight_swatches(Some(active_tag));
+    let move_up_target = section_sheet_move_target(doc, &menu.sheet_id, false);
+    let move_down_target = section_sheet_move_target(doc, &menu.sheet_id, true);
 
     let mut entries = Vec::new();
     let mut actions = Vec::new();
@@ -429,19 +433,39 @@ pub(super) fn render_navigator_context_menu(
                 .enabled(can_freeze)
                 .disabled_reason((!can_freeze).then_some("Freezing is supported for data and result sheets.")),
         ),
-        ActionMenuEntry::Separator,
-        ActionMenuEntry::Header(tr(locale, "cmd.sheet.setColorTag")),
-        ActionMenuEntry::SwatchRow(&single_swatches),
     ]);
     actions.extend([
         Some(NavCtxAction::Rename),
         Some(NavCtxAction::Duplicate),
         Some(NavCtxAction::DuplicateFamily),
         Some(NavCtxAction::ToggleFreeze),
-        None,
-        None,
-        None,
     ]);
+
+    if !menu.from_linked_sheets {
+        entries.extend([
+            ActionMenuEntry::Separator,
+            ActionMenuEntry::Item(
+                ActionMenuItem::menu_item("nav.ctx.move_up", tr(locale, "inspector.graph.series.move_up"))
+                    .command_id(Some("sheet.reorder"))
+                    .enabled(move_up_target.is_some())
+                    .disabled_reason(move_up_target.is_none().then_some("Sheet is already first in this section")),
+            ),
+            ActionMenuEntry::Item(
+                ActionMenuItem::menu_item("nav.ctx.move_down", tr(locale, "inspector.graph.series.move_down"))
+                    .command_id(Some("sheet.reorder"))
+                    .enabled(move_down_target.is_some())
+                    .disabled_reason(move_down_target.is_none().then_some("Sheet is already last in this section")),
+            ),
+        ]);
+        actions.extend([None, Some(NavCtxAction::MoveUp), Some(NavCtxAction::MoveDown)]);
+    }
+
+    entries.extend([
+        ActionMenuEntry::Separator,
+        ActionMenuEntry::Header(tr(locale, "cmd.sheet.setColorTag")),
+        ActionMenuEntry::SwatchRow(&single_swatches),
+    ]);
+    actions.extend([None, None, None]);
 
     if menu.origin_source_label.is_some() {
         entries.push(ActionMenuEntry::Separator);
@@ -498,7 +522,17 @@ pub(super) fn render_navigator_context_menu(
                 if menu.from_linked_sheets {
                     begin_family_inline_rename(ui, app, state, menu.sheet_id.clone(), intents);
                 } else {
-                    begin_inline_rename(app, state, menu.sheet_id.clone());
+                    begin_inline_rename(doc, state, menu.sheet_id.clone());
+                }
+            }
+            NavCtxAction::MoveUp => {
+                if let Some(index) = move_up_target {
+                    intents.push_engine("sheet.reorder", json!({ "sheet_id": sid, "index": index }));
+                }
+            }
+            NavCtxAction::MoveDown => {
+                if let Some(index) = move_down_target {
+                    intents.push_engine("sheet.reorder", json!({ "sheet_id": sid, "index": index }));
                 }
             }
             NavCtxAction::Duplicate => intents.push_engine("sheet.duplicate", json!({ "sheet_id": sid })),
