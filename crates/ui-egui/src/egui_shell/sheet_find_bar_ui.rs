@@ -97,7 +97,9 @@ fn render_find_bar_controls(
         });
         if state.request_focus {
             query_resp.request_focus();
-            state.request_focus = false;
+            if !ui.ctx().will_discard() {
+                state.request_focus = false;
+            }
         }
         query_resp.widget_info(move || WidgetInfo::labeled(egui::Role::TextInput, true, query_label));
         record_find_widget(

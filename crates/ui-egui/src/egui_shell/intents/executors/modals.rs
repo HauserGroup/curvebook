@@ -16,6 +16,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
     match intent {
         UiIntent::CloseAllModals => {
             app.import_warnings.panel_open = false;
+            app.close_command_palette();
             app.canvas_dialogs.close_dialog();
             app.grid.variables_dialog.open = false;
             app.grid.import.open = false;

@@ -153,7 +153,7 @@ pub fn commit_active_modal_dialog(app: &mut UiApp) -> Result<UiEventOutcome, Str
             let hits = app.canvas_dialogs.command_palette.matches_for_session(app.session());
             let selected = hits.get(app.canvas_dialogs.command_palette.selected_index).or_else(|| hits.first()).cloned();
             let Some(hit) = selected else {
-                app.canvas_dialogs.close_dialog();
+                app.close_command_palette();
                 app.focus_widget_id = None;
                 app.interaction.text_field_buffers.remove("palette.query");
                 clear_modal_text_buffers(app);

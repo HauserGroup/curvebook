@@ -405,7 +405,9 @@ pub fn render_command_palette(
             query_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, q_a11y_lbl.clone()));
             if state.just_opened {
                 query_resp.request_focus();
-                state.just_opened = false;
+                if !ctx.will_discard() {
+                    state.just_opened = false;
+                }
             }
             if query != prev_query {
                 push_palette_query_patch(&query, intents);

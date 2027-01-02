@@ -573,3 +573,98 @@ fn cb_1328_palette_kind_badge_rail_width_caches_and_invalidates_on_locale_and_pp
     assert!(de_1 >= 48.0);
     assert!(en_2x >= 48.0);
 }
+
+#[test]
+fn palette_focus_survives_discarded_pass_and_clears_on_settled_pass() -> Result<(), String> {
+    let (mut app, _) = app_with_populated_data_sheet()?;
+    app.open_command_palette(None);
+    assert!(app.egui_views.command_palette.just_opened);
+
+    let recents = SearchRecents::new();
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_egui_fonts(&ctx);
+    let query_widget_id = Id::unique("egui_shell.palette.query");
+
+    let mut pass = 0usize;
+    let mut saw_discarded_pass = false;
+    let mut saw_settled_pass = false;
+    let mut pal_state = std::mem::take(&mut app.egui_views.command_palette);
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = PendingUiIntents::default();
+
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0))), ..Default::default() }, |ui| {
+            pass += 1;
+            if pass == 1 {
+                ui.ctx().request_discard("simulated first layout pass");
+            }
+            let _ = render_command_palette(ui.ctx(), &app, &mut pal_state, &recents, &tokens, &mut meta, &mut intents);
+            if ui.ctx().will_discard() {
+                saw_discarded_pass = true;
+                assert!(pal_state.just_opened, "just_opened must stay armed across a discarded layout pass");
+            } else {
+                saw_settled_pass = true;
+                assert!(!pal_state.just_opened, "just_opened must clear once layout settles");
+            }
+        });
+    out.textures_delta.clear();
+
+    assert!(saw_discarded_pass, "expected at least one discarded pass");
+    assert!(saw_settled_pass, "expected a settled pass after discard");
+    assert!(!pal_state.just_opened);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(query_widget_id), "palette query textbox must hold focus after settled pass");
+    Ok(())
+}
+
+#[test]
+fn palette_open_and_close_paths_maintain_focus_flag_and_shortcuts() -> Result<(), String> {
+    let (mut app, _) = app_with_populated_data_sheet()?;
+
+    // 1. `ui.palette.open` via control_io / UI command dispatch.
+    let _ = crate::control_io::dispatch_ui_command_as_ui(&mut app, "ui.palette.open", &json!({})).map_err(|e| e.to_string())?;
+    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette);
+    assert!(app.egui_views.command_palette.just_opened, "ui.palette.open must arm just_opened");
+
+    // Close via SetPaletteOpen { open: false } clears stale just_opened.
+    let mut intents = PendingUiIntents::default();
+    intents.push(UiIntent::SetPaletteOpen { open: false });
+    intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert!(!app.egui_views.command_palette.just_opened, "SetPaletteOpen(false) must clear just_opened");
+
+    // 2. HostDialogOpener::CommandPalette via host_routing.
+    let _ = crate::control_io::host_routing::open_host_dialog(
+        &mut app,
+        crate::control_io::host_routing::HostDialogOpener::CommandPalette,
+        None,
+        Some("shortcut"),
+    )?;
+    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette);
+    assert_eq!(app.canvas_dialogs.command_palette.query, "shortcut");
+    assert!(app.egui_views.command_palette.just_opened, "HostDialogOpener::CommandPalette must arm just_opened");
+
+    // Cancel via dialog button action clears stale just_opened.
+    let _ = crate::egui_shell::dialog_actions::execute_dialog_button_action(&mut app, "cancel").map_err(|e| e.to_string())?;
+    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert!(!app.egui_views.command_palette.just_opened, "dialog cancel must clear just_opened");
+
+    // 3. OpenPaletteWithQuery + CloseAllModals.
+    intents.push(UiIntent::OpenPaletteWithQuery { query: String::from("anova") });
+    intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette);
+    assert!(app.egui_views.command_palette.just_opened);
+
+    intents.push(UiIntent::CloseAllModals);
+    intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert!(!app.egui_views.command_palette.just_opened, "CloseAllModals must clear just_opened");
+
+    // 4. SetPaletteOpen(true) + reset_ephemeral_project_state clears stale just_opened.
+    intents.push(UiIntent::SetPaletteOpen { open: true });
+    intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+    assert!(app.egui_views.command_palette.just_opened);
+    app.reset_ephemeral_project_state();
+    assert!(!app.egui_views.command_palette.just_opened, "reset_ephemeral_project_state must clear just_opened");
+    Ok(())
+}

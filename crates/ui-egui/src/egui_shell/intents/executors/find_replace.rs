@@ -29,10 +29,7 @@ fn resolve_active_or_first_data_sheet_id(doc: &curvebook_doc::ProjectDocument) -
 pub(super) fn apply_search_and_find_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::OpenPaletteWithQuery { query } => {
-            app.canvas_dialogs.open_command_palette();
-            app.shell.canvas_dialogs.command_palette.sync_shortcuts(&app.shell.shortcuts);
-            app.canvas_dialogs.command_palette.query = query;
-            app.egui_views.command_palette.just_opened = true;
+            app.open_command_palette(Some(query));
         }
         UiIntent::OpenAnalyzeWithCatalog { catalog_id } => {
             let doc = app.session.document();

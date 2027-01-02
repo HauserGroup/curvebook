@@ -775,10 +775,7 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "Checkpoints", "count": doc.checkpoints.len() }))
         }
         HostDialogOpener::CommandPalette => {
-            app.canvas_dialogs.open_command_palette();
-            if let Some(q) = query {
-                app.canvas_dialogs.command_palette.query = q.to_owned();
-            }
+            app.open_command_palette(query.map(str::to_owned));
             Ok(json!({ "dialog": "CommandPalette", "query": app.canvas_dialogs.command_palette.query }))
         }
         HostDialogOpener::Preferences => {
