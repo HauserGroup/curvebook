@@ -21,13 +21,11 @@ use proptest::{prop_assert, prop_assert_eq, proptest};
 
 use super::common::{TempDir, col_sheet, col_sheet_opts, mv_sheet, xy_sheet};
 
-const SAMPLE_PNG_2X2_B64: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DwHwyBdMP///8bAEbOCPny53p1AAAAAElFTkSuQmCC";
+const SAMPLE_PNG_2X2_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DwHwyBdMP///8bAEbOCPny53p1AAAAAElFTkSuQmCC";
 
 fn seed_undo_fixture() -> Result<Session, String> {
     let mut doc = ProjectDocument::new("Undo Guard Fixture").map_err(|e| e.to_string())?;
-    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Experiment Info").map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Experiment Info").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     for sheet in [
         xy_sheet(
             "xy-1",
@@ -78,16 +76,7 @@ fn seed_undo_fixture() -> Result<Session, String> {
 
 /// Commands that reset the entire session / undo stack or operate on the undo stack itself.
 fn is_session_reset_or_history_cmd(id: &str) -> bool {
-    matches!(
-        id,
-        "edit.undo"
-            | "edit.redo"
-            | "file.new"
-            | "project.new"
-            | "project.open"
-            | "project.openExample"
-            | "project.instantiateTemplate"
-    )
+    matches!(id, "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.open" | "project.openExample" | "project.instantiateTemplate")
 }
 
 /// Execute `command_id` and assert all undo/redo, dirty-state, and effect-flag invariants.
@@ -98,9 +87,7 @@ fn execute_and_verify_undo_invariants(
     params: Value,
 ) -> Result<CommandOutcome, String> {
     covered.insert(command_id);
-    let spec = cmd::registry()
-        .get(command_id)
-        .ok_or_else(|| format!("command `{command_id}` missing from registry"))?;
+    let spec = cmd::registry().get(command_id).ok_or_else(|| format!("command `{command_id}` missing from registry"))?;
 
     let before_doc = session.document().clone();
     let before_dirty = session.is_dirty();
@@ -108,9 +95,7 @@ fn execute_and_verify_undo_invariants(
     let before_assets = before_doc.image_assets.clone();
     let before_checkpoints = before_doc.checkpoints.clone();
 
-    let outcome = session
-        .execute(command_id, params)
-        .map_err(|err| format!("undo guard `{command_id}` failed: {err}"))?;
+    let outcome = session.execute(command_id, params).map_err(|err| format!("undo guard `{command_id}` failed: {err}"))?;
     assert_eq!(outcome.command_id, command_id);
 
     let after_doc = session.document().clone();
@@ -146,39 +131,16 @@ fn execute_and_verify_undo_invariants(
 
     // 3. Exact `do -> undo -> redo` round-trip for every mutating undoable command.
     if outcome.mutated && !is_session_reset_or_history_cmd(command_id) {
-        assert!(
-            session.undo_depth() > 0,
-            "mutating undoable command `{command_id}` left undo_depth == 0"
-        );
-        let undo_out = session
-            .execute("edit.undo", json!({}))
-            .map_err(|err| format!("edit.undo after `{command_id}` failed: {err}"))?;
+        assert!(session.undo_depth() > 0, "mutating undoable command `{command_id}` left undo_depth == 0");
+        let undo_out = session.execute("edit.undo", json!({})).map_err(|err| format!("edit.undo after `{command_id}` failed: {err}"))?;
         assert!(undo_out.mutated, "edit.undo after `{command_id}` reported mutated=false");
-        assert_eq!(
-            session.document(),
-            &before_doc,
-            "edit.undo after `{command_id}` did not restore exact prior ProjectDocument"
-        );
-        assert_eq!(
-            session.is_dirty(),
-            before_dirty,
-            "edit.undo after `{command_id}` did not restore prior dirty state ({before_dirty})"
-        );
+        assert_eq!(session.document(), &before_doc, "edit.undo after `{command_id}` did not restore exact prior ProjectDocument");
+        assert_eq!(session.is_dirty(), before_dirty, "edit.undo after `{command_id}` did not restore prior dirty state ({before_dirty})");
 
-        let redo_out = session
-            .execute("edit.redo", json!({}))
-            .map_err(|err| format!("edit.redo after `{command_id}` failed: {err}"))?;
+        let redo_out = session.execute("edit.redo", json!({})).map_err(|err| format!("edit.redo after `{command_id}` failed: {err}"))?;
         assert!(redo_out.mutated, "edit.redo after `{command_id}` reported mutated=false");
-        assert_eq!(
-            session.document(),
-            &after_doc,
-            "edit.redo after `{command_id}` did not restore exact post-command ProjectDocument"
-        );
-        assert_eq!(
-            session.is_dirty(),
-            after_dirty,
-            "edit.redo after `{command_id}` did not restore post-command dirty state ({after_dirty})"
-        );
+        assert_eq!(session.document(), &after_doc, "edit.redo after `{command_id}` did not restore exact post-command ProjectDocument");
+        assert_eq!(session.is_dirty(), after_dirty, "edit.redo after `{command_id}` did not restore post-command dirty state ({after_dirty})");
     }
 
     Ok(outcome)
@@ -197,8 +159,7 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
     let dir = TempDir::new("undo-guard-sweep");
     // Save once so we start from a clean (`is_dirty() == false`) baseline where dirty restoration
     // on `edit.undo` is actively exercised on the very first mutations.
-    s.execute("project.save", json!({ "path": dir.child("baseline.curvebook") }))
-        .map_err(|e| e.to_string())?;
+    s.execute("project.save", json!({ "path": dir.child("baseline.curvebook") })).map_err(|e| e.to_string())?;
     assert!(!s.is_dirty(), "baseline save must leave session clean");
 
     let mut covered = BTreeSet::new();
@@ -227,7 +188,10 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("sheet.select", json!({ "sheet_id": "xy-1" })),
             ("sheet.clearOrigin", json!({ "sheet_id": "xy-1" })),
             ("sheet.addFloatingNote", json!({ "sheet_id": "xy-1", "note_id": "sweep-note-1", "body_markdown": "Sweep note", "fill_color": "blue" })),
-            ("sheet.updateFloatingNote", json!({ "sheet_id": "xy-1", "note_id": "sweep-note-1", "body_markdown": "Updated", "fill_color": "green", "minimized": true })),
+            (
+                "sheet.updateFloatingNote",
+                json!({ "sheet_id": "xy-1", "note_id": "sweep-note-1", "body_markdown": "Updated", "fill_color": "green", "minimized": true }),
+            ),
             ("sheet.deleteFloatingNote", json!({ "sheet_id": "xy-1", "note_id": "sweep-note-1" })),
             ("sheet.delete", json!({ "sheet_id": "xy-dup", "cascade": false })),
             ("sheet.extractResultTab", json!({ "result_sheet_id": "res-fit-seed", "sheet_id": "res-tab-sweep", "archetype": "column" })),
@@ -242,7 +206,10 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("table.setSubcolumnTitles", json!({ "sheet_id": "nested-1", "col": 0, "titles": ["Rep 1", "Rep 2"] })),
             ("table.setDisplayDecimals", json!({ "sheet_id": "xy-extra", "col": 0, "decimals": 3 })),
             ("table.excludeCells", json!({ "sheet_id": "xy-extra", "cells": [{ "row": 1, "col": 0 }], "excluded": true })),
-            ("table.excludeCellsWithReason", json!({ "sheet_id": "xy-extra", "coords": [{ "row": 0, "col": 0 }], "reason_tag": "outlier", "note": "sweep" })),
+            (
+                "table.excludeCellsWithReason",
+                json!({ "sheet_id": "xy-extra", "coords": [{ "row": 0, "col": 0 }], "reason_tag": "outlier", "note": "sweep" }),
+            ),
             ("table.exclusionAuditReport", json!({ "sheet_id": "xy-extra" })),
             ("table.clearCells", json!({ "sheet_id": "xy-extra", "row_start": 0, "row_end": 0, "col_start": 0, "col_end": 0 })),
             ("table.insertRows", json!({ "sheet_id": "xy-extra", "at_row": 1, "count": 2 })),
@@ -250,12 +217,18 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("table.insertColumn", json!({ "sheet_id": "xy-extra", "title": "Inserted Y" })),
             ("table.duplicateColumn", json!({ "sheet_id": "xy-extra", "col": 0, "title": "Duplicated Y" })),
             ("table.deleteColumns", json!({ "sheet_id": "xy-extra", "col": 1 })),
-            ("table.fillSeries", json!({ "sheet_id": "xy-extra", "target": { "kind": "data_column", "col": 0 }, "start_row": 0, "count": 3, "start_value": 1.0, "step": 2.0, "progression": "arithmetic" })),
+            (
+                "table.fillSeries",
+                json!({ "sheet_id": "xy-extra", "target": { "kind": "data_column", "col": 0 }, "start_row": 0, "count": 3, "start_value": 1.0, "step": 2.0, "progression": "arithmetic" }),
+            ),
             ("table.paste", json!({ "sheet_id": "xy-dest", "start_row": 0, "start_col": 0, "rows": [[1.0, 2.0], [3.0, 4.0]] })),
             ("table.pasteTranspose", json!({ "sheet_id": "xy-dest", "start_row": 0, "start_col": 0, "rows": [[1.0, 2.0], [3.0, 4.0]] })),
             ("table.sortRows", json!({ "sheet_id": "col-1", "by": "column", "col": 0, "direction": "desc" })),
             ("table.reverseRows", json!({ "sheet_id": "col-1" })),
-            ("table.pasteLink", json!({ "target_sheet_id": "xy-dest", "source_sheet_id": "xy-1", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 0 } }, "start_row": 2, "start_col": 0 })),
+            (
+                "table.pasteLink",
+                json!({ "target_sheet_id": "xy-dest", "source_sheet_id": "xy-1", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 0 } }, "start_row": 2, "start_col": 0 }),
+            ),
             ("table.importCsv", json!({ "sheet_id": "csv-1", "title": "CSV Import", "archetype": "column", "csv": "Ctrl,Drug\n10,20\n12,24\n" })),
             ("table.exportCsv", json!({ "sheet_id": "xy-1" })),
             ("table.setVariableRole", json!({ "sheet_id": "mv-1", "col": 0, "role": "Categorical" })),
@@ -263,18 +236,33 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("table.setCategoricalOrder", json!({ "sheet_id": "mv-1", "col": 0, "order": ["Control", "High"] })),
             ("table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2, "title": "Scaled", "formula": "= [Score] * 2" })),
             ("table.unlinkCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2 })),
-            ("table.simulateXy", json!({ "sheet_id": "sim-1", "row_count": 6, "replicates": 1, "x_min": 0.0, "x_max": 5.0, "equation_id": "linear", "parameters": { "slope": 2.0, "intercept": 1.0 }, "seed": 7 })),
+            (
+                "table.simulateXy",
+                json!({ "sheet_id": "sim-1", "row_count": 6, "replicates": 1, "x_min": 0.0, "x_max": 5.0, "equation_id": "linear", "parameters": { "slope": 2.0, "intercept": 1.0 }, "seed": 7 }),
+            ),
             ("table.convertArchetype", json!({ "sheet_id": "csv-1", "target_kind": "Grouped", "allow_lossy": true })),
             ("table.setSubcolumnMode", json!({ "sheet_id": "csv-1", "subcolumn_mode": "raw_replicates", "replicates": 2 })),
             ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy-extra", "expanded": true })),
             ("table.setColumnDesignHint", json!({ "sheet_id": "col-2", "design_hint": "PairedRepeatedMeasures" })),
             ("table.setXyMode", json!({ "sheet_id": "xy-extra", "x_mode": "elapsed_time" })),
             ("table.setGroupedStructure", json!({ "sheet_id": "csv-1", "row_numeric_spacing": [1.0, 2.0] })),
-            ("table.importPlateMap", json!({ "sheet_id": "plate-1", "title": "Plate 96", "geometry": "Wells96", "values": vec![10.0_f64; 96], "roles": plate_roles, "subtract_blank_mean": true })),
-            ("table.importTidyLong", json!({ "sheet_id": "tidy-1", "title": "Tidy Long", "csv": "Group,Value\nCtrl,10\nCtrl,12\nDrug,20\nDrug,22\n", "mapping": { "group_col": "Group", "value_col": "Value" } })),
-            ("table.randomizeGroups", json!({ "sheet_id": "rand-1", "groups": [{ "label": "Vehicle", "weight": 1 }, { "label": "Drug", "weight": 1 }], "subject_count": 8, "scheme": "permuted_block", "block_sizes": [4], "seed": 17 })),
+            (
+                "table.importPlateMap",
+                json!({ "sheet_id": "plate-1", "title": "Plate 96", "geometry": "Wells96", "values": vec![10.0_f64; 96], "roles": plate_roles, "subtract_blank_mean": true }),
+            ),
+            (
+                "table.importTidyLong",
+                json!({ "sheet_id": "tidy-1", "title": "Tidy Long", "csv": "Group,Value\nCtrl,10\nCtrl,12\nDrug,20\nDrug,22\n", "mapping": { "group_col": "Group", "value_col": "Value" } }),
+            ),
+            (
+                "table.randomizeGroups",
+                json!({ "sheet_id": "rand-1", "groups": [{ "label": "Vehicle", "weight": 1 }, { "label": "Drug", "weight": 1 }], "subject_count": 8, "scheme": "permuted_block", "block_sizes": [4], "seed": 17 }),
+            ),
             ("table.randomSampleRows", json!({ "sheet_id": "sample-1", "source_sheet_id": "tidy-1", "sample_size": 2, "seed": 19 })),
-            ("table.simulateDistributions", json!({ "sheet_id": "dist-1", "n_rows": 8, "seed": 23, "columns": [{ "name": "Unif", "distribution": "uniform", "min": 0.0, "max": 1.0 }, { "name": "Norm", "distribution": "gaussian", "mean": 5.0, "sd": 1.5 }] })),
+            (
+                "table.simulateDistributions",
+                json!({ "sheet_id": "dist-1", "n_rows": 8, "seed": 23, "columns": [{ "name": "Unif", "distribution": "uniform", "min": 0.0, "max": 1.0 }, { "name": "Norm", "distribution": "gaussian", "mean": 5.0, "sd": 1.5 }] }),
+            ),
         ],
     )?;
 
@@ -300,12 +288,18 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("analyze.run", json!({})),
             ("transform.run", json!({ "sheet_id": "res-xform", "source_sheet_id": "xy-1", "kind": "normalize" })),
             ("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "col-1", "kind": "one_way_anova" })),
-            ("stats.pvalueStack", json!({ "sheet_id": "res-pstack", "source_sheet_id": "pval-1", "method": "benjamini_hochberg", "threshold": 0.05 })),
+            (
+                "stats.pvalueStack",
+                json!({ "sheet_id": "res-pstack", "source_sheet_id": "pval-1", "method": "benjamini_hochberg", "threshold": 0.05 }),
+            ),
             ("fit.run", json!({ "sheet_id": "res-fit", "source_sheet_id": "xy-1", "kind": "linear_regression" })),
             ("fit.cloneBuiltinEquation", json!({ "builtin_id": "michaelis_menten", "new_id": "undo_mm_custom", "dir": eq_dir.path() })),
             ("fit.listUserEquations", json!({ "dir": eq_dir.path() })),
             ("fit.getUserEquation", json!({ "id": "undo_mm_custom", "dir": eq_dir.path() })),
-            ("fit.saveUserEquation", json!({ "id": "undo_hill_custom", "name": "Undo Hill", "dsl_source": "Y = Vmax * X^h / (K^h + X^h)", "overwrite": true, "dir": eq_dir.path() })),
+            (
+                "fit.saveUserEquation",
+                json!({ "id": "undo_hill_custom", "name": "Undo Hill", "dsl_source": "Y = Vmax * X^h / (K^h + X^h)", "overwrite": true, "dir": eq_dir.path() }),
+            ),
             ("fit.deleteUserEquation", json!({ "id": "undo_hill_custom", "dir": eq_dir.path() })),
             ("analysis.add", json!({ "sheet_id": "res-ba", "source_sheet_id": "col-1", "kind": "stats.bland_altman" })),
             ("analysis.run", json!({ "sheet_id": "res-col", "source_sheet_id": "col-1", "kind": "descriptive_stats" })),
@@ -320,11 +314,17 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("graph.setKind", json!({ "sheet_id": "gr-col", "kind": "column" })),
             ("graph.setSpec", json!({ "sheet_id": "gr-col", "title": "Updated Column Title" })),
             ("graph.setAxes", json!({ "sheet_id": "gr-1", "x_axis": { "scale": "log10" } })),
-            ("graph.setAdditionalTicks", json!({ "sheet_id": "gr-1", "axis": "x", "ticks": [{ "value": 10.0, "label": "EC50", "draw_gridline": true }] })),
+            (
+                "graph.setAdditionalTicks",
+                json!({ "sheet_id": "gr-1", "axis": "x", "ticks": [{ "value": 10.0, "label": "EC50", "draw_gridline": true }] }),
+            ),
             ("graph.setSeries", json!({ "sheet_id": "gr-1", "series_index": 0, "color": "#1F77B4CC" })),
             ("graph.setRegressionOverlay", json!({ "sheet_id": "gr-1", "result_sheet_id": "res-fit", "series_index": 0 })),
             ("graph.addComparisonBrackets", json!({ "sheet_id": "gr-col", "result_sheet_id": "res-anova", "significant_only": false })),
-            ("graph.setCompactLetterDisplay", json!({ "sheet_id": "gr-col", "result_sheet_id": "res-anova", "pairwise_display_mode": "brackets_and_compact_letter_display", "ordering": "descending_mean", "uppercase": false })),
+            (
+                "graph.setCompactLetterDisplay",
+                json!({ "sheet_id": "gr-col", "result_sheet_id": "res-anova", "pairwise_display_mode": "brackets_and_compact_letter_display", "ordering": "descending_mean", "uppercase": false }),
+            ),
             ("graph.addAnnotation", json!({ "sheet_id": "gr-1", "kind": "text", "text": "Peak", "x_pt": 180.0, "y_pt": 60.0 })),
             ("graph.applyStyle", json!({ "sheet_id": "gr-col", "style": { "palette": "PaulTolMuted", "frame_preset": "PlainBoxed" } })),
             ("graph.applyStyleFrom", json!({ "sheet_id": "gr-col", "donor_sheet_id": "gr-1" })),
@@ -337,11 +337,20 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
             ("graph.applyCanvasPreset", json!({ "sheet_id": "gr-col", "preset": "SingleColumn88mm", "resize_mode": "KeepTypographyPt" })),
             ("graph.preflightCheck", json!({ "sheet_id": "gr-col" })),
             ("graph.editCaption", json!({ "sheet_id": "gr-col", "action": "init_auto" })),
-            ("graph.formatSelectedPoints", json!({ "sheet_id": "gr-1", "points": [{ "series_index": 0, "point_index": 0 }], "color": "#D55E00", "symbol": "diamond", "size_pt": 7.0 })),
-            ("layout.create", json!({ "sheet_id": "lay-1", "title": "Figure 1", "preset": "double_column", "grid_template": [1, 2], "panel_badges": "uppercase" })),
+            (
+                "graph.formatSelectedPoints",
+                json!({ "sheet_id": "gr-1", "points": [{ "series_index": 0, "point_index": 0 }], "color": "#D55E00", "symbol": "diamond", "size_pt": 7.0 }),
+            ),
+            (
+                "layout.create",
+                json!({ "sheet_id": "lay-1", "title": "Figure 1", "preset": "double_column", "grid_template": [1, 2], "panel_badges": "uppercase" }),
+            ),
             ("layout.setSpec", json!({ "sheet_id": "lay-1", "orientation": "landscape" })),
             ("layout.addPanel", json!({ "sheet_id": "lay-1", "kind": "graph", "graph_sheet_id": "gr-1", "bounds_pt": [20.0, 20.0, 220.0, 140.0] })),
-            ("layout.addPanel", json!({ "sheet_id": "lay-1", "kind": "graph", "graph_sheet_id": "gr-col", "bounds_pt": [260.0, 20.0, 220.0, 140.0] })),
+            (
+                "layout.addPanel",
+                json!({ "sheet_id": "lay-1", "kind": "graph", "graph_sheet_id": "gr-col", "bounds_pt": [260.0, 20.0, 220.0, 140.0] }),
+            ),
             ("layout.alignOrigins", json!({ "sheet_id": "lay-1", "align": true })),
             ("layout.applyCanvasPreset", json!({ "sheet_id": "lay-1", "preset": "DoubleColumn180mm", "resize_mode": "KeepTypographyPt" })),
             ("edit.pasteResultTable", json!({ "source_sheet_id": "res-fit", "target_sheet_id": "gr-1", "bounds_pt": [40.0, 40.0, 140.0, 60.0] })),
@@ -363,10 +372,22 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
         &mut s,
         &mut covered,
         &[
-            ("graph.updateImage", json!({ "sheet_id": "gr-1", "annotation_index": g_ann_idx, "width_pt": 64.0, "rotation_deg": 15.0, "crop": { "left_pt": 2.0, "right_pt": 2.0 }, "border": null })),
-            ("layout.insertImage", json!({ "sheet_id": "lay-1", "panel_id": "img-undo-1", "asset_id": g_asset_id, "bounds_pt": [10.0, 170.0, 40.0, 40.0], "badge_override": "C" })),
-            ("layout.updateImage", json!({ "sheet_id": "lay-1", "panel_id": "img-undo-1", "height_pt": 48.0, "rotation_deg": -10.0, "crop": { "top_pt": 1.0, "bottom_pt": 1.0 }, "border": { "width_pt": 0.75, "color": "#000000", "dash": "dashed" } })),
-            ("edit.pasteImage", json!({ "target_sheet_id": "lay-1", "panel_id": "img-undo-pasted", "bytes_base64": SAMPLE_PNG_2X2_B64, "bounds_pt": [60.0, 170.0, 32.0, 32.0] })),
+            (
+                "graph.updateImage",
+                json!({ "sheet_id": "gr-1", "annotation_index": g_ann_idx, "width_pt": 64.0, "rotation_deg": 15.0, "crop": { "left_pt": 2.0, "right_pt": 2.0 }, "border": null }),
+            ),
+            (
+                "layout.insertImage",
+                json!({ "sheet_id": "lay-1", "panel_id": "img-undo-1", "asset_id": g_asset_id, "bounds_pt": [10.0, 170.0, 40.0, 40.0], "badge_override": "C" }),
+            ),
+            (
+                "layout.updateImage",
+                json!({ "sheet_id": "lay-1", "panel_id": "img-undo-1", "height_pt": 48.0, "rotation_deg": -10.0, "crop": { "top_pt": 1.0, "bottom_pt": 1.0 }, "border": { "width_pt": 0.75, "color": "#000000", "dash": "dashed" } }),
+            ),
+            (
+                "edit.pasteImage",
+                json!({ "target_sheet_id": "lay-1", "panel_id": "img-undo-pasted", "bytes_base64": SAMPLE_PNG_2X2_B64, "bounds_pt": [60.0, 170.0, 32.0, 32.0] }),
+            ),
             ("layout.removePanel", json!({ "sheet_id": "lay-1", "panel_id": "img-undo-pasted" })),
         ],
     )?;
@@ -399,12 +420,23 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
         ],
     )?;
 
-    let saved = execute_and_verify_undo_invariants(&mut s, &mut covered, "project.save", json!({ "path": dir.child("saved.cbproj"), "return_bytes": true }))?;
+    let saved =
+        execute_and_verify_undo_invariants(&mut s, &mut covered, "project.save", json!({ "path": dir.child("saved.cbproj"), "return_bytes": true }))?;
     let saved_b64 = saved.payload["bytes_base64"].as_str().ok_or_else(|| String::from("missing bytes_base64"))?.to_owned();
     let tpl_saved = execute_and_verify_undo_invariants(&mut s, &mut covered, "project.saveTemplate", json!({ "return_bytes": true }))?;
     let tpl_b64 = tpl_saved.payload["bytes_base64"].as_str().ok_or_else(|| String::from("missing template bytes_base64"))?.to_owned();
-    let _ = execute_and_verify_undo_invariants(&mut s, &mut covered, "project.exportPzfx", json!({ "path": dir.child("exported.pzfx"), "return_bytes": true }))?;
-    let _ = execute_and_verify_undo_invariants(&mut s, &mut covered, "project.exportPrism", json!({ "path": dir.child("exported.prism"), "experimental": true, "return_bytes": false }))?;
+    let _ = execute_and_verify_undo_invariants(
+        &mut s,
+        &mut covered,
+        "project.exportPzfx",
+        json!({ "path": dir.child("exported.pzfx"), "return_bytes": true }),
+    )?;
+    let _ = execute_and_verify_undo_invariants(
+        &mut s,
+        &mut covered,
+        "project.exportPrism",
+        json!({ "path": dir.child("exported.prism"), "experimental": true, "return_bytes": false }),
+    )?;
 
     let mut xlsx_zip = curvebook_format::ZipWriter::new();
     for (name, bytes) in [
@@ -425,7 +457,10 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
         &mut covered,
         &[
             ("table.importPrism", json!({ "bytes_base64": saved_b64 })),
-            ("table.importPzfx", json!({ "xml": "<PrismFile><Table ID=\"T1\" TableType=\"XY\"><Title>Imported XY</Title><XColumn><Title>X</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></XColumn><YColumn><Title>Y</Title><Subcolumn><d>10</d><d>20</d></Subcolumn></YColumn></Table></PrismFile>" })),
+            (
+                "table.importPzfx",
+                json!({ "xml": "<PrismFile><Table ID=\"T1\" TableType=\"XY\"><Title>Imported XY</Title><XColumn><Title>X</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></XColumn><YColumn><Title>Y</Title><Subcolumn><d>10</d><d>20</d></Subcolumn></YColumn></Table></PrismFile>" }),
+            ),
             ("table.importXlsx", json!({ "path": xlsx_a, "link": true })),
         ],
     )?;
@@ -460,8 +495,7 @@ fn undo_rollback_registry_wide_do_undo_redo_and_effects() -> Result<(), String> 
 #[test]
 fn undo_rollback_single_cell_delta_downstream_point_formatting() -> Result<(), String> {
     let mut doc = ProjectDocument::new("CB-1645 Guard").map_err(|e| e.to_string())?;
-    doc.add_data_sheet(col_sheet("tbl-1", "Input", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0])]))
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(col_sheet("tbl-1", "Input", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0])])).map_err(|e| e.to_string())?;
     let mut s = Session::from_document(doc);
 
     // Filtered transform `[A] > 0` keeps all 5 rows initially.
@@ -490,17 +524,12 @@ fn undo_rollback_single_cell_delta_downstream_point_formatting() -> Result<(), S
 
     // Save so we also verify dirty-flag restoration across the fast-path `SingleCellDelta`.
     let dir = TempDir::new("cb1645-guard");
-    s.execute("project.save", json!({ "path": dir.child("cb1645.curvebook") }))
-        .map_err(|e| e.to_string())?;
+    s.execute("project.save", json!({ "path": dir.child("cb1645.curvebook") })).map_err(|e| e.to_string())?;
     assert!(!s.is_dirty());
 
     let before_doc = s.document().clone();
-    let before_overrides = before_doc
-        .graph_sheet(&SheetId::new("gr-filt"))
-        .ok_or_else(|| String::from("missing gr-filt"))?
-        .spec
-        .point_overrides
-        .clone();
+    let before_overrides =
+        before_doc.graph_sheet(&SheetId::new("gr-filt")).ok_or_else(|| String::from("missing gr-filt"))?.spec.point_overrides.clone();
     assert_eq!(before_overrides.len(), 1, "expected 1 point override on point 4 before edit");
 
     // Trigger `table.setCell` (the `SingleCellDelta` fast path): setting row 4 to -1.0 shrinks
@@ -509,27 +538,15 @@ fn undo_rollback_single_cell_delta_downstream_point_formatting() -> Result<(), S
         .map_err(|e| format!("table.setCell failed: {e}"))?;
     assert!(s.is_dirty());
     let after_doc = s.document().clone();
-    let after_overrides = after_doc
-        .graph_sheet(&SheetId::new("gr-filt"))
-        .ok_or_else(|| String::from("missing gr-filt"))?
-        .spec
-        .point_overrides
-        .clone();
+    let after_overrides =
+        after_doc.graph_sheet(&SheetId::new("gr-filt")).ok_or_else(|| String::from("missing gr-filt"))?.spec.point_overrides.clone();
     assert!(after_overrides.is_empty(), "shrinking filtered table should prune point 4 override");
 
     // Undo MUST restore the exact prior document including point 4's override AND dirty=false.
     s.execute("edit.undo", json!({})).map_err(|e| format!("edit.undo failed: {e}"))?;
-    let undone_overrides = s
-        .document()
-        .graph_sheet(&SheetId::new("gr-filt"))
-        .ok_or_else(|| String::from("missing gr-filt"))?
-        .spec
-        .point_overrides
-        .clone();
-    assert_eq!(
-        undone_overrides, before_overrides,
-        "CB-1645: edit.undo after SingleCellDelta lost downstream graph point formatting"
-    );
+    let undone_overrides =
+        s.document().graph_sheet(&SheetId::new("gr-filt")).ok_or_else(|| String::from("missing gr-filt"))?.spec.point_overrides.clone();
+    assert_eq!(undone_overrides, before_overrides, "CB-1645: edit.undo after SingleCellDelta lost downstream graph point formatting");
     assert_eq!(s.document(), &before_doc, "edit.undo must restore exact prior ProjectDocument");
     assert!(!s.is_dirty(), "edit.undo back to saved state must clear dirty flag");
 
@@ -546,8 +563,7 @@ fn undo_rollback_single_cell_delta_downstream_point_formatting() -> Result<(), S
 fn undo_rollback_atomic_batch_and_failure_invariance() -> Result<(), String> {
     let mut s = seed_undo_fixture()?;
     let dir = TempDir::new("undo-atomic-guard");
-    s.execute("project.save", json!({ "path": dir.child("atomic.curvebook") }))
-        .map_err(|e| e.to_string())?;
+    s.execute("project.save", json!({ "path": dir.child("atomic.curvebook") })).map_err(|e| e.to_string())?;
     assert!(!s.is_dirty());
 
     // 1. Multi-step failing atomic group: cell edit + image insert + checkpoint + failing command.
@@ -608,17 +624,14 @@ fn undo_rollback_atomic_batch_and_failure_invariance() -> Result<(), String> {
 fn undo_rollback_frozen_data_and_result_sheet_refusal() -> Result<(), String> {
     let mut s = seed_undo_fixture()?;
     // Add a floating note and an info sheet before freezing so update/delete/link reach FrozenSheet.
-    let note_out = s
-        .execute("sheet.addFloatingNote", json!({ "sheet_id": "xy-1", "body_markdown": "note" }))
-        .map_err(|e| e.to_string())?;
+    let note_out = s.execute("sheet.addFloatingNote", json!({ "sheet_id": "xy-1", "body_markdown": "note" })).map_err(|e| e.to_string())?;
     let note_id = note_out.payload["note_id"].as_str().unwrap_or("note-1").to_owned();
     s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2, "title": "Scaled", "formula": "= [Score] * 2" }))
         .map_err(|e| e.to_string())?;
 
     // Freeze DataSheets (XY, Column, Grouped, MV, Nested) and ResultSheets (ANOVA, Fit, Transform).
     for sid in ["xy-1", "col-1", "grp-1", "mv-1", "nested-1", "res-anova-seed", "res-fit-seed", "res-xform-seed"] {
-        s.execute("sheet.freeze", json!({ "sheet_id": sid }))
-            .map_err(|e| format!("freeze `{sid}` failed: {e}"))?;
+        s.execute("sheet.freeze", json!({ "sheet_id": sid })).map_err(|e| format!("freeze `{sid}` failed: {e}"))?;
     }
 
     let mutating_on_frozen: Vec<(&str, Value)> = vec![
@@ -644,12 +657,18 @@ fn undo_rollback_frozen_data_and_result_sheet_refusal() -> Result<(), String> {
         ("table.insertColumn", json!({ "sheet_id": "xy-1", "title": "New" })),
         ("table.duplicateColumn", json!({ "sheet_id": "xy-1", "col": 0 })),
         ("table.deleteColumns", json!({ "sheet_id": "xy-1", "col": 0 })),
-        ("table.fillSeries", json!({ "sheet_id": "xy-1", "target": { "kind": "data_column", "col": 0 }, "start_row": 0, "count": 2, "start_value": 1.0, "step": 1.0, "progression": "arithmetic" })),
+        (
+            "table.fillSeries",
+            json!({ "sheet_id": "xy-1", "target": { "kind": "data_column", "col": 0 }, "start_row": 0, "count": 2, "start_value": 1.0, "step": 1.0, "progression": "arithmetic" }),
+        ),
         ("table.paste", json!({ "sheet_id": "xy-1", "start_row": 0, "start_col": 0, "rows": [[1.0]] })),
         ("table.pasteTranspose", json!({ "sheet_id": "xy-1", "start_row": 0, "start_col": 0, "rows": [[1.0]] })),
         ("table.sortRows", json!({ "sheet_id": "col-1", "by": "column", "col": 0, "direction": "asc" })),
         ("table.reverseRows", json!({ "sheet_id": "col-1" })),
-        ("table.pasteLink", json!({ "target_sheet_id": "xy-1", "source_sheet_id": "col-2", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 0, "col": 0 } }, "start_row": 0, "start_col": 0 })),
+        (
+            "table.pasteLink",
+            json!({ "target_sheet_id": "xy-1", "source_sheet_id": "col-2", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 0, "col": 0 } }, "start_row": 0, "start_col": 0 }),
+        ),
         ("table.convertArchetype", json!({ "sheet_id": "col-1", "target_kind": "Grouped", "allow_lossy": true })),
         ("table.setSubcolumnMode", json!({ "sheet_id": "grp-1", "subcolumn_mode": "raw_replicates", "replicates": 3 })),
         ("table.setColumnDesignHint", json!({ "sheet_id": "col-1", "design_hint": "PairedRepeatedMeasures" })),
@@ -661,6 +680,11 @@ fn undo_rollback_frozen_data_and_result_sheet_refusal() -> Result<(), String> {
         ("table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2, "title": "Scaled", "formula": "= [Score] * 3" })),
         ("table.unlinkCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2 })),
         ("table.setStudyDesign", json!({ "sheet_id": "col-1", "study_design": null })),
+        ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy-1", "expanded": true })),
+        ("table.importCsv", json!({ "sheet_id": "col-1", "csv": "A,B\n1,2\n3,4\n", "replace": true })),
+        ("table.importCsv", json!({ "sheet_id": "col-1", "csv": "1,2\n3,4\n", "replace": false, "has_header": false })),
+        ("info.linkToDataSheet", json!({ "data_sheet_id": "col-1", "info_sheet_id": "info-1" })),
+        ("sheet.clearOrigin", json!({ "sheet_id": "xy-1" })),
         // Result sheet mutations
         ("sheet.rename", json!({ "sheet_id": "res-anova-seed", "title": "Hacked Result" })),
         ("sheet.delete", json!({ "sheet_id": "res-anova-seed", "cascade": false })),
@@ -675,9 +699,7 @@ fn undo_rollback_frozen_data_and_result_sheet_refusal() -> Result<(), String> {
         let res = s.execute(cmd_id, params.clone());
         match res {
             Ok(out) => {
-                return Err(format!(
-                    "frozen-sheet violation: `{cmd_id}` succeeded on frozen sheet with params {params} (outcome: {out:?})"
-                ));
+                return Err(format!("frozen-sheet violation: `{cmd_id}` succeeded on frozen sheet with params {params} (outcome: {out:?})"));
             }
             Err(err) => {
                 assert_eq!(
@@ -691,6 +713,48 @@ fn undo_rollback_frozen_data_and_result_sheet_refusal() -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+/// Guards external-donor `sheet.clonePipeline` and `sheet.applyPipeline` undo/redo when the donor
+/// contains embedded image assets (ensures `doc.image_assets` is restored cleanly on Undo).
+#[test]
+fn undo_rollback_external_pipeline_image_assets() -> Result<(), String> {
+    let dir = TempDir::new("undo-ext-pipeline-img");
+    let donor_path = dir.child("donor.curvebook");
+
+    // Build donor project with a data table, graph, and embedded image annotation.
+    let mut donor = Session::from_document({
+        let mut d = ProjectDocument::new("Donor").map_err(|e| e.to_string())?;
+        d.add_data_sheet(col_sheet("d-col", "Donor Data", &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])])).map_err(|e| e.to_string())?;
+        d
+    });
+    donor.execute("graph.create", json!({ "sheet_id": "d-gr", "data_sheet_id": "d-col", "kind": "column" })).map_err(|e| e.to_string())?;
+    donor
+        .execute("graph.insertImage", json!({ "sheet_id": "d-gr", "bytes_base64": SAMPLE_PNG_2X2_B64, "bounds_pt": [10.0, 10.0, 32.0, 32.0] }))
+        .map_err(|e| e.to_string())?;
+    donor.execute("project.save", json!({ "path": donor_path })).map_err(|e| e.to_string())?;
+    assert_eq!(donor.document().image_assets.len(), 1);
+
+    // Target session with zero image assets.
+    let mut s = Session::from_document({
+        let mut d = ProjectDocument::new("Target").map_err(|e| e.to_string())?;
+        d.add_data_sheet(col_sheet("t-col", "Target Data", &[("A", &[10.0, 20.0, 30.0]), ("B", &[40.0, 50.0, 60.0])])).map_err(|e| e.to_string())?;
+        d
+    });
+    let mut covered = BTreeSet::new();
+    execute_and_verify_undo_invariants(
+        &mut s,
+        &mut covered,
+        "sheet.clonePipeline",
+        json!({ "donor_path": donor_path, "sheet_id": "d-col", "prefix": "ext-clone-" }),
+    )?;
+    execute_and_verify_undo_invariants(
+        &mut s,
+        &mut covered,
+        "sheet.applyPipeline",
+        json!({ "donor_path": donor_path, "donor_sheet_id": "d-col", "sheet_id": "t-col", "prefix": "ext-apply-" }),
+    )?;
     Ok(())
 }
 
@@ -739,6 +803,8 @@ proptest! {
             .map_err(|e| TestCaseError::fail(e.to_string()))?;
         s.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "rf", "kind": "column" }))
             .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        // Reset history so the session starts clean at undo_depth == 0 matching the model stacks.
+        let mut s = Session::from_document(s.into_document());
         s.execute("project.save", json!({ "path": save_path }))
             .map_err(|e| TestCaseError::fail(e.to_string()))?;
 

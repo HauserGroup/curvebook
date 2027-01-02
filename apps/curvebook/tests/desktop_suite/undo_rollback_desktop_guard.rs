@@ -87,10 +87,7 @@ fn desktop_cut_failure_preserves_cells_and_discontiguous_cut_is_single_undo_step
         let win = rt_fail.window_mut(wid).expect("window");
         win.app_mut().nav.welcome.open = false;
         win.app_mut().egui_views.launcher_open = false;
-        win.app_mut().grid.set_selected_coords_for_sheet(
-            &SheetId::new("col-cut"),
-            vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(1, 0, 0)],
-        );
+        win.app_mut().grid.set_selected_coords_for_sheet(&SheetId::new("col-cut"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(1, 0, 0)]);
     }
     let before_doc = rt_fail.window(wid).expect("window").app().document().clone();
     let before_undo = rt_fail.window(wid).expect("window").app().session().undo_depth();
@@ -122,10 +119,9 @@ fn desktop_cut_failure_preserves_cells_and_discontiguous_cut_is_single_undo_step
         let win = rt_ok.window_mut(wid2).expect("window");
         win.app_mut().nav.welcome.open = false;
         win.app_mut().egui_views.launcher_open = false;
-        win.app_mut().grid.set_selected_coords_for_sheet(
-            &SheetId::new("col-cut-multi"),
-            vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 0, 0)],
-        );
+        win.app_mut()
+            .grid
+            .set_selected_coords_for_sheet(&SheetId::new("col-cut-multi"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 0, 0)]);
     }
     let before_multi = rt_ok.window(wid2).expect("window").app().document().clone();
     let undo_0 = rt_ok.window(wid2).expect("window").app().session().undo_depth();

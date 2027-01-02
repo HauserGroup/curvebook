@@ -486,6 +486,7 @@ impl UiApp {
             cv.direct_label_drag = None;
             cv.dragging_user_guide = None;
             cv.annotation_drag_preview = None;
+            cv.active_nudge = None;
             // Clear index-based canvas selection on undo/redo/restore so reordering objects never
             // leaves a different object selected (`CB-1846`).
             cv.selected_panel_index = None;
@@ -502,6 +503,8 @@ impl UiApp {
         self.grid.row_titles_collapsed_override = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
         self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
+        self.egui_views.trailing_studio.buffered = Default::default();
+        self.egui_views.trailing_studio.layout.panel_size_draft = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();
     }

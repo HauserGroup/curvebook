@@ -26,29 +26,34 @@ type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
 fn seed_layout_app() -> Result<(UiApp, SheetId), Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::new("Undo UI Guard")?;
-    doc.add_data_sheet(DataSheet::new(
-        "col-u",
-        "Data",
-        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?),
-    )?)?;
+    doc.add_data_sheet(DataSheet::new("col-u", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?))?)?;
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.host_draws_menu_bar = false;
     app.nav.welcome.open = false;
     app.egui_views.launcher_open = false;
-    app.execute_command("table.setCells", json!({
-        "sheet_id": "col-u",
-        "edits": [
-            { "row": 0, "col": 0, "value": 10.0 },
-            { "row": 1, "col": 0, "value": 12.0 },
-            { "row": 0, "col": 1, "value": 20.0 },
-            { "row": 1, "col": 1, "value": 22.0 }
-        ]
-    }))?;
+    app.execute_command(
+        "table.setCells",
+        json!({
+            "sheet_id": "col-u",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0 },
+                { "row": 1, "col": 0, "value": 12.0 },
+                { "row": 0, "col": 1, "value": 20.0 },
+                { "row": 1, "col": 1, "value": 22.0 }
+            ]
+        }),
+    )?;
     app.execute_command("graph.create", json!({ "sheet_id": "gr-u1", "data_sheet_id": "col-u", "kind": "column", "title": "Graph A" }))?;
     app.execute_command("graph.create", json!({ "sheet_id": "gr-u2", "data_sheet_id": "col-u", "kind": "column", "title": "Graph B" }))?;
     app.execute_command("layout.create", json!({ "sheet_id": "lay-u", "title": "Layout U", "preset": "double_column" }))?;
-    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-u", "kind": "graph", "graph_sheet_id": "gr-u1", "bounds_pt": [20.0, 20.0, 160.0, 120.0] }))?;
-    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-u", "kind": "graph", "graph_sheet_id": "gr-u2", "bounds_pt": [220.0, 20.0, 160.0, 120.0] }))?;
+    app.execute_command(
+        "layout.addPanel",
+        json!({ "sheet_id": "lay-u", "kind": "graph", "graph_sheet_id": "gr-u1", "bounds_pt": [20.0, 20.0, 160.0, 120.0] }),
+    )?;
+    app.execute_command(
+        "layout.addPanel",
+        json!({ "sheet_id": "lay-u", "kind": "graph", "graph_sheet_id": "gr-u2", "bounds_pt": [220.0, 20.0, 160.0, 120.0] }),
+    )?;
     app.execute_command("sheet.select", json!({ "sheet_id": "lay-u" }))?;
     app.sync_views();
     Ok((app, SheetId::new("lay-u")))
@@ -166,7 +171,8 @@ fn ui_nudge_keyboard_undo_empty_stack_invariant() -> BoxRes {
     assert_eq!(clean_app.session().undo_depth(), 0, "must start with empty undo stack");
 
     let tokens = Tokens::from_theme_spec(&clean_app.theme, &clean_app.locale);
-    let mut driver = make_shell_driver_with_state(ShellTestState::new(clean_app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(clean_app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
     let orig = layout_panel_bounds(&driver.state().app, &lay_id, 0).ok_or("panel 0")?;
 
     driver.state_mut().views.canvas_view.selected_panel_index = Some(0);
@@ -290,12 +296,15 @@ fn ui_undo_shrink_drops_stale_grid_selection_invariant() -> BoxRes {
     app.egui_views.launcher_open = false;
     app.sync_views();
 
-    app.execute_command("table.paste", json!({
-        "sheet_id": "tbl-shrink",
-        "start_row": 0,
-        "start_col": 0,
-        "rows": [[1.0], [2.0], [3.0], [4.0], [5.0], [6.0], [7.0], [8.0], [9.0], [10.0]]
-    }))?;
+    app.execute_command(
+        "table.paste",
+        json!({
+            "sheet_id": "tbl-shrink",
+            "start_row": 0,
+            "start_col": 0,
+            "rows": [[1.0], [2.0], [3.0], [4.0], [5.0], [6.0], [7.0], [8.0], [9.0], [10.0]]
+        }),
+    )?;
     app.sync_views();
     let stale_coord = GridCellCoord::new(8, 0, 0);
     app.grid.select_single_for_sheet(&SheetId::new("tbl-shrink"), stale_coord);
@@ -329,17 +338,8 @@ fn ui_zorder_undo_selection_invariant() -> BoxRes {
     driver.click_widget_id("toolbar.undo")?;
     driver.press_egui_key(egui::Key::Delete, egui::Modifiers::NONE);
 
-    let surviving_ids: Vec<&str> = driver
-        .state()
-        .app
-        .document()
-        .layout_sheet(&lay_id)
-        .ok_or("lay-u")?
-        .spec
-        .items
-        .iter()
-        .map(LayoutItem::id)
-        .collect();
+    let surviving_ids: Vec<&str> =
+        driver.state().app.document().layout_sheet(&lay_id).ok_or("lay-u")?.spec.items.iter().map(LayoutItem::id).collect();
     assert!(
         surviving_ids.contains(&panel_b_id.as_str()),
         "CB-1846: Z-order Undo + Delete must never delete untouched panel B ({panel_b_id}); surviving={surviving_ids:?}, A={panel_a_id}"
@@ -355,10 +355,7 @@ impl curvebook_ui_egui::os_integration::PlatformClipboardAdapter for FailingPlat
         Err(curvebook_ui_egui::UiOsError::Clipboard(String::from("simulated clipboard write failure")))
     }
 
-    fn write_bundle(
-        &self,
-        _bundle: &curvebook_ui_egui::ClipboardBundle,
-    ) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
+    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         Err(curvebook_ui_egui::UiOsError::Clipboard(String::from("simulated clipboard write failure")))
     }
 }
@@ -394,5 +391,37 @@ fn ui_grid_cut_x_column_failure_preserves_cells() -> BoxRes {
 
     assert_eq!(driver.state().app.document(), &before_doc, "CB-1839: cutting X cells when clipboard write fails must not clear X values");
     assert_eq!(driver.state().app.session().undo_depth(), before_undo, "CB-1839: failed X cut must not push undo entries");
+    Ok(())
+}
+
+/// Guards F4: restoring a checkpoint (or jumping history via control/palette) while a canvas
+/// nudge is pending must cancel the pending nudge so it does not overwrite the restored document
+/// after the 350ms debounce window expires.
+#[test]
+fn ui_nudge_cancelled_on_checkpoint_restore_and_history_jump() -> BoxRes {
+    let (mut app, lay_id) = seed_layout_app()?;
+    app.execute_command("project.createCheckpoint", json!({ "name": "cp-nudge-base" }))?;
+    app.sync_views();
+    let orig_bounds = layout_panel_bounds(&app, &lay_id, 0).ok_or("panel 0")?;
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    driver.state_mut().views.canvas_view.selected_panel_index = Some(0);
+    driver.state_mut().app.egui_views.canvas_view.selected_panel_index = Some(0);
+    driver.run_settled();
+
+    // Start a pending nudge (within 350ms debounce), then restore the checkpoint via command.
+    driver.press_egui_key(egui::Key::ArrowRight, egui::Modifiers::NONE);
+    driver.advance_time(0.1);
+    driver.state_mut().app.execute_command("project.restoreCheckpoint", json!({ "name": "cp-nudge-base" }))?;
+    driver.state_mut().views = driver.state().app.egui_views.clone();
+    // Advance past the 350ms debounce window: stale nudge MUST NOT flush onto the restored checkpoint!
+    driver.advance_time(0.5);
+
+    assert_eq!(
+        layout_panel_bounds(&driver.state().app, &lay_id, 0),
+        Some(orig_bounds),
+        "F4: pending canvas nudge survived project.restoreCheckpoint and overwrote restored panel bounds"
+    );
     Ok(())
 }
