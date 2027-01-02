@@ -64,7 +64,7 @@
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
           <h1 id="page-title">Empirical specification of .prism and .pzfx files</h1>
-          <p class="lead">Neither <code>.prism</code> nor <code>.pzfx</code> files come with a published schema. This clean-room technical reference documents every structural fact that CurveBook relies on, and says which parts are still unknown. All observations come from public standards and from public, openly licensed files.</p>
+          <p class="lead">Neither <code>.prism</code> nor <code>.pzfx</code> files come with a published schema. This clean-room technical reference documents every structural fact that CurveBook relies on, and says which parts are still unknown. All observations come from public standards and from publicly archived files.</p>
           <ul>
             <li><strong>Part 1, <code>.prism</code>:</strong> 983 archives from Zenodo (versions v10 and v11), with corrections from 3,774 distinct archives on Zenodo and PubMed Central.</li>
             <li><strong>Part 2, <code>.pzfx</code>:</strong> 10,156 distinct files from 1,261 articles or data deposits on Zenodo and PubMed Central: 8,664 XML files and 1,492 older binary files. Identical copies count once.</li>
@@ -317,7 +317,7 @@
           <p>Counts in Part 2 are given as occurrences, files, and sources. A source is one article, or one data deposit that could not be linked to an article. Statements marked <strong>inferred</strong> fit the files but are not proven by them.</p>
 
           <h3 id="pzfx-detect">Choose the reader from the first bytes</h3>
-          <p>The file name is not enough. Of the files named <code>.pzfx</code>, 1,489 (15%) are the older binary format, and two XML files carry the name <code>.prism</code>.</p>
+          <p>The file name is not enough. Of the files named <code>.pzfx</code>, 1,489 (15%) are the older binary format (3 more carry another name), and two XML files carry the name <code>.prism</code>. The table below also lists 14 non-<code>.pzfx</code> files found under that name.</p>
           <div class="table-wrap">
             <table>
               <thead>
@@ -734,8 +734,8 @@ tag &amp; 0x4000   closes the group with the same number (tag &amp; 0x0FFF)</cod
                 <tr>
                   <th scope="row"><code>0x0F</code></th>
                   <td>Column, inside a table group</td>
-                  <td></td>
-                  <td></td>
+                  <td>—</td>
+                  <td>—</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>0x39</code></th>
