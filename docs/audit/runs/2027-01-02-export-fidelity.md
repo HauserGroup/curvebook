@@ -1,7 +1,7 @@
 # 2027-01-02 · export-fidelity · full scope
 
-**Now:** complete · updated 15:02:00 CET\
-**So far:** 19 of 19 historical regressions evidenced · 3 new P2 findings found and fixed (7 total across 2027-01-01 and 2027-01-02)\
+**Now:** complete · updated 16:38:00 CET\
+**So far:** 19 of 19 historical regressions evidenced · 8 new findings found and fixed (R1–R4 + strictly blind search B1–B4; 12 total across 2027-01-01 and 2027-01-02)\
 **Decisions for you:** none
 
 ## Log
@@ -26,6 +26,9 @@
   - `cargo test --offline --locked -p curvebook-ui-egui --lib control_io::export_clipboard::`: `4 passed; 0 failed; finished in 0.01s`.
   - `cargo test --offline --locked -p curvebook-ui-egui --lib app_modals::print::`: `2 passed; 0 failed; finished in 0.14s`.
   - `cargo test --offline --locked -p curvebook-ui-egui --lib executors::clipboard::`: `6 passed; 0 failed; finished in 0.00s`.
+- 16:21:57 Fixed `R4` (per-page PDF `/TrimBox` and `/BleedBox` for mixed-size multi-page print jobs in `crates/pdf/src/writer/mod.rs` and `crates/ui-state/src/print_job.rs`). `curvebook-pdf` reported `60 passed; 0 failed; finished in 0.60s`; `curvebook-ui-state --lib print` reported `5 passed; 0 failed; finished in 0.01s`.
+- 16:22:41 Fresh strictly blind searcher (read-only, no git history or audit logs) inspected all production export surfaces and reported 4 concrete findings (`B1`–`B4`).
+- 16:37:24 Fixed all 4 blind-search findings (`B1`–`B4`) with regression tests: `curvebook-tools --lib` (`36 passed; 0 failed`), `curvebook-format-xlsx --lib pptx` (`1 passed; 0 failed`), `curvebook-engine --test core_suite export_fidelity_` (`24 passed; 0 failed; finished in 2.01s`), `curvebook-ui-os --lib os_integration` (`32 passed; 0 failed`), `curvebook-ui-state --lib print` (`5 passed; 0 failed`), `curvebook-ui-egui --lib executors::clipboard::` (`6 passed; 0 failed`), and `cargo clippy --locked --all-targets -- -D warnings` (0 warnings).
 
 ## Findings
 
@@ -39,18 +42,38 @@ P2. `compile_visual_scene_for_export_with_options` (`crates/engine/src/services/
 
 ### R3: Clipboard bitmap flavors omit precise/supersampled rasterization
 
-P2. `ClipboardBundle::from_scene_with_flavors` (`crates/ui-os/src/os_integration/clipboard/bundle.rs`) called `render_scene(scene, target)` (`RenderOptions::default()`, `precise: false, supersample: false`), diverging from file PNG/TIFF (`raster.rs`), OOXML (`ooxml.rs`), and `render.preview` (`export_clipboard.rs`), all of which use `precise: true, supersample: true`. Clipboard PNG/TIFF/HTML bitmaps therefore lost precise pixel-aligned strokes and supersampled hairlines. Fixed. Clipboard rasterization now uses `render_scene_with_options` with `precise: true, supersample: true`, guarded by `clipboard_bundle_png_matches_precise_supersampled_file_raster`.
+P2. `ClipboardBundle::from_scene_with_flavors` (`crates/ui-os/src/os_integration/clipboard/bundle.rs`) called `render_scene(scene, target)` (`RenderOptions::default()`, `precise: false, supersample: false`), diverging from file PNG/TIFF (`raster.rs`), OOXML (`ooxml.rs`), and `render.preview` (`export_clipboard.rs`), all of which use `precise: true, supersample: true`. Clipboard PNG/TIFF/HTML bitmaps therefore lost precise pixel-aligned strokes and supersampled hairlines. Fixed. Clipboard rasterization now uses `render_scene_with_options_and_typography` with `precise: true, supersample: true`, guarded by `clipboard_bundle_png_matches_precise_supersampled_file_raster`.
+
+### R4: Mixed-size multi-page print jobs omit `/TrimBox` and `/BleedBox`
+
+P2. `compute_uniform_pdf_boxes` in `crates/ui-state/src/print_job.rs` returned `(None, None)` whenever pages had different dimensions, even when `crop_marks: true`. Fixed. Added optional per-page `page_trim_pts` and `page_bleed_pts` to `PdfExportOptions` (`crates/pdf/src/writer/mod.rs`) and replaced `compute_uniform_pdf_boxes` with `compute_page_pdf_boxes` so every page in a mixed-size multi-page print job receives accurate `/TrimBox` and `/BleedBox`, guarded by `mixed_size_multipage_spool_pdf_emits_per_page_trim_and_bleed_boxes`.
+
+### B1: Multi-tab `ResultSheet` single-tab CSV/TSV export silently drops tabs 2..N (blind search)
+
+P2. `export_csv_artifact` (`crates/engine/src/services/export/tabular.rs`) exported only `rs.tabs.first()` when `tidy: false`, `tab_id: None`, `tab_index: None`, and `rs.tabs.len() > 1`, emitting zero warnings and permitting `--strict`. Fixed. Now emits a `result_tabs_omitted` error-severity warning naming every omitted tab (and refuses under `--strict`), guarded by `export_fidelity_multitab_result_single_tab_csv_warns_and_refuses_strict`.
+
+### B2: Grid range clipboard copy corrupts ambiguous text and excluded cells on paste round-trip (blind search)
+
+P2. `ClipboardBundle::tsv_from_datasheet_range` (`crates/ui-os/src/os_integration/clipboard/bundle.rs`) and `format_cell_tsv_token` (`crates/tools/src/grid/clipboard.rs`) did not quote ambiguous active text (`NA`, `foo*`, `123`), encode excluded text with `[excluded]:...`, escape active `[excluded]:`/`123*` text with `[text]:...`, or mark excluded empty cells (`*`). Fixed. Exposed `format_cell_grid_delimited` in `curvebook-format-core` / `curvebook-format` (sharing `CsvStreamWriter::write_cell`), routed `tsv_from_datasheet_range` through it, and updated `format_cell_tsv_token` to match, guarded by `export_fidelity_clipboard_tsv_grid_roundtrips_ambiguous_and_excluded_cells` and `excluded_cell_with_quotes_or_newlines_quotes_after_asterisk`.
+
+### B3: Figure clipboard export silently drops warnings/fallbacks and reports requested DPI when capped (blind search)
+
+P2. `ClipboardBundle::from_scene_with_flavors` (`crates/ui-os/src/os_integration/clipboard/bundle.rs`) dropped `scene.warnings`, font fallbacks, EMF translucent-fill flattening, and DPI-capping warnings, and `copy_figure_sheet_bundle_dpi` (`crates/ui-egui/src/interaction/keyboard.rs`) reported requested `effective_dpi` instead of actual `bundle.dpi`. Fixed. Added `ClipboardBundle::warnings` collecting scene, font-fallback, EMF-flattening, and DPI-cap warnings, and updated `keyboard.rs` to report `bundle.dpi` and `bundle.warnings`, guarded by `clipboard_bundle_preserves_scene_emf_and_dpi_cap_warnings`.
+
+### B4: Silent drops in `.docx` auto-methods, `.pptx` alt-text, and `CapToLimits` raster exports (blind search)
+
+P2. (1) `export_docx_artifact_with_typography` (`crates/engine/src/services/export/ooxml.rs`) silently skipped `ResultStatus::Failed` sheets during auto-methods selection and omitted `pending_result_sheet_warning` for `ResultStatus::Dirty` sheets included via `methods_target_ids`. (2) `write_picture_shape` (`crates/format-xlsx/src/ooxml/pptx.rs`) ignored `slide.figure.description` and hardcoded `descr` to `display_name`. (3) `export_raster_artifact` (`crates/engine/src/services/export/raster.rs`) silently downscaled oversized `CapToLimits` requests without warning. Fixed all three, guarded by `export_fidelity_docx_methods_warns_on_omitted_failed_and_pending_dirty_results` and `export_fidelity_pptx_preserves_figure_description_and_capped_raster_warns`.
 
 ## Final report
 
 ```text
 IMPROVEMENT RUN 2027-01-02 · class export-fidelity (full scope)
-Result: All 19/19 historical regressions evidenced, 24-family × 7-backend matrix implemented and passing, and 3 new P2 defects (R1–R3) found and fixed across independent blind audit and clipboard/print verification. Class promoted to `guarded` in docs/audit/classes.md.
-Guard: export_fidelity_ (20 engine tests across fidelity, fidelity_families, fidelity_strokes in 1.58s), format interchange matrix (16 archetype/format combinations in 0.01s), CLI/MCP/desktop parity suites, and ui-os clipboard parity test.
+Result: All 19/19 historical regressions evidenced, 24-family × 7-backend matrix implemented and passing, and 8 new P2 defects (R1–R4 + strictly blind search B1–B4) found and fixed. Class promoted to `guarded` in docs/audit/classes.md.
+Guard: export_fidelity_ (24 engine tests across fidelity, fidelity_families, fidelity_strokes in 2.01s), format interchange matrix (16 archetype/format combinations in 0.01s), CLI/MCP/desktop parity suites, ui-os clipboard parity & warning tests, and ui-state per-page PDF print-box test.
 Proof on old code: 19 of 19 known bugs caught (including CB-1757 at ba7c061d6: 0 passed, 1 failed in 0.10s on 64 MiB DOM budget).
-Found today: 3 P2 (R1–R3) · fixed 3 · left 0. (Combined with 2027-01-01 F1–F4: 7 P2 found, 7 fixed.)
-Blind search: Independent read-only audit found R1 and R2 and verified AGENTS.md compliance; Track B audit found R3.
-Checks: cargo xtask ci policy and cargo xtask ci quick verified on the merged branch. Live OS pasteboard/printer-queue hardware calls are not runnable on headless Linux (automated print/clipboard suites: 47/47 passed).
+Found today: 8 P2 (R1–R4, B1–B4) · fixed 8 · left 0. (Combined with 2027-01-01 F1–F4: 12 P2 found, 12 fixed.)
+Blind search: Independent read-only audit found R1 and R2; Track B audit found R3 and R4; strictly blind searcher found B1–B4. All 8 fixed and regression-tested.
+Checks: Hosted CI 11/11 passed on 006c5f076; follow-up R4 + B1–B4 verified via cargo fmt, clippy -D warnings (0 warnings), and all affected crate test suites. Live OS pasteboard/printer-queue hardware calls are not runnable on headless Linux (automated print/clipboard suites: 49/49 passed).
 Pull request: https://github.com/HauserGroup/curvebook/pull/877.
 Decisions for you: none.
 ```

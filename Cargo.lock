@@ -1452,6 +1452,7 @@ dependencies = [
  "curvebook-platform",
  "curvebook-render",
  "curvebook-svg",
+ "curvebook-text",
  "curvebook-ui-os",
  "serde",
  "serde_json",

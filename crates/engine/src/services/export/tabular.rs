@@ -126,6 +126,7 @@ pub(super) fn export_csv_artifact(
                 return Err(EngineError::with_code(ErrorCode::BadInput, "`excluded_mode` applies only to data sheets, not result sheets")
                     .with_details(serde_json::json!({ "pointer": "/excluded_mode", "sheet_id": rs.id.as_str() })));
             }
+            let mut omitted_tabs_warning = None;
             let (text, raw_warnings) = if tidy {
                 try_export_result_sheet_tidy_csv_with_warnings(rs, options)?
             } else if let Some(tid) = tab_id {
@@ -139,11 +140,27 @@ pub(super) fn export_csv_artifact(
                 })?;
                 try_export_result_tab_csv_with_warnings(rs, tab, options)?
             } else if let Some(first_tab) = rs.tabs.first() {
+                if rs.tabs.len() > 1 {
+                    let omitted: Vec<&str> = rs.tabs.iter().skip(1).map(|t| t.title.as_str()).collect();
+                    omitted_tabs_warning = Some(curvebook_chart::ChartWarning::new(
+                        "result_tabs_omitted",
+                        format!(
+                            "single-tab export of result sheet `{}` exported only `{}` and omitted {} additional tab(s): {}; use tidy export or specify `tab_id`/`tab_index`",
+                            rs.id.as_str(),
+                            first_tab.title,
+                            omitted.len(),
+                            omitted.join(", ")
+                        ),
+                    ));
+                }
                 try_export_result_tab_csv_with_warnings(rs, first_tab, options)?
             } else {
                 try_export_result_sheet_tidy_csv_with_warnings(rs, options)?
             };
             let mut warnings: Vec<_> = raw_warnings.into_iter().map(|msg| super::imported_result_warning(rs, msg)).collect();
+            if let Some(w) = omitted_tabs_warning {
+                warnings.push(w);
+            }
             if let Some(w) = pending_result_sheet_warning(rs) {
                 warnings.push(w);
             }

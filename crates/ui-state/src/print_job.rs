@@ -72,7 +72,7 @@ impl PrintJobSpec {
         }
 
         let page_sizes_pt: Vec<(f64, f64)> = pages.iter().map(|p| (p.width_pt, p.height_pt)).collect();
-        let (trim_pt, bleed_pt) = compute_uniform_pdf_boxes(&trim_sizes, outer_margin, effective_bleed_pt, self.crop_marks);
+        let (page_trim_pts, page_bleed_pts) = compute_page_pdf_boxes(&trim_sizes, outer_margin, effective_bleed_pt, self.crop_marks);
         let title = self.title.clone().or_else(|| Some(session.document().title.clone()));
         let pdf_opts = PdfExportOptions {
             color_space: self.color_space,
@@ -80,8 +80,8 @@ impl PrintJobSpec {
             title,
             creator: String::from("CurveBook Print Spooler"),
             outline_text: false,
-            trim_pt,
-            bleed_pt,
+            page_trim_pts,
+            page_bleed_pts,
             ..PdfExportOptions::default()
         };
         let pdf_bytes = render_pdf_pages(&pages, &pdf_opts).map_err(|err| format!("print PDF spool failed: {err}"))?;
@@ -275,30 +275,32 @@ fn push_corner_crop_marks(primitives: &mut Vec<ScenePrimitive>, margin_pt: f64, 
     }
 }
 
-fn compute_uniform_pdf_boxes(trim_sizes: &[(f64, f64)], outer_margin: f64, bleed_pt: f64, crop_marks: bool) -> (Option<RectPt>, Option<RectPt>) {
-    if !crop_marks && bleed_pt <= 0.0 {
+type PerPageBoxes = (Option<Vec<Option<RectPt>>>, Option<Vec<Option<RectPt>>>);
+
+fn compute_page_pdf_boxes(trim_sizes: &[(f64, f64)], outer_margin: f64, bleed_pt: f64, crop_marks: bool) -> PerPageBoxes {
+    if (!crop_marks && bleed_pt <= 0.0) || trim_sizes.is_empty() {
         return (None, None);
     }
-    let Some(&(first_w, first_h)) = trim_sizes.first() else {
-        return (None, None);
-    };
-    let all_same = trim_sizes.iter().all(|&(w, h)| (w - first_w).abs() < 1e-6 && (h - first_h).abs() < 1e-6);
-    if !all_same {
-        return (None, None);
+    let mut trims = Vec::with_capacity(trim_sizes.len());
+    let mut bleeds = Vec::with_capacity(trim_sizes.len());
+    for &(w, h) in trim_sizes {
+        let trim_box = RectPt::new(outer_margin, outer_margin, w, h);
+        let bleed_box = if bleed_pt > 0.0 {
+            let inset = (outer_margin - bleed_pt).max(0.0);
+            RectPt::new(inset, inset, w + 2.0 * bleed_pt, h + 2.0 * bleed_pt)
+        } else {
+            trim_box
+        };
+        trims.push(Some(trim_box));
+        bleeds.push(Some(bleed_box));
     }
-    let trim_box = RectPt::new(outer_margin, outer_margin, first_w, first_h);
-    let bleed_box = if bleed_pt > 0.0 {
-        let inset = (outer_margin - bleed_pt).max(0.0);
-        RectPt::new(inset, inset, first_w + 2.0 * bleed_pt, first_h + 2.0 * bleed_pt)
-    } else {
-        trim_box
-    };
-    (Some(trim_box), Some(bleed_box))
+    (Some(trims), Some(bleeds))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use curvebook_doc::{LayoutSheet, LayoutSpec, PhysicalUnit};
     use serde_json::json;
 
     #[test]
@@ -314,5 +316,29 @@ mod tests {
         let out_stale = stale_bleed.spool_pdf(&sess).expect("spool stale");
         assert_eq!(out_stale.page_sizes_pt, out_clean.page_sizes_pt, "bleed_pt must not expand page when crop_marks=false");
         assert!(!String::from_utf8_lossy(&out_stale.pdf_bytes).contains("/BleedBox"));
+    }
+
+    #[test]
+    fn mixed_size_multipage_spool_pdf_emits_per_page_trim_and_bleed_boxes() {
+        let mut doc = ProjectDocument::default();
+        let small = LayoutSpec { width: 200.0, height: 150.0, unit: PhysicalUnit::Points, ..LayoutSpec::default() };
+        let large = LayoutSpec { width: 400.0, height: 300.0, unit: PhysicalUnit::Points, ..LayoutSpec::default() };
+        doc.add_layout_sheet(LayoutSheet::new("lay-small", "Small", small).expect("small")).expect("add small");
+        doc.add_layout_sheet(LayoutSheet::new("lay-large", "Large", large).expect("large")).expect("add large");
+        let sess = Session::from_document(doc);
+
+        let spec = PrintJobSpec { sheet_ids: vec![SheetId::new("lay-small"), SheetId::new("lay-large")], ..PrintJobSpec::publication_100_percent() }
+            .with_crop_and_bleed(9.0);
+        let out = spec.spool_pdf(&sess).expect("spool mixed-size pdf");
+        assert_eq!(out.page_count, 2);
+
+        // outer_margin = max(18.0, 9.0 + 4.0) = 18.0; bleed inset = 18.0 - 9.0 = 9.0.
+        // Page 1 (200x150): MediaBox 236x186, TrimBox [18 18 218 168], BleedBox [9 9 227 177].
+        // Page 2 (400x300): MediaBox 436x336, TrimBox [18 18 418 318], BleedBox [9 9 427 327].
+        let pdf_text = String::from_utf8_lossy(&out.pdf_bytes);
+        assert!(pdf_text.contains("/TrimBox [18.000 18.000 218.000 168.000]"), "missing page 1 TrimBox in PDF");
+        assert!(pdf_text.contains("/BleedBox [9.000 9.000 227.000 177.000]"), "missing page 1 BleedBox in PDF");
+        assert!(pdf_text.contains("/TrimBox [18.000 18.000 418.000 318.000]"), "missing page 2 TrimBox in PDF");
+        assert!(pdf_text.contains("/BleedBox [9.000 9.000 427.000 327.000]"), "missing page 2 BleedBox in PDF");
     }
 }

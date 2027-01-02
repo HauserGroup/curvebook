@@ -1,10 +1,13 @@
-use curvebook_chart::ChartScene;
+use curvebook_chart::{ChartScene, ScenePrimitive};
 use curvebook_doc::{DataSheet, SheetCellRange, SheetId};
 use curvebook_engine::Session;
-use curvebook_format::{CsvOptions, export_datasheet_to_csv, format_cell_token, write_delimited_records};
-use curvebook_pdf::{PdfExportOptions, render_pdf};
-use curvebook_render::{RenderOptions, RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_tiff, render_scene_with_options};
-use curvebook_svg::{SvgExportOptions, render_svg};
+use curvebook_format::{CsvOptions, export_datasheet_to_csv, format_cell_grid_delimited};
+use curvebook_pdf::{PdfExportOptions, render_pdf_with_typography};
+use curvebook_render::{
+    RenderOptions, RenderTargetSpec, TiffCompression, encode_emf_with_typography, encode_png, encode_tiff, render_scene_with_options_and_typography,
+};
+use curvebook_svg::{SvgExportOptions, render_svg_with_typography};
+use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
 use serde::{Deserialize, Serialize};
 
 const MIN_DPI: u16 = 72;
@@ -29,6 +32,9 @@ pub struct ClipboardBundle {
     pub width_px: u32,
     pub height_px: u32,
     pub dpi: u16,
+    /// Fidelity warnings collected during compilation and clipboard encoding (scene warnings, font fallbacks, EMF flattening, DPI capping).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Flavor selection for [`ClipboardBundle::from_scene_with_flavors`] and
@@ -99,23 +105,40 @@ impl ClipboardBundle {
         let width_px = target.width_px;
         let height_px = target.height_px;
         let effective_dpi = target.dpi;
+        let typography = ExportTypography::global_default();
+        let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+        let mut warnings: Vec<String> = scene.warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
+
+        if effective_dpi < dpi {
+            warnings.push(format!(
+                "clipboard_dpi_capped: requested {dpi} DPI was capped to {effective_dpi} DPI ({width_px}x{height_px} px) to stay within raster limits"
+            ));
+        }
 
         let pdf_bytes = if flavors.pdf {
             let pdf_opts = PdfExportOptions { title: Some(scene.title.clone()), ..PdfExportOptions::default() };
-            render_pdf(scene, &pdf_opts).map_err(|err| format!("clipboard PDF encode failed: {err}"))?
+            render_pdf_with_typography(scene, &pdf_opts, typography, Some(&mut fallbacks))
+                .map_err(|err| format!("clipboard PDF encode failed: {err}"))?
         } else {
             Vec::new()
         };
         let svg = if flavors.svg {
-            render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?
+            render_svg_with_typography(scene, &SvgExportOptions::default(), typography, Some(&mut fallbacks))
+                .map_err(|err| format!("clipboard SVG encode failed: {err}"))?
         } else {
             String::new()
         };
         let need_raster = flavors.png || flavors.tiff || flavors.html;
         let raster = if need_raster {
             Some(
-                render_scene_with_options(scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
-                    .map_err(|err| format!("clipboard raster render failed: {err}"))?,
+                render_scene_with_options_and_typography(
+                    scene,
+                    target,
+                    RenderOptions { precise: true, supersample: true, ..RenderOptions::default() },
+                    typography,
+                    Some(&mut fallbacks),
+                )
+                .map_err(|err| format!("clipboard raster render failed: {err}"))?,
             )
         } else {
             None
@@ -138,14 +161,54 @@ impl ClipboardBundle {
             } else if flavors.svg {
                 build_html_clipboard_wrapper(&scene.title, &raw_png_bytes, &svg, scene.width_pt, scene.height_pt)
             } else {
-                let svg_for_html = render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?;
+                let svg_for_html = render_svg_with_typography(scene, &SvgExportOptions::default(), typography, Some(&mut fallbacks))
+                    .map_err(|err| format!("clipboard SVG encode failed: {err}"))?;
                 build_html_clipboard_wrapper(&scene.title, &raw_png_bytes, &svg_for_html, scene.width_pt, scene.height_pt)
             }
         } else {
             String::new()
         };
         let png_bytes = if flavors.png { raw_png_bytes } else { Vec::new() };
-        let emf_bytes = if flavors.emf { Some(encode_emf(scene).map_err(|err| format!("clipboard EMF encode failed: {err}"))?) } else { None };
+        let emf_bytes = if flavors.emf {
+            let has_translucent = scene.primitives.iter().any(|p| match p {
+                ScenePrimitive::Path { fill, stroke, .. } => {
+                    fill.as_ref().is_some_and(|f| f.color.a > 0 && f.color.a < 255)
+                        || stroke.as_ref().is_some_and(|s| s.color.a > 0 && s.color.a < 255)
+                }
+                ScenePrimitive::Text(t) => t.color.a > 0 && t.color.a < 255,
+                _ => false,
+            });
+            if has_translucent {
+                warnings
+                    .push(String::from("emf_translucent_fill_flattened: EMF vector clipboard flavor flattens translucent fills, strokes, and text"));
+            }
+            Some(encode_emf_with_typography(scene, typography, Some(&mut fallbacks)).map_err(|err| format!("clipboard EMF encode failed: {err}"))?)
+        } else {
+            None
+        };
+
+        for ev in &fallbacks {
+            let entry = match &ev.source {
+                FontFallbackSource::MissingExportFont => {
+                    format!("missing_export_font: no bundled export font available for {} character(s)", ev.char_count)
+                }
+                FontFallbackSource::RuntimeFontsDir { face_name } => {
+                    format!("font_fallback_runtime_dir: fell back to runtime font '{face_name}' for {} character(s)", ev.char_count)
+                }
+                FontFallbackSource::HostSystemFont { face_name } => {
+                    format!("font_fallback_host_system: fell back to host system font '{face_name}' for {} character(s)", ev.char_count)
+                }
+                FontFallbackSource::CleanroomStrokeOutline => {
+                    format!("font_fallback_cleanroom_outline: fell back to cleanroom stroke outlines for {} character(s)", ev.char_count)
+                }
+                FontFallbackSource::RejectedEmbeddedFont => {
+                    String::from("rejected_embedded_font: embedded font could not be read; clipboard export used fallback fonts")
+                }
+            };
+            if !warnings.contains(&entry) {
+                warnings.push(entry);
+            }
+        }
 
         Ok(Self {
             pdf_bytes,
@@ -159,6 +222,7 @@ impl ClipboardBundle {
             width_px,
             height_px,
             dpi: effective_dpi,
+            warnings,
         })
     }
 
@@ -206,7 +270,8 @@ impl ClipboardBundle {
         export_datasheet_to_csv(sheet, &opts).map_err(|err| err.to_string())
     }
 
-    /// Format a rectangular [`SheetCellRange`] of `sheet` as TSV text preserving `*` exclusions and locale decimals.
+    /// Format a rectangular [`SheetCellRange`] of `sheet` as TSV text preserving `*` exclusions,
+    /// ambiguous active text, and locale decimals.
     #[must_use]
     pub fn tsv_from_datasheet_range(sheet: &DataSheet, range: SheetCellRange, decimal_separator: char) -> String {
         let grid = sheet.extract_cell_grid(range);
@@ -214,8 +279,7 @@ impl ClipboardBundle {
             return String::new();
         }
         let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
-        let rows: Vec<Vec<String>> = grid.iter().map(|row| row.iter().map(|cell| format_cell_token(cell, &opts)).collect()).collect();
-        write_delimited_records(&rows, &opts)
+        format_cell_grid_delimited(&grid, &opts, false)
     }
 
     /// Names of non-empty clipboard flavors encoded inside this bundle.
@@ -355,10 +419,33 @@ mod tests {
         let flavors = ClipboardFlavors { pdf: false, svg: false, html: false, png: true, tiff: false, emf: false };
         let bundle = ClipboardBundle::from_scene_with_flavors(&scene, 72, flavors).expect("build clipboard bundle");
         let target = RenderTargetSpec::from_scene_capped(&scene, None, None, 72);
-        let expected_raster =
-            render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
-                .expect("render precise supersampled reference");
+        let expected_raster = render_scene_with_options_and_typography(
+            &scene,
+            target,
+            RenderOptions { precise: true, supersample: true, ..RenderOptions::default() },
+            ExportTypography::global_default(),
+            None,
+        )
+        .expect("render precise supersampled reference");
         let expected_png = encode_png(&expected_raster).expect("encode reference PNG");
         assert_eq!(bundle.png_bytes, expected_png, "clipboard PNG must match precise supersampled file rasterization");
+    }
+
+    #[test]
+    fn clipboard_bundle_preserves_scene_emf_and_dpi_cap_warnings() {
+        let mut scene = ChartScene::new("clip-warn", "Clipboard Warnings", 2000.0, 2000.0, Some(Rgba8::WHITE));
+        scene.warnings.push(curvebook_chart::ChartWarning::new("pending_fit_overlay", "fit pending"));
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(10.0, 10.0), PointPt::new(50.0, 50.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::rgba(200, 0, 0, 128), 1.5)),
+            clip: None,
+        });
+        let flavors = ClipboardFlavors { pdf: false, svg: false, html: false, png: true, tiff: false, emf: true };
+        let bundle = ClipboardBundle::from_scene_with_flavors(&scene, 1200, flavors).expect("build bundle");
+        assert!(bundle.dpi < 1200, "huge 2000x2000 pt scene at 1200 DPI should cap DPI");
+        assert!(bundle.warnings.iter().any(|w| w.contains("pending_fit_overlay")), "missing scene warning: {:?}", bundle.warnings);
+        assert!(bundle.warnings.iter().any(|w| w.contains("clipboard_dpi_capped")), "missing DPI cap warning: {:?}", bundle.warnings);
+        assert!(bundle.warnings.iter().any(|w| w.contains("emf_translucent_fill_flattened")), "missing EMF warning: {:?}", bundle.warnings);
     }
 }

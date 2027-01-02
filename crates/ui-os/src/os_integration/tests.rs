@@ -383,6 +383,7 @@ fn os_print_candidates_forward_copies_and_empty_clipboard_fallback_is_unavailabl
         width_px: 100,
         height_px: 80,
         dpi: 72,
+        warnings: Vec::new(),
     };
     let status = super::write_os_clipboard_bundle_with(&[], &bundle, "", &["png"])?;
     assert!(!status.available);

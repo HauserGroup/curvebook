@@ -514,3 +514,132 @@ fn export_fidelity_layout_preflight_runs_after_crop_and_target_width_scaling() {
         scaled_down.warnings
     );
 }
+
+#[test]
+fn export_fidelity_multitab_result_single_tab_csv_warns_and_refuses_strict() {
+    use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, export_document_artifact};
+
+    let session = results_with_footnotes();
+    let doc = session.document();
+    let req = ExportArtifactRequest {
+        target: ExportTarget::Explicit(SheetId::new("result")),
+        format: ExportArtifactFormat::Csv { options: curvebook_format::CsvOptions::csv(), tidy: false, tab_id: None, tab_index: None },
+        strict: false,
+    };
+    let artifact = export_document_artifact(doc, &req, None, "test").expect("non-strict single-tab CSV");
+    assert!(
+        artifact.warnings.iter().any(|w| w.code == "result_tabs_omitted" && w.message.contains("Estimate 1") && w.message.contains("Estimate 2")),
+        "single-tab multi-tab CSV must warn about omitted tabs: {:?}",
+        artifact.warnings
+    );
+
+    let strict_req = ExportArtifactRequest { strict: true, ..req };
+    let err = export_document_artifact(doc, &strict_req, None, "test").expect_err("strict single-tab multi-tab CSV must refuse");
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert!(err.to_string().contains("result_tabs_omitted"));
+}
+
+#[test]
+fn export_fidelity_docx_methods_warns_on_omitted_failed_and_pending_dirty_results() {
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(col_sheet("source", "Data", &[("Dose", &[1.0, 2.0, 3.0])])).expect("add data");
+
+    let spec_ok = AnalysisSpec::new("res-dirty", "source", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("dirty spec");
+    let mut res_dirty = ResultSheet::new(spec_ok).expect("dirty result");
+    res_dirty.status = ResultStatus::Dirty;
+    doc.add_result_sheet(res_dirty).expect("add dirty result");
+
+    let spec_fail = AnalysisSpec::new("res-failed", "source", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("failed spec");
+    let mut res_failed = ResultSheet::new(spec_fail).expect("failed result");
+    res_failed.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("insufficient data") };
+    doc.add_result_sheet(res_failed).expect("add failed result");
+
+    let mut session = Session::from_document(doc);
+    let out = ok_cmd(&mut session, "export.docx", json!({ "include_methods": true }));
+    assert!(
+        out.warnings.iter().any(|w| w.contains("failed_result_sheet_omitted") && w.contains("res-failed")),
+        "DOCX auto-methods must warn when omitting failed result sheet: {:?}",
+        out.warnings
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains("pending_result_sheet") && w.contains("res-dirty")),
+        "DOCX auto-methods must warn for pending dirty result sheet: {:?}",
+        out.warnings
+    );
+    let strict_err = session
+        .execute("export.docx", json!({ "include_methods": true, "strict": true }))
+        .expect_err("strict DOCX auto-methods must refuse omitted failed / dirty results");
+    assert_eq!(strict_err.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn export_fidelity_pptx_preserves_figure_description_and_capped_raster_warns() {
+    use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, export_document_artifact};
+
+    let mut session = grouped_figures(3);
+    let pptx_out = ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": ["interleaved"] }));
+    let zip = ZipArchive::from_bytes(&artifact(&pptx_out)).expect("valid PPTX");
+    let slide_xml = String::from_utf8(zip.get("ppt/slides/slide1.xml").expect("slide1.xml").to_vec()).expect("UTF-8 slide1");
+    assert!(
+        slide_xml.contains("descr=\"") && !slide_xml.contains("descr=\"Series\""),
+        "PPTX slide picture descr should carry rich FigureCompanion description rather than bare sheet title: {slide_xml}"
+    );
+
+    // CapToLimits downscale warning: request an oversized DPI on a large layout.
+    let mut big_doc = ProjectDocument::default();
+    let spec = LayoutSpec { width: 2000.0, height: 2000.0, unit: PhysicalUnit::Points, ..LayoutSpec::default() };
+    big_doc.add_layout_sheet(LayoutSheet::new("huge", "Huge", spec).expect("huge")).expect("add huge");
+    let req = ExportArtifactRequest {
+        target: ExportTarget::Explicit(SheetId::new("huge")),
+        format: ExportArtifactFormat::Png {
+            width_px: None,
+            height_px: None,
+            dpi: Some(1200),
+            transparent_bg: false,
+            grayscale: false,
+            sizing: curvebook_engine::services::RasterSizingPolicy::CapToLimits { default_dpi: 300 },
+        },
+        strict: false,
+    };
+    let capped = export_document_artifact(&big_doc, &req, None, "test").expect("capped PNG");
+    assert!(
+        capped.warnings.iter().any(|w| w.code == "raster_dimensions_capped"),
+        "CapToLimits downscale must emit raster_dimensions_capped warning: {:?}",
+        capped.warnings
+    );
+}
+
+#[test]
+fn export_fidelity_clipboard_tsv_grid_roundtrips_ambiguous_and_excluded_cells() {
+    let mut excl_star = Cell::text("*note");
+    excl_star.excluded = true;
+    let mut excl_empty = Cell::empty();
+    excl_empty.excluded = true;
+    let samples = vec![
+        Cell::text("NA"),
+        Cell::text("foo*"),
+        Cell::text("123"),
+        Cell::text("123*"),
+        excl_star,
+        excl_empty,
+        Cell::text("[excluded]:literal"),
+        Cell::text("plain"),
+    ];
+    let grid = vec![samples.clone()];
+    let tsv = curvebook_format::format_cell_grid_delimited(&grid, &curvebook_format::CsvOptions::tsv(), false);
+
+    let mut doc = ProjectDocument::default();
+    let mut mv = MultipleVariablesTable::new(samples.len(), 1).expect("mv table");
+    for (idx, var) in mv.variables.iter_mut().enumerate() {
+        if idx != 5 {
+            var.lock_role(VariableRole::Categorical);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("target", "Target", TableArchetype::MultipleVariables(mv)).expect("sheet")).expect("add");
+    let mut session = Session::from_document(doc);
+    ok_cmd(&mut session, "table.paste", json!({ "sheet_id": "target", "text": tsv, "delimiter": "\t" }));
+    let ds = session.document().data_sheet(&SheetId::new("target")).expect("target");
+    for (col, expected) in samples.iter().enumerate() {
+        assert_eq!(ds.cell(CellCoord::new(0, col, 0)), Some(expected), "column {col} round-trip mismatch for {expected:?} (tsv={tsv:?})");
+    }
+}

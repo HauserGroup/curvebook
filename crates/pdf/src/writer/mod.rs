@@ -48,6 +48,12 @@ pub struct PdfExportOptions {
     pub outline_text: bool,
     pub trim_pt: Option<RectPt>,
     pub bleed_pt: Option<RectPt>,
+    /// Optional per-page `/TrimBox` overrides (top-down points) for mixed-size multi-page PDFs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_trim_pts: Option<Vec<Option<RectPt>>>,
+    /// Optional per-page `/BleedBox` overrides (top-down points) for mixed-size multi-page PDFs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_bleed_pts: Option<Vec<Option<RectPt>>>,
     #[serde(default)]
     pub version: PdfVersion,
     #[serde(default)]
@@ -70,6 +76,8 @@ impl Default for PdfExportOptions {
             outline_text: false,
             trim_pt: None,
             bleed_pt: None,
+            page_trim_pts: None,
+            page_bleed_pts: None,
             version: PdfVersion::Pdf17,
             embedded_truetype_font: None,
             rasterize_layers: true,
@@ -760,6 +768,17 @@ fn assemble_pdf_document(
         write_pdf_form_objects(&mut pdf, &mut offsets, &res.forms.entries, &form_obj_ids, filter_tag);
     }
 
+    if let Some(ref trims) = options.page_trim_pts
+        && trims.len() != pages.len()
+    {
+        return Err(PdfError::InvalidScene { message: format!("page_trim_pts length {} does not match page count {}", trims.len(), pages.len()) });
+    }
+    if let Some(ref bleeds) = options.page_bleed_pts
+        && bleeds.len() != pages.len()
+    {
+        return Err(PdfError::InvalidScene { message: format!("page_bleed_pts length {} does not match page count {}", bleeds.len(), pages.len()) });
+    }
+
     let page_res_ids = PageResourceIds { fonts: &font_obj_ids, gs: &gs_ids, images: &image_obj_ids, ocgs: &ocg_obj_ids, forms: &form_obj_ids };
 
     for (idx, (&scene, encoded)) in pages.iter().zip(encoded_pages.iter()).enumerate() {
@@ -769,7 +788,7 @@ fn assemble_pdf_document(
         let header = format!("<< /Length {}{} >>\nstream\n", encoded.stream_bytes.len(), filter_tag);
         write_pdf_stream_obj(&mut pdf, &mut offsets, content_obj_id, &header, &encoded.stream_bytes);
 
-        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &page_res_ids)?;
+        let page_dict = build_page_dict(scene, idx, options, encoded, content_obj_id, &page_res_ids)?;
         write_pdf_obj(&mut pdf, &mut offsets, page_obj_id, page_dict.as_bytes());
     }
 
@@ -808,6 +827,7 @@ struct PageResourceIds<'a> {
 
 fn build_page_dict(
     scene: &ChartScene,
+    page_idx: usize,
     options: &PdfExportOptions,
     encoded: &EncodedPage,
     content_obj_id: usize,
@@ -820,11 +840,13 @@ fn build_page_dict(
     let form_obj_ids = res_ids.forms;
     let mut dict = String::with_capacity(280);
     let _ = write!(dict, "<< /Type /Page /Parent 2 0 R /MediaBox [0.000 0.000 {:.3} {:.3}]", norm_zero(scene.width_pt), norm_zero(scene.height_pt));
-    if let Some(trim) = options.trim_pt {
+    let trim = options.page_trim_pts.as_ref().and_then(|v| v.get(page_idx).copied().flatten()).or(options.trim_pt);
+    let bleed = options.page_bleed_pts.as_ref().and_then(|v| v.get(page_idx).copied().flatten()).or(options.bleed_pt);
+    if let Some(trim) = trim {
         let [llx, lly, urx, ury] = rect_to_pdf_box(trim, scene.height_pt, "trim_pt")?;
         let _ = write!(dict, " /TrimBox [{llx:.3} {lly:.3} {urx:.3} {ury:.3}]");
     }
-    if let Some(bleed) = options.bleed_pt {
+    if let Some(bleed) = bleed {
         let [llx, lly, urx, ury] = rect_to_pdf_box(bleed, scene.height_pt, "bleed_pt")?;
         let _ = write!(dict, " /BleedBox [{llx:.3} {lly:.3} {urx:.3} {ury:.3}]");
     }

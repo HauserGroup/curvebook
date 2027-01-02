@@ -84,13 +84,15 @@ pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, 
     let emf_bytes = bundle.emf_bytes.as_ref().map_or(0, Vec::len);
     let width_px = bundle.width_px;
     let height_px = bundle.height_px;
+    let actual_dpi = bundle.dpi;
+    let warnings = bundle.warnings.clone();
     let write_res = app.write_clipboard_bundle(&bundle);
     app.interaction.last_clipboard_text = None;
     app.interaction.last_clipboard_bundle = Some(bundle);
 
     let mut payload = json!({
         "sheet_id": sheet_id.as_str(),
-        "dpi": effective_dpi,
+        "dpi": actual_dpi,
         "width_px": width_px,
         "height_px": height_px,
         "flavors": flavors,
@@ -99,6 +101,7 @@ pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, 
         "png_bytes": png_bytes,
         "tiff_bytes": tiff_bytes,
         "emf_bytes": emf_bytes,
+        "warnings": warnings,
         "omits_plain_text_svg": true,
     });
 
