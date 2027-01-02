@@ -428,12 +428,6 @@ pub fn render_power_studio_modal(
         },
     );
 
-    if let Some(drill_up) = crate::egui_shell::ui_kit::take_method_reference_drill_up(ctx) {
-        state.show_method_reference = true;
-        state.method_reference_focus = Some(drill_up);
-        ctx.request_repaint();
-    }
-
     let can_enter_submit = if is_edit_mode {
         can_ok_edit.enabled
     } else if pw.stage == PowerWizardStage::Results {
@@ -441,6 +435,26 @@ pub fn render_power_studio_modal(
     } else {
         can_next.enabled
     };
+    handle_power_studio_post_frame(ctx, state, is_edit_mode, pw.stage, can_enter_submit, wants_kb_before, intents);
+
+    capture
+}
+
+fn handle_power_studio_post_frame(
+    ctx: &Context,
+    state: &mut PowerStudioEguiState,
+    is_edit_mode: bool,
+    stage: PowerWizardStage,
+    can_enter_submit: bool,
+    wants_kb_before: bool,
+    intents: &mut PendingUiIntents,
+) {
+    if let Some(drill_up) = crate::egui_shell::ui_kit::take_method_reference_drill_up(ctx) {
+        state.show_method_reference = true;
+        state.method_reference_focus = Some(drill_up);
+        ctx.request_repaint();
+    }
+
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
@@ -464,7 +478,7 @@ pub fn render_power_studio_modal(
             crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
             reset_results_transient_state(state);
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-        } else if pw.stage == PowerWizardStage::Results {
+        } else if stage == PowerWizardStage::Results {
             crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
             reset_results_transient_state(state);
             intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
@@ -472,8 +486,6 @@ pub fn render_power_studio_modal(
             intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
         }
     }
-
-    capture
 }
 
 fn format_power_banner(pw: &PowerWizardState, refused_input: Option<&str>, preset: &crate::i18n::LocalePreset) -> String {
