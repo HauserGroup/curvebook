@@ -753,12 +753,12 @@ fn xy_replicate_spread_beeswarm_jitter_and_aligned_keep_y_and_lines_exact() {
     }
     // Non-overlapping within each dose and strictly separated from adjacent doses.
     let min_step = (exact_xs[1] - exact_xs[0]).abs().min((exact_xs[2] - exact_xs[1]).abs());
-    for row in 0..3 {
+    for (row, &exact_x) in exact_xs.iter().enumerate().take(3) {
         let mut xs: Vec<f64> = sc_bee_a.plotted_points.iter().filter(|p| p.source_cell.row == row).map(|p| p.center_pt.x).collect();
         xs.sort_by(f64::total_cmp);
         assert!((xs[1] - xs[0]) > 2.0 && (xs[2] - xs[1]) > 2.0, "row {row} replicates must separate cleanly: {xs:?}");
         for &x in &xs {
-            assert!((x - exact_xs[row]).abs() <= 0.30 * min_step + 1e-6, "row {row} spread bled toward neighbor: x={x}, exact={}", exact_xs[row]);
+            assert!((x - exact_x).abs() <= 0.30 * min_step + 1e-6, "row {row} spread bled toward neighbor: x={x}, exact={exact_x}");
         }
     }
     // Connecting line path must remain identical (anchored at exact X).

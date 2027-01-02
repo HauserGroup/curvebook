@@ -1358,10 +1358,10 @@ fn saturated_dot_plot_adaptively_scales_markers_and_crossbar_emits_knockout_on_o
     // 1. Tight cluster of 8 tied points on a compact 220pt canvas saturates nominal 6.0pt triangles
     //    and triggers proportional downscaling (>= 3.0pt diameter floor) so points stay separated.
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 8).expect("4x8 table");
-    for c in 0..4 {
-        col.data_sets[c].title = format!("G{c}");
-        for r in 0..8 {
-            col.data_sets[c].cells[r][0] = Cell::number(10.0 + (c as f64) * 5.0);
+    for (c, ds) in col.data_sets.iter_mut().enumerate().take(4) {
+        ds.title = format!("G{c}");
+        for row in ds.cells.iter_mut().take(8) {
+            row[0] = Cell::number(10.0 + (c as f64) * 5.0);
         }
     }
     let mut doc = ProjectDocument::new("AdaptiveDotFit").expect("doc");
@@ -1393,7 +1393,7 @@ fn saturated_dot_plot_adaptively_scales_markers_and_crossbar_emits_knockout_on_o
     assert_eq!(scene_opaque.plotted_points.len(), 32);
     // Adaptive scaling reduces dot diameter from nominal (~5.5-6.0pt -> radius >= 2.75) toward floor >= 3.0pt (radius >= 1.5).
     let g0_radii: Vec<f64> = scene_opaque.plotted_points.iter().filter(|p| p.series_label == "G0").map(|p| p.radius_pt).collect();
-    assert!(g0_radii.iter().all(|&r| r >= 1.5 && r <= 3.0), "adaptive dot radii out of bounds: {g0_radii:?}");
+    assert!(g0_radii.iter().all(|&r| (1.5..=3.0).contains(&r)), "adaptive dot radii out of bounds: {g0_radii:?}");
 
     let knockout_count = scene_opaque
         .primitives
