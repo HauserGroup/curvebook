@@ -195,6 +195,9 @@ fn format_local_marker_path_into(writer: &mut CompactPathWriter, path: &Path2D, 
     Some((qx_str, qy_str))
 }
 
+/// Clip attribute prefix shared by [`format_paint_attrs`] and [`emit_item_into_body`].
+const CLIP_PATH_ATTR: &str = " clip-path=";
+
 /// Emit a visible `ScenePrimitive::Path`, using `<defs>` marker reuse and anonymous paint-style
 /// `<g>` grouping when consecutive visible paths share the exact same canonical paint & clip.
 pub(super) fn write_grouped_path_element(
@@ -355,11 +358,18 @@ fn emit_item_into_body(ctx: &mut SvgRenderCtx<'_>, item: &EmittedPathItem, inlin
     ctx.push_indent(0);
     match item {
         EmittedPathItem::MarkerUse { def_id, qx_str, qy_str } => {
-            let _ = write!(ctx.body, "<use xlink:href=\"#{def_id}\" href=\"#{def_id}\" x=\"{qx_str}\" y=\"{qy_str}\"");
-            if let Some(attrs) = inline_attrs {
-                ctx.body.push_str(attrs);
+            // `x`/`y` on `<use>` translate the element's own coordinate system, so a page-space
+            // `clip-path` on it would move along with the marker and hide it. The clip therefore
+            // goes on a wrapping `<g>` (`CB-2119`); `format_paint_attrs` always writes it last.
+            let attrs = inline_attrs.unwrap_or_default();
+            let (paint, clip) = attrs.find(CLIP_PATH_ATTR).map_or((attrs, ""), |at| attrs.split_at(at));
+            if !clip.is_empty() {
+                let _ = write!(ctx.body, "<g{clip}>");
             }
-            ctx.body.push_str("/>");
+            let _ = write!(ctx.body, "<use xlink:href=\"#{def_id}\" href=\"#{def_id}\" x=\"{qx_str}\" y=\"{qy_str}\"{paint}/>");
+            if !clip.is_empty() {
+                ctx.body.push_str("</g>");
+            }
         }
         EmittedPathItem::InlinePath { d } => {
             ctx.body.push_str("<path d=\"");
@@ -451,7 +461,7 @@ fn format_paint_attrs(
 
     if let Some(idx) = clip_idx {
         let id = ctx.clips.id(idx)?;
-        let _ = write!(dst, " clip-path=\"url(#{id})\"");
+        let _ = write!(dst, "{CLIP_PATH_ATTR}\"url(#{id})\"");
     }
     Ok(())
 }
