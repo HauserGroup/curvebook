@@ -51,6 +51,21 @@ fn assemble_sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
 /// - `GSUB` `tnum` SingleSubst: `gid 3 -> gid 4` (advance `600` instead of `400`)
 #[must_use]
 pub fn kern_and_tnum_sfnt() -> Vec<u8> {
+    kern_and_tnum_sfnt_with_glyf(Vec::new(), 0)
+}
+
+/// The kerning and tabular-digit fixture with a triangle outline in each glyph.
+#[must_use]
+pub fn outlined_kern_and_tnum_sfnt() -> Vec<u8> {
+    let mut outline: Vec<u8> = [1i16, 0, 0, 100, 100, 2, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+    outline.extend([0x01; 3]); // On-curve points with 16-bit deltas.
+    outline.extend([0i16, 100, 0, 0, 0, 100].iter().flat_map(|v| v.to_be_bytes()));
+    outline.resize(outline.len().next_multiple_of(4), 0);
+    let half_len = u16::try_from(outline.len() / 2).expect("short loca offset");
+    kern_and_tnum_sfnt_with_glyf(outline, half_len)
+}
+
+fn kern_and_tnum_sfnt_with_glyf(outline: Vec<u8>, half_len: u16) -> Vec<u8> {
     let num_glyphs: u16 = 5;
     let mut head = vec![0u8; 54];
     if let Some(dst) = head.get_mut(0..4) {
@@ -172,8 +187,8 @@ pub fn kern_and_tnum_sfnt() -> Vec<u8> {
         push_u16(&mut gsub, v);
     }
 
-    let glyf = vec![0u8; 4];
-    let loca = vec![0u8; (usize::from(num_glyphs) + 1) * 2];
+    let glyf = if outline.is_empty() { vec![0u8; 4] } else { outline.repeat(usize::from(num_glyphs)) };
+    let loca = (0..=num_glyphs).flat_map(|i| (i * half_len).to_be_bytes()).collect();
     let mut post = vec![0u8; 32];
     if let Some(dst) = post.get_mut(0..4) {
         dst.copy_from_slice(&0x0003_0000u32.to_be_bytes());

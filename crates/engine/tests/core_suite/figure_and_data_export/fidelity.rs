@@ -387,3 +387,35 @@ fn export_fidelity_result_csv_header_toggle_preserves_all_data_rows() {
         );
     }
 }
+
+#[test]
+fn export_fidelity_svg_embedded_font_keeps_shaping_tables() {
+    use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_svg::{SvgExportOptions, render_svg_with_typography};
+    use curvebook_text::{ExportTypography, parse_markup};
+
+    let font = curvebook_testkit::sfnt::outlined_kern_and_tnum_sfnt();
+    let typography = ExportTypography::from_export_faces(&[("ShapingFixture-Regular.ttf", &font)]).without_fallbacks();
+    let options = SvgExportOptions { embed_fonts: true, outline_text: false, ..SvgExportOptions::default() };
+    let mut scene = ChartScene::new("text", "Shaped text", 144.0, 72.0, None);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("AV1"),
+        anchor_pt: PointPt::new(12.0, 30.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let svg = render_svg_with_typography(&scene, &options, &typography, None).expect("SVG with editable embedded font");
+    assert!(svg.contains("<text") && svg.contains("AV1"), "the embedded font must render editable text");
+    let (_, uri) = svg.split_once("data:font/ttf;base64,").expect("embedded font data URI");
+    let (encoded, _) = uri.split_once('"').expect("quoted embedded font data");
+    let embedded = curvebook_platform::base64::decode(encoded).expect("decode embedded SFNT");
+    let table_count = usize::from(u16::from_be_bytes(embedded[4..6].try_into().expect("SFNT table count")));
+    let tables: Vec<&[u8]> = embedded[12..][..16 * table_count].chunks_exact(16).map(|record| &record[..4]).collect();
+    for tag in [b"GPOS", b"GSUB"] {
+        assert!(tables.contains(&tag.as_slice()), "SVG's embedded font dropped its {} shaping table", std::str::from_utf8(tag).unwrap());
+    }
+}
