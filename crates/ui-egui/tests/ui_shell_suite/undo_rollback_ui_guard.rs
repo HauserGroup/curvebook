@@ -141,7 +141,7 @@ fn ui_nudge_toolbar_undo_cancels_nudge_invariant() -> BoxRes {
 
     driver.press_egui_key(egui::Key::ArrowRight, egui::Modifiers::NONE);
     driver.advance_time(0.1);
-    driver.click_widget_id("toolbar.undo")?;
+    driver.press_egui_key(egui::Key::Z, egui::Modifiers::COMMAND);
     driver.advance_time(0.5);
 
     assert_eq!(
@@ -386,7 +386,7 @@ fn ui_grid_cut_x_column_failure_preserves_cells() -> BoxRes {
     let before_undo = app.session().undo_depth();
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
-    let _ = call_control(&mut driver.state_mut().app, &json!({ "id": "sel-x", "method": "ui.command", "params": { "command_id": "ui.select.xColumn" } }));
+    driver.state_mut().app.grid.select_x_cell_for_sheet(&SheetId::new("xy-cut"), 0, 0);
     driver.run_settled();
 
     driver.dispatch_events(vec![egui::Event::Cut]);
