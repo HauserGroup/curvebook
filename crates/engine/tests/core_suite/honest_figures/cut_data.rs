@@ -1,6 +1,7 @@
 //! An axis that cuts off something drawn from the data says so, whatever shape shows the data.
 
 use super::axis_window::{Dir, FIGURES, positive_data};
+use super::estimation_panels::value_panel;
 use super::other_families::{FAMILIES, auto_range};
 use super::*;
 
@@ -43,12 +44,12 @@ fn drawn_ends(scene: &ChartScene, axis: &Window, page: Dir, only_symbols: bool) 
 }
 
 fn check(r: &mut Report, name: &str, s: &mut Session, key: &str, page: Dir) {
-    let Some((lo, hi)) = auto_range(&scene(s, "g"), page) else { return };
+    let Some((lo, hi)) = auto_range(&value_panel(name, scene(s, "g")), page) else { return };
     let set = |s: &mut Session, w: &Window| {
         let mut p = json!({});
         p[key] = w.json();
         axes(s, "g", p);
-        scene(s, "g")
+        value_panel(name, scene(s, "g"))
     };
     let wide = Window::lin(&[(lo, hi)]);
     let base = set(s, &wide);

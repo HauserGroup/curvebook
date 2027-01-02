@@ -411,7 +411,7 @@ fn render_bar_item_oriented(
             scene.warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
         }
     } else {
-        let lost = if active_eb.is_some() { "the end of its bar and its error bar are" } else { "the end of its bar is" };
+        let lost = if active_eb.is_some() { "the end of its bar and that part of its error bar are" } else { "the end of its bar is" };
         warn_hidden_summary(&mut scene.warnings, val_axis, &item.match_label, tip_data, lost);
     }
 
@@ -544,7 +544,8 @@ fn render_aligned_dot_item_oriented(
             emit_center_crossbar(scene, cx, c_pv, slot_w_pt, is_horizontal, clip);
         }
     } else if show_mark || active_eb.is_some() {
-        warn_hidden_summary(&mut scene.warnings, val_axis, &item.match_label, center, "its summary line and error bar are");
+        let lost = if active_eb.is_some() { "its summary line and that part of its error bar are" } else { "its summary line is" };
+        warn_hidden_summary(&mut scene.warnings, val_axis, &item.match_label, center, lost);
     }
     if let Some(eb) = active_eb {
         scene.with_group("error-bars", |scene| {

@@ -437,7 +437,9 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     let spec = target.spec;
     let default_color = target.default_color;
     let clip = target.clip;
-    if !center_data.is_finite() || axis.map_value(center_data).is_none() {
+    // A centre that a log axis cannot show has no error bar. One that is only off the axis does.
+    let log_like = axis.segments.iter().any(|s| is_log_like(s.scale));
+    if !center_data.is_finite() || (log_like && center_data <= 0.0) {
         return;
     }
     let color = spec.color.unwrap_or(default_color);

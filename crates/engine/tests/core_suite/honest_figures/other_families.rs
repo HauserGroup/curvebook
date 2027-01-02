@@ -2,6 +2,7 @@
 //! and contingency bars, nested tables and the diagnostic plots.
 
 use super::axis_window::{Allowed, Dir, Lcg, compare};
+use super::estimation_panels::value_panel;
 use super::*;
 
 pub(super) struct Family {
@@ -288,7 +289,7 @@ fn a_window_on_any_other_graph_family_only_crops_the_figure() {
         for &(key, page) in f.axes {
             let mut s = Session::new();
             (f.build)(&mut s);
-            let Some((lo, hi)) = auto_range(&scene(&s, "g"), page) else {
+            let Some((lo, hi)) = auto_range(&value_panel(f.name, scene(&s, "g")), page) else {
                 r.push("NO_TICKS", format!("{} {key}", f.name), "the automatic axis has no readable ticks");
                 continue;
             };
@@ -298,7 +299,7 @@ fn a_window_on_any_other_graph_family_only_crops_the_figure() {
                 let mut p = json!({});
                 p[key] = w.json();
                 axes(s, "g", p);
-                scene(s, "g")
+                value_panel(f.name, scene(s, "g"))
             };
             let base = set(&mut s, &wide);
             for w in [

@@ -181,6 +181,11 @@ fn collect_graph_referenced_sheet_ids(gs: &curvebook_doc::GraphSheet, refs: &mut
     for note in &gs.floating_notes {
         collect_inline_hook_sheet_ids(&note.body_markdown, refs);
     }
+    if let Some(caption) = &gs.spec.caption {
+        caption.visit_referenced_sheet_ids(|id| {
+            refs.insert(id.clone());
+        });
+    }
 }
 
 fn collect_info_referenced_sheet_ids(info: &curvebook_doc::InfoSheet, refs: &mut HashSet<SheetId>) {
@@ -874,7 +879,16 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
                     })
                 })
                 .collect();
-            crate::cmd::table::import::provenance::refresh_external_link_relative_paths(&mut ctx.session.doc, project_dir);
+            let prev_project_dir = ctx
+                .session
+                .file_path()
+                .and_then(std::path::Path::parent)
+                .and_then(|p| if p.is_absolute() { Some(p.to_path_buf()) } else { std::path::absolute(p).ok() });
+            crate::cmd::table::import::provenance::refresh_external_link_relative_paths(
+                &mut ctx.session.doc,
+                prev_project_dir.as_deref(),
+                project_dir,
+            );
             Some(snapshot)
         } else {
             None

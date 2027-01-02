@@ -48,6 +48,7 @@ mod recovery_wal_regression;
 mod registry_and_errors;
 mod same_everywhere_guard;
 mod same_everywhere_guard_pass2;
+mod save_and_reopen_guard;
 mod sci_qol_workflows;
 mod services_and_declarative_patches;
 mod session_invariant_fuzzer;

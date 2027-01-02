@@ -10,6 +10,7 @@
 
 mod axis_window;
 mod cut_data;
+mod estimation_panels;
 mod incomplete_rows;
 mod labels_and_legends;
 mod layouts;

@@ -608,6 +608,10 @@ pub struct GraphSpec {
     /// Explicit scale override for [`DiagnosticPlotKind::ForestPlot`] (`Some(true)` = ratio with null line 1, `Some(false)` = difference with null line 0, `None` = auto).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forest_ratio_scale: Option<bool>,
+    /// When `true` and `forest_ratio_scale` is unset, an estimate column that names a ratio (`Hazard ratio`)
+    /// turns the ratio scale on. Set on new forest plots; absent in older files, which keep their look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forest_ratio_from_title: bool,
     /// Explicit X-axis choice for [`DiagnosticPlotKind::ResidualPlot`] (`None` preserves legacy `FittedValue`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub residual_x_axis: Option<ResidualPlotXAxis>,
@@ -887,6 +891,7 @@ impl GraphSpec {
             forest_show_pooled_diamond: is_meta_analysis_forest_table(&sheet.archetype),
             forest_include_intercept: false,
             forest_ratio_scale: None,
+            forest_ratio_from_title: false,
             residual_x_axis: None,
             residual_y_kind: None,
             forest_significant_only: false,
@@ -928,91 +933,89 @@ impl GraphSpec {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for GraphSpec {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(serde::Deserialize)]
-        struct RawGraphSpec {
-            kind: GraphKind,
-            primary_source_sheet_id: SheetId,
-            palette: PaletteId,
-            canvas_size_pt: SizePt,
-            paper_fill: Option<Rgba8>,
-            title: String,
-            #[serde(default)]
-            custom_title: bool,
-            frame_preset: FramePreset,
-            x_axis: AxisSpec,
-            y_axis: AxisSpec,
-            y2_axis: Option<AxisSpec>,
-            #[serde(default)]
-            grouped_arrangement: GroupedArrangement,
-            #[serde(default)]
-            survival_number_at_risk: bool,
-            series: Vec<SeriesSpec>,
-            #[serde(default)]
-            multivariate: Option<MultivariateGraphEncoding>,
-            #[serde(default)]
-            comparisons: Vec<PairwiseBracketSpec>,
-            #[serde(default)]
-            compact_letter_display: Option<CompactLetterDisplaySpec>,
-            #[serde(default)]
-            pairwise_display_mode: PairwiseDisplayMode,
-            #[serde(default, deserialize_with = "deserialize_bounded_annotations")]
-            annotations: Vec<GraphAnnotation>,
-            #[serde(default)]
-            point_overrides: Vec<PointStyleOverride>,
-            legend: LegendSpec,
-            #[serde(default)]
-            orientation: CartesianOrientation,
-            #[serde(default)]
-            forest_show_pooled_diamond: bool,
-            #[serde(default)]
-            forest_include_intercept: bool,
-            #[serde(default)]
-            forest_ratio_scale: Option<bool>,
-            #[serde(default)]
-            residual_x_axis: Option<ResidualPlotXAxis>,
-            #[serde(default)]
-            residual_y_kind: Option<ResidualPlotKind>,
-            #[serde(default)]
-            forest_significant_only: bool,
-            #[serde(default)]
-            forest_family_tab_id: Option<String>,
-            #[serde(default)]
-            heatmap_labels: HeatmapLabelSpec,
-            #[serde(default)]
-            histogram: HistogramSpec,
-            /// Legacy read-only fallback; `estimation.paired_lines` is the single source of truth.
-            #[serde(default)]
-            estimation_paired_lines: Option<bool>,
-            #[serde(default)]
-            estimation: EstimationPlotSpec,
-            #[serde(default)]
-            volcano: VolcanoSpec,
-            #[serde(default)]
-            figure_style: crate::figure_style::FigureStyle,
-            #[serde(default)]
-            hide_excluded_points: bool,
-            #[serde(default)]
-            dismissed_advisories: Vec<String>,
-            #[serde(default)]
-            comparison_selection_rule: Option<String>,
-            #[serde(default)]
-            aspect_mode: AspectMode,
-            #[serde(default)]
-            rasterize_dense_scatter_threshold: Option<usize>,
-            #[serde(default)]
-            caption: Option<FigureCaptionSpec>,
-        }
+#[derive(serde::Deserialize)]
+pub(crate) struct RawGraphSpec {
+    kind: GraphKind,
+    primary_source_sheet_id: SheetId,
+    palette: PaletteId,
+    canvas_size_pt: SizePt,
+    paper_fill: Option<Rgba8>,
+    title: String,
+    #[serde(default)]
+    custom_title: bool,
+    frame_preset: FramePreset,
+    x_axis: AxisSpec,
+    y_axis: AxisSpec,
+    y2_axis: Option<AxisSpec>,
+    #[serde(default)]
+    grouped_arrangement: GroupedArrangement,
+    #[serde(default)]
+    survival_number_at_risk: bool,
+    series: Vec<SeriesSpec>,
+    #[serde(default)]
+    multivariate: Option<MultivariateGraphEncoding>,
+    #[serde(default)]
+    comparisons: Vec<PairwiseBracketSpec>,
+    #[serde(default)]
+    compact_letter_display: Option<CompactLetterDisplaySpec>,
+    #[serde(default)]
+    pairwise_display_mode: PairwiseDisplayMode,
+    #[serde(default, deserialize_with = "deserialize_bounded_annotations")]
+    annotations: Vec<GraphAnnotation>,
+    #[serde(default)]
+    point_overrides: Vec<PointStyleOverride>,
+    legend: LegendSpec,
+    #[serde(default)]
+    orientation: CartesianOrientation,
+    #[serde(default)]
+    forest_show_pooled_diamond: bool,
+    #[serde(default)]
+    forest_include_intercept: bool,
+    #[serde(default)]
+    forest_ratio_scale: Option<bool>,
+    #[serde(default)]
+    forest_ratio_from_title: bool,
+    #[serde(default)]
+    residual_x_axis: Option<ResidualPlotXAxis>,
+    #[serde(default)]
+    residual_y_kind: Option<ResidualPlotKind>,
+    #[serde(default)]
+    forest_significant_only: bool,
+    #[serde(default)]
+    forest_family_tab_id: Option<String>,
+    #[serde(default)]
+    heatmap_labels: HeatmapLabelSpec,
+    #[serde(default)]
+    histogram: HistogramSpec,
+    /// Legacy read-only fallback; `estimation.paired_lines` is the single source of truth.
+    #[serde(default)]
+    estimation_paired_lines: Option<bool>,
+    #[serde(default)]
+    estimation: EstimationPlotSpec,
+    #[serde(default)]
+    volcano: VolcanoSpec,
+    #[serde(default)]
+    figure_style: crate::figure_style::FigureStyle,
+    #[serde(default)]
+    hide_excluded_points: bool,
+    #[serde(default)]
+    dismissed_advisories: Vec<String>,
+    #[serde(default)]
+    comparison_selection_rule: Option<String>,
+    #[serde(default)]
+    aspect_mode: AspectMode,
+    #[serde(default)]
+    rasterize_dense_scatter_threshold: Option<usize>,
+    #[serde(default)]
+    caption: Option<FigureCaptionSpec>,
+}
 
-        let mut raw = RawGraphSpec::deserialize(deserializer)?;
+impl GraphSpec {
+    pub(crate) fn from_raw(mut raw: RawGraphSpec) -> Self {
         if raw.estimation_paired_lines == Some(true) {
             raw.estimation.paired_lines = true;
         }
-        let spec = Self {
+        Self {
             kind: raw.kind,
             primary_source_sheet_id: raw.primary_source_sheet_id,
             palette: raw.palette,
@@ -1038,6 +1041,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             forest_show_pooled_diamond: raw.forest_show_pooled_diamond,
             forest_include_intercept: raw.forest_include_intercept,
             forest_ratio_scale: raw.forest_ratio_scale,
+            forest_ratio_from_title: raw.forest_ratio_from_title,
             residual_x_axis: raw.residual_x_axis,
             residual_y_kind: raw.residual_y_kind,
             forest_significant_only: raw.forest_significant_only,
@@ -1053,7 +1057,17 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             aspect_mode: raw.aspect_mode,
             rasterize_dense_scatter_threshold: raw.rasterize_dense_scatter_threshold,
             caption: raw.caption,
-        };
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for GraphSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawGraphSpec::deserialize(deserializer)?;
+        let spec = Self::from_raw(raw);
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)
     }

@@ -390,6 +390,35 @@ impl FigureCaptionSpec {
         }
     }
 
+    /// Invoke `visit` for every [`SheetId`] referenced by a caption span binding.
+    pub fn visit_referenced_sheet_ids(&self, mut visit: impl FnMut(&SheetId)) {
+        for span in &self.spans {
+            let binding = match &span.kind {
+                CaptionSpanKind::LinkedClause { binding, .. } | CaptionSpanKind::OverriddenFact { binding, .. } => Some(binding),
+                CaptionSpanKind::AuthorProse { .. } | CaptionSpanKind::RemovedOptionalPlaceholder { .. } => None,
+            };
+            if let Some(binding) = binding {
+                match binding {
+                    CaptionBindingTarget::Graph { sheet_id } => visit(sheet_id),
+                    CaptionBindingTarget::Result { result_sheet_id } | CaptionBindingTarget::Comparison { result_sheet_id, .. } => {
+                        visit(result_sheet_id);
+                    }
+                    CaptionBindingTarget::Group { source_sheet_id, .. } => visit(source_sheet_id),
+                    CaptionBindingTarget::CountingUnit { result_sheet_id, source_sheet_id, .. } => {
+                        if let Some(rid) = result_sheet_id {
+                            visit(rid);
+                        }
+                        visit(source_sheet_id);
+                    }
+                    CaptionBindingTarget::Broken { former_sheet_id: Some(fid), .. } => visit(fid),
+                    CaptionBindingTarget::Broken { former_sheet_id: None, .. }
+                    | CaptionBindingTarget::AxisUnit { .. }
+                    | CaptionBindingTarget::Panel { .. } => {}
+                }
+            }
+        }
+    }
+
     /// Poison any span binding referencing a deleted sheet to [`CaptionBindingTarget::Broken`]
     /// and mark overridden facts as [`CaptionSpanReviewState::SourceMissing`].
     /// Returns the number of newly poisoned spans.

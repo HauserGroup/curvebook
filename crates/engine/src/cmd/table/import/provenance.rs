@@ -81,14 +81,22 @@ pub(crate) fn join_relative_link_candidate(project_dir: &Path, relative_path: &s
 
 /// Recompute `relative_path` on all external linked regions in `doc` relative to `project_dir`
 /// (called when saving a `.curvebook` project so moved folders stay portable).
-pub(crate) fn refresh_external_link_relative_paths(doc: &mut ProjectDocument, project_dir: &Path) {
+///
+/// When the project was opened from a moved folder (`prev_project_dir`), an existing `relative_path`
+/// that resolves to an existing file beside `prev_project_dir` takes precedence over the stale
+/// pre-move `source.path`, matching `resolve_authorized_external_path`.
+pub(crate) fn refresh_external_link_relative_paths(doc: &mut ProjectDocument, prev_project_dir: Option<&Path>, project_dir: &Path) {
     for ds in &mut doc.data_sheets {
         for region in &mut ds.linked_regions {
             let stored = region.spec.source.external_path().map(str::to_owned);
+            let prev_rel = region.spec.source.external_relative_path().map(str::to_owned);
             if let (Some(path), Some(rel_slot)) = (stored, region.spec.source.external_relative_path_mut()) {
-                let target = Path::new(&path);
+                let effective_target = prev_project_dir
+                    .and_then(|prev_dir| prev_rel.as_deref().and_then(|rel| join_relative_link_candidate(prev_dir, rel)))
+                    .filter(|cand| cand.is_file())
+                    .unwrap_or_else(|| PathBuf::from(&path));
                 // `None` when the file is too far away: a leftover path would point at a different file.
-                *rel_slot = compute_project_relative_link_path(project_dir, target);
+                *rel_slot = compute_project_relative_link_path(project_dir, &effective_target);
             }
         }
     }

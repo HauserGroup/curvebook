@@ -26,6 +26,7 @@ Defaults quietly shape which observations count, which effect is estimated, and 
 | Follow-up multiple comparisons | Family-wise error control (Games–Howell, Holm–Welch, Holm–Bonferroni) | Unadjusted *P* values or FDR *q* values | Limits the chance of any false positive in a defined family. |
 | New group graphs | Individual data points, mean crossbar, and 95% CI | Bar charts with SD or SEM | Shows sample size, spread, clusters, and outliers directly. |
 | Very small groups on new graphs | Individual points and mean mark only ($n \le 3$) | Explicit error bars of your choice | Avoids noisy, misleading intervals on three or fewer observations. |
+| New forest plots of a column named after a ratio | Ratio scale, no-effect line at 1 | Scale of differences (`forest_ratio_scale: false`) | A hazard or odds ratio of 1 means no effect, so a line at 0 would mislead. |
 | Default figure palette | Curvebook palette with dark outlines and light-line edges | Curvebook bright, Okabe–Ito, Paul Tol, Monochrome | Keeps every series legible on white paper, in print, and with CVD. |
 | *P* values and significance markers | Exact numeric *P* values with hover S-values; stars off | Significance stars and brackets | Preserves full evidential precision without a binary 0.05 cliff. |
 | Repeated-measures ANOVA | Greenhouse–Geisser sphericity correction | Huynh–Feldt, uncorrected *F*, or REML mixed model | Protects against violated sphericity without a Mauchly pretest. |

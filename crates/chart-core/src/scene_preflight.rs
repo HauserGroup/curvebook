@@ -1,5 +1,6 @@
 //! Export-readiness preflight checks and primitive bounding-box helpers for [`ChartScene`].
 
+use curvebook_palette::Rgba8;
 use curvebook_text::{
     ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, effective_span_scale, measure_text_pt_with_typography, metrics::split_rich_text_lines,
 };
@@ -448,6 +449,7 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
         });
     }
     issues.extend(detect_text_overlaps(scene, typography));
+    issues.extend(detect_text_lost_on_dark(scene, typography));
     issues.extend(detect_inlay_overlaps(scene));
     issues
 }
@@ -679,6 +681,71 @@ fn corners_overlap_depth(a: &[PointPt; 4], b: &[PointPt; 4]) -> f64 {
         }
     }
     depth
+}
+
+/// `top` painted on an opaque colour.
+fn painted_over(top: Rgba8, under: Rgba8) -> Rgba8 {
+    let alpha = f64::from(top.a) / 255.0;
+    let mix = |t: u8, u: u8| (f64::from(t) * alpha + f64::from(u) * (1.0 - alpha)).round() as u8;
+    Rgba8::rgb(mix(top.r, under.r), mix(top.g, under.g), mix(top.b, under.b))
+}
+
+fn path_is_rect(path: &Path2D) -> bool {
+    let [PathCmd::MoveTo(a), PathCmd::LineTo(b), PathCmd::LineTo(c), PathCmd::LineTo(d), PathCmd::Close] = path.commands.as_slice() else {
+        return false;
+    };
+    let same = |p: f64, q: f64| (p - q).abs() < 1e-6;
+    same(a.y, b.y) && same(b.x, c.x) && same(c.y, d.y) && same(d.x, a.x)
+}
+
+/// The colour behind a point: the last opaque area drawn there. `None` when a shape other than a
+/// rectangle may cover the point.
+fn ground_at(at: PointPt, paper: Rgba8, areas: &[(RectPt, Rgba8, bool)]) -> Option<Rgba8> {
+    let inside = |r: &RectPt| at.x >= r.x && at.x <= r.right() && at.y >= r.y && at.y <= r.bottom();
+    let mut ground = Some(paper);
+    for (_, color, is_rect) in areas.iter().filter(|(r, ..)| inside(r)) {
+        ground = match ground {
+            _ if *is_rect && color.a == 255 => Some(*color),
+            Some(under) if *is_rect => Some(painted_over(*color, under)),
+            _ => None,
+        };
+    }
+    ground
+}
+
+/// Report texts that hardly stand out from dark paper or a dark panel (`text_on_dark_background`).
+fn detect_text_lost_on_dark(scene: &ChartScene, typography: &ExportTypography) -> Option<PreflightIssue> {
+    let paper = scene.background.filter(|c| c.a > 0).map_or(Rgba8::WHITE, |c| painted_over(c, Rgba8::WHITE));
+    let mut areas: Vec<(RectPt, Rgba8, bool)> = Vec::new();
+    let (mut count, mut sample) = (0_usize, None);
+    for prim in &scene.primitives {
+        match prim {
+            ScenePrimitive::Path { path, fill: Some(fill), .. } if fill.color.a > 0 => {
+                if let PrimitiveBounds::Rect(bounds) = path_bounds_pt(path, 0.0) {
+                    areas.push((bounds, fill.color, path_is_rect(path)));
+                }
+            }
+            ScenePrimitive::Text(t) if text_is_visible(t) => {
+                let Some(line) = text_line_corners(t, typography).into_iter().next() else { continue };
+                let mid = PointPt::new(0.5 * (line[0].x + line[2].x), 0.5 * (line[0].y + line[2].y));
+                let Some(ground) = ground_at(mid, paper, &areas) else { continue };
+                let is_dark = Rgba8::WHITE.contrast_ratio(ground) > Rgba8::BLACK.contrast_ratio(ground);
+                let lost = |c: Rgba8| c.a > 0 && !painted_over(c, ground).meets_wcag_aa_large(ground);
+                if is_dark && t.rich.spans.iter().any(|s| !s.text.trim().is_empty() && lost(s.color.unwrap_or(t.color))) {
+                    count += 1;
+                    sample.get_or_insert_with(|| text_snippet(t));
+                }
+            }
+            _ => {}
+        }
+    }
+    let sample = sample?;
+    let noun = if count == 1 { "label hardly stands" } else { "labels hardly stand" };
+    Some(PreflightIssue {
+        code: String::from("text_on_dark_background"),
+        severity: String::from("warn"),
+        message: format!("{count} {noun} out from the dark background, for example \"{sample}\"; choose a lighter background colour"),
+    })
 }
 
 /// Report texts drawn over each other (`text_overlap`).

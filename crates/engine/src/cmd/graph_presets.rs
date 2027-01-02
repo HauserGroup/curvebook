@@ -886,6 +886,10 @@ fn apply_graph_preset_inner(
 ) {
     let was_histogram = spec.kind == GraphKind::Histogram;
     let prev_cumulative = spec.histogram.cumulative;
+    let forest = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+    if resolved_kind == forest && spec.kind != forest {
+        spec.forest_ratio_from_title = true;
+    }
     spec.kind = resolved_kind;
 
     let effective_arrangement =

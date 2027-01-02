@@ -259,29 +259,45 @@ fn set_key(v: &mut Value, key: &str, val: &Value) {
     }
 }
 
-/// Ratios have no effect at 1, differences at 0. A figure that reads a ratio as a difference says so.
+/// A new forest plot of a column called "Hazard ratio" uses the ratio scale. A saved one keeps its
+/// look and says that it reads the column as a difference.
 #[test]
-fn a_forest_plot_of_ratios_does_not_silently_mark_zero_as_no_effect() {
+fn a_forest_plot_of_ratios_marks_one_as_no_effect_or_says_so() {
     let mut r = Report::default();
-    for (title, is_ratio) in [("Hazard ratio", true), ("OR", true), ("Mean difference", false)] {
-        for choice in [Value::Null, json!(true), json!(false)] {
+    for (title, low, is_ratio) in [("Hazard ratio", 0.5, true), ("OR", 0.5, true), ("Hazard ratio", -0.5, false), ("Mean difference", 0.5, false)] {
+        for saved_earlier in [false, true] {
             let mut s = Session::new();
             let col = |v: [f64; 3]| v.iter().map(|v| json!(v)).collect::<Vec<_>>();
             super::mv_table(
                 &mut s,
                 "d",
                 &[
-                    (title, "Continuous", col([0.5, 1.2, 4.0])),
-                    ("Lower", "Continuous", col([0.2, 0.9, 1.5])),
-                    ("Upper", "Continuous", col([1.1, 1.6, 12.0])),
+                    (title, "Continuous", col([low, 1.2, 4.0])),
+                    ("Lower", "Continuous", col([low - 0.3, 0.9, 1.5])),
+                    ("Upper", "Continuous", col([low + 0.6, 1.6, 12.0])),
                 ],
             );
             graph(&mut s, "g", "d", None, Some("diag.forest"));
-            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "forest_ratio_scale": choice }));
-            let said = scene(&s, "g").warnings.iter().any(|w| w.message.contains("as a difference"));
+            let mut set = |patch: Value| {
+                spec(&mut s, "g", patch);
+                scene(&s, "g")
+            };
+            if saved_earlier {
+                set(json!({ "forest_ratio_from_title": false }));
+            }
+            set(json!({ "forest_show_pooled_diamond": true }));
+            let [auto, ratio, difference] = [Value::Null, json!(true), json!(false)].map(|v| set(json!({ "forest_ratio_scale": v })));
+            let shape = |sc: &ChartScene| format!("{:?}", sc.primitives);
+            let case = format!("{title} from {low}, saved earlier: {saved_earlier}");
             r.cases += 1;
-            if said != (is_ratio && choice.is_null()) {
-                r.push("RATIO_AS_DIFFERENCE", format!("{title}, ratio scale {choice}"), format!("announced: {said}"));
+            let expected = if is_ratio && !saved_earlier { &ratio } else { &difference };
+            if shape(&auto) != shape(expected) || shape(&ratio) == shape(&difference) {
+                r.push("WRONG_SCALE", &case, format!("ratio scale expected: {}", is_ratio && !saved_earlier));
+            }
+            let said = |sc: &ChartScene| sc.warnings.iter().any(|w| w.message.contains("as a difference"));
+            let names_ratio = title != "Mean difference";
+            if said(&auto) != (names_ratio && (saved_earlier || !is_ratio)) || said(&ratio) || said(&difference) {
+                r.push("RATIO_AS_DIFFERENCE", &case, format!("announced: {}", said(&auto)));
             }
         }
     }
