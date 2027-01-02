@@ -43,7 +43,8 @@ fn new_inspect_save_open_template_and_recalculate_round_trip() {
     assert_eq!(inspect.payload["focus"]["section"], json!("Data"));
 
     let recalc = exec_cmd(&mut session, "project.recalculate", Caller::Mcp, json!({ "include_external_links": false })).unwrap();
-    assert!(recalc.mutated);
+    assert!(!recalc.mutated);
+    assert_eq!(recalc.payload["recalculated_sheets"], json!(0));
 
     let dir = std::env::temp_dir().join(format!("cb-proj-cmd-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -23,6 +23,7 @@ pub use cmd::graph_presets::{
 pub use cmd::{Caller, EngineCommand};
 pub mod dag;
 mod error;
+mod file_constant_hooks;
 pub use error::EngineError;
 pub mod examples;
 pub use examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, ExampleProjectSpec, build_example_session, build_example_session_with_mode};
@@ -1417,7 +1418,7 @@ impl Session {
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
-            Ok(res) => {
+            Ok(mut res) => {
                 if cancelled.load(Ordering::Relaxed) {
                     restore_before(self, before, before_path, before_fingerprint);
                     return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", spec.id))
@@ -1425,6 +1426,11 @@ impl Session {
                         .with_details(json!({ "command_id": spec.id })));
                 }
                 if res.mutated {
+                    let is_doc_replacement = clears_file_path_on_mutate || opens_project_path;
+                    if !is_doc_replacement && let Err(err) = self.recalculate_file_constant_hooks_if_needed(&before, &mut res, cancelled) {
+                        restore_before(self, before, before_path, before_fingerprint);
+                        return Err(err);
+                    }
                     let cp_len_changed = self.doc.checkpoints.len() != before_cp_len;
                     let assets_len_changed = self.doc.image_assets.len() != before_assets_len;
                     let validate_checkpoints = may_modify_checkpoints || cp_len_changed;

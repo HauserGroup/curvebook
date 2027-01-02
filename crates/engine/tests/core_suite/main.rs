@@ -25,6 +25,7 @@ mod engine_v9_provenance_dag;
 mod export_parity_tests;
 mod figure_and_data_export;
 mod frequency_histogram_engine;
+mod fresh_recalc;
 mod graph_and_layout;
 mod graph_defaults;
 mod group_references;
