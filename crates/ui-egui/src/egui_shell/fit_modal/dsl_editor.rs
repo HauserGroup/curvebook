@@ -903,6 +903,8 @@ fn render_dsl_function_picker(
     if let Some(entry) = clicked_entry {
         state.dsl_selected_fn = Some(String::from(entry.id));
         if matches!(entry.kind, DslInsertKind::OdeTemplate)
+            && !is_default_or_preset_dsl(&state.custom_equation_draft)
+            && state.custom_equation_draft.trim() != entry.insert.trim()
             && let curvebook_doc::AnalysisKind::NonlinearRegression(fit) = &spec.kind
         {
             state.previous_dsl_rules_before_preset = (fit.parameter_rules.clone(), fit.relational_constraints.clone());

@@ -163,12 +163,8 @@ impl ResolvedSurvivalStatusCoding {
     ) -> Self {
         let has_typed_override = status_codes.is_some_and(|sc| sc.event.is_some() || sc.censored.is_some());
         let use_table_defaults = !has_typed_override && treat_other_as == SurvivalOtherValuePolicy::Exclude;
-        let event = status_codes
-            .and_then(|sc| sc.event.clone())
-            .unwrap_or(SurvivalStatusCode::Number(table.event_code as f64));
-        let censored = status_codes
-            .and_then(|sc| sc.censored.clone())
-            .unwrap_or(SurvivalStatusCode::Number(table.censored_code as f64));
+        let event = status_codes.and_then(|sc| sc.event.clone()).unwrap_or(SurvivalStatusCode::Number(table.event_code as f64));
+        let censored = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or(SurvivalStatusCode::Number(table.censored_code as f64));
         Self { event, censored, treat_other_as, legacy_strict: use_table_defaults }
     }
 

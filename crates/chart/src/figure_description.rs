@@ -332,8 +332,12 @@ fn collect_series_exact_values(
                 }
             }
         }
-        TableArchetype::Column(t) => collect_column_exact_values(graph, hidden, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out),
-        TableArchetype::Grouped(t) => collect_column_exact_values(graph, hidden, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out),
+        TableArchetype::Column(t) => {
+            collect_column_exact_values(graph, hidden, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out)
+        }
+        TableArchetype::Grouped(t) => {
+            collect_column_exact_values(graph, hidden, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out)
+        }
         _ => {}
     }
 }

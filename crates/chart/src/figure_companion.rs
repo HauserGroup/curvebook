@@ -196,7 +196,6 @@ fn edited_caption(graph: &GraphSheet, scene: &ChartScene, doc: &ProjectDocument)
         let _ = write!(caption, " {}", k.rendered_english);
     }
     Some(caption.trim().to_owned())
->>>>>>> a7a88aa0c (Report true sample sizes, signed gaps and edited captions in figure text (CB-2122, CB-2124 to CB-2130))
 }
 
 /// Returns `true` when `graph`'s editable caption lost a required fact (poisoned `Broken` live
