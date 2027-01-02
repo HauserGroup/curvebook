@@ -29,8 +29,8 @@ pub(super) fn suppression_key(s: AxisLabelSuppression) -> u8 {
 }
 
 /// Compute reading order (row-banded top-to-bottom, left-to-right; exact ties by stored index)
-/// and per-panel row-band indices (`F6.5`). Legacy layouts preserve stored order (`F2.11`).
-pub(super) fn compute_reading_order_and_rows(bounds: &[RectPt], is_legacy: bool) -> (Vec<usize>, Vec<usize>) {
+/// and per-panel row-band indices (`F6.5`).
+pub(super) fn compute_reading_order_and_rows(bounds: &[RectPt]) -> (Vec<usize>, Vec<usize>) {
     let n = bounds.len();
     if n == 0 {
         return (Vec::new(), Vec::new());
@@ -79,9 +79,6 @@ pub(super) fn compute_reading_order_and_rows(bounds: &[RectPt], is_legacy: bool)
         }
     }
 
-    if is_legacy {
-        return ((0..n).collect(), row_indices);
-    }
     (reading_order, row_indices)
 }
 
@@ -228,11 +225,10 @@ pub(super) fn compute_grid_label_suppressions(
     metas: &[LiveGraphMeta<'_>],
     row_indices: &[usize],
     col_indices: &[usize],
-    is_legacy: bool,
 ) -> Vec<AxisLabelSuppression> {
     let n = metas.len();
     let mut out = vec![AxisLabelSuppression::default(); n];
-    if is_legacy || !layout.spec.share_linked_grid_labels || n < 2 {
+    if !layout.spec.share_linked_grid_labels || n < 2 {
         return out;
     }
     for i in 0..n {

@@ -494,7 +494,7 @@ pub(super) fn compile_protrusion_grid_layout(
     let page_pt = layout.spec.page_size_pt();
     let pg = &layout.spec.protrusion_grid;
     let shared_spec = &layout.spec.shared_legend;
-    let suppressions = compute_grid_label_suppressions(layout, doc, ctx.live_graph_metas, &ctx.grid.panel_rows, &ctx.grid.panel_cols, false);
+    let suppressions = compute_grid_label_suppressions(layout, doc, ctx.live_graph_metas, &ctx.grid.panel_rows, &ctx.grid.panel_cols);
 
     // Pass 1: compile each unique (graph_sheet_id, suppression) to measure natural core sizes,
     // outer chrome protrusions, and discrete legend entries.

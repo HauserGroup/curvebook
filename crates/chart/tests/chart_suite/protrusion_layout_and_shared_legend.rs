@@ -2,17 +2,17 @@
 //! - Protrusions-based multi-panel grid layout solver (`Protrusions`, core `plot_rect` alignment,
 //!   `tell_width`/`tell_height`, separate row/column gutters, `tight_fit` canvas sizing, `F6.3`, `F6.6`)
 //! - Shared & merged page-level `Legend` (`merge` + `unique` building on `F6.4`, composite swatches
-//!   combining scatter + fit curve + CI band, and `LegacyV1` preservation `F2.11`).
+//!   combining scatter + fit curve + CI band).
 
 use curvebook_chart::scales::LegendEntry;
 use curvebook_chart::scene::{ChartScene, PathCmd, ScenePrimitive};
 use curvebook_chart::{compile_graph, compile_layout, merge_and_dedupe_legend_entries, preflight_check_scene};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AspectMode, AxisSlot, AxisSpec, Cell, ColorChannelMapping, ConstantValue, CurveSamplePoint, DataSheet,
-    FigureStyleProfile, FittedCurveOverlay, GraphSheet, GraphicalDataObject, GridPanelPlacement, InfoSheet, JournalWidthPreset, LayoutItem,
-    LayoutSheet, LayoutSpec, LegendMode, LinearRegressionSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
-    PageOrientation, PhysicalUnit, ProjectDocument, ProtrusionGridSpec, Protrusions, RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode,
-    ResultSheet, ResultStatus, SharedLegendPosition, SharedLegendSpec, SheetId, SizeChannelMapping, SubcolumnMode, TableArchetype, XyTable,
+    FittedCurveOverlay, GraphSheet, GraphicalDataObject, GridPanelPlacement, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
+    LegendMode, LinearRegressionSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PageOrientation, PhysicalUnit,
+    ProjectDocument, ProtrusionGridSpec, Protrusions, RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus,
+    SharedLegendPosition, SharedLegendSpec, SheetId, SizeChannelMapping, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::SpanWeight;
@@ -469,14 +469,6 @@ fn shared_legend_merges_multilayer_composite_swatches_and_deduplicates_across_pa
         _ => false,
     });
     assert!(has_composite_band_in_legend, "expected composite CI band fill inside shared legend swatch");
-
-    // LegacyV1 layout preserves per-panel behavior and ignores protrusion_grid / shared_legend (F2.11).
-    let mut legacy_spec = lspec.clone();
-    legacy_spec.style_profile = FigureStyleProfile::LegacyV1;
-    let legacy_lay = LayoutSheet::new(SheetId::new("lay-leg"), "Legacy", legacy_spec)?;
-    let legacy_page = compile_layout(&legacy_lay, &doc)?;
-    assert_eq!(count_text(&legacy_page, "Group"), 0, "LegacyV1 must ignore shared_legend");
-    assert!(count_text(&legacy_page, "Control") >= 2, "LegacyV1 must keep per-panel legends");
 
     // Bottom-docked shared legend + edge labels + separate gutters + tight_fit.
     let mut bottom_spec = lspec;

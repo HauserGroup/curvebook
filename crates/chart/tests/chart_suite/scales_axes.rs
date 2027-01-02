@@ -2236,7 +2236,6 @@ fn sub_decade_log10_fallback_keeps_configured_minor_ticks() {
         minor_ticks_per_interval: 3,
         auto_log_minor_ticks: true,
         zero_dose_anchor: false,
-        legacy_v1_axis_mode: false,
     };
     let policy = LocaleNumberPolicy::default();
     let cfg = TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None };
@@ -2343,7 +2342,7 @@ fn polygon_shoelace_area(path: &Path2D) -> f64 {
 
 #[test]
 fn equal_area_markers_match_circle_area_and_multivariate_omits_star() -> TestResult {
-    use curvebook_chart::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode};
+    use curvebook_chart::build_marker_path;
     use curvebook_doc::{
         ColorChannelMapping, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping, VariableRole,
     };
@@ -2359,10 +2358,6 @@ fn equal_area_markers_match_circle_area_and_multivariate_omits_star() -> TestRes
         let area = polygon_shoelace_area(&path);
         let rel_err = (area - target_area).abs() / target_area;
         assert!(rel_err < 1e-6, "{shape:?}: equal-area mismatch (area={area:.6}, target={target_area:.6}, rel_err={rel_err:.2e})");
-
-        let legacy_path = build_marker_path_with_mode(center, r, shape, MarkerSizingMode::LegacyInscribed);
-        let legacy_area = polygon_shoelace_area(&legacy_path);
-        assert!((legacy_area - target_area).abs() / target_area > 0.05, "{shape:?}: legacy mode should stay inscribed");
     }
 
     // Multivariate categorical scatter with 8 groups must not emit a 10-vertex Star polygon (FD20 / F2.5).
@@ -2406,7 +2401,6 @@ fn equal_area_markers_match_circle_area_and_multivariate_omits_star() -> TestRes
 #[test]
 fn shared_arrow_routine_scales_head_with_stem_width_and_stops_stem_at_base() -> TestResult {
     use curvebook_chart::scales::draw_arrow;
-    use curvebook_doc::FigureStyle;
 
     // Direct draw_arrow geometry check: head is 5.5 x 4.5 stem widths, min 3 pt, max 60% length,
     // stem uses LineCap::Butt and stops at head base (zero ink past tip).
@@ -2436,7 +2430,7 @@ fn shared_arrow_routine_scales_head_with_stem_width_and_stops_stem_at_base() -> 
         assert!(((w1.y - w2.y).abs() - 4.5 * stem_w).abs() < 1e-9, "head width must be 4.5 * stem_w");
     }
 
-    // GraphAnnotation::LineOrArrow respects optional width_pt and LegacyV1 fallback (1.25 pt).
+    // GraphAnnotation::LineOrArrow respects optional width_pt.
     let mut doc = ProjectDocument::new("ArrowAnn")?;
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
     xy.set_x_cell(0, Cell::number(1.0))?;
@@ -2464,24 +2458,6 @@ fn shared_arrow_routine_scales_head_with_stem_width_and_stops_stem_at_base() -> 
         _ => false,
     });
     assert!(has_2pt_butt, "UnifiedV1 arrow annotation with width_pt=2.0 must emit 2.0 pt Butt-capped stem");
-
-    let mut gs_legacy = GraphSheet::new_uninitialized_for_data("g-arr-l", &ds)?;
-    gs_legacy.initialized = true;
-    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
-    gs_legacy.spec.annotations.push(GraphAnnotation::LineOrArrow {
-        start_pt: (20.0, 20.0),
-        end_pt: (120.0, 20.0),
-        arrowhead: true,
-        dash: LineDashStyle::Solid,
-        color: Rgba8::rgb(10, 200, 10),
-        width_pt: None,
-    });
-    let sc_l = compile_graph(&gs_legacy, &doc)?;
-    let has_legacy_125 = sc_l.primitives.iter().any(|p| match p {
-        ScenePrimitive::Path { stroke: Some(s), .. } => s.color == Rgba8::rgb(10, 200, 10) && (s.width_pt - 1.25).abs() < 1e-9,
-        _ => false,
-    });
-    assert!(has_legacy_125, "LegacyV1 arrow annotation with width_pt=None must preserve 1.25 pt width");
     Ok(())
 }
 

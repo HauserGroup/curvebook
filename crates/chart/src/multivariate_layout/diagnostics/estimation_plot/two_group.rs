@@ -159,9 +159,8 @@ pub(super) fn compile_gardner_altman(
     };
     let drawn_before = (scene.primitives.len(), scene.warnings.len());
     let (mut x_axis, mut y_axis, _) = layout_and_render_segmented_chrome(scene, &frame_graph, doc, &frame, typography);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut delta_baseline_pt = None;
-    if !legacy_v1 && delta_line_meets_names(scene, drawn_before.0, &data, &style, typography) {
+    if delta_line_meets_names(scene, drawn_before.0, &data, &style, typography) {
         // Give the line with the difference its own place at the foot of the page.
         scene.primitives.truncate(drawn_before.0);
         scene.warnings.truncate(drawn_before.1);
@@ -206,7 +205,6 @@ pub(super) fn compile_gardner_altman(
             color: col_a,
             dot_r: 2.4,
             stroke_width_pt: 0.45, // design-token-exempt: estimation plot observation marker outline
-            legacy_spacing_mult: 2.15,
             paired: data.draw_paired_lines,
             is_horizontal: false,
         },
@@ -225,7 +223,6 @@ pub(super) fn compile_gardner_altman(
             color: col_b,
             dot_r: 2.4,
             stroke_width_pt: 0.45, // design-token-exempt: estimation plot observation marker outline
-            legacy_spacing_mult: 2.15,
             paired: data.draw_paired_lines,
             is_horizontal: false,
         },
@@ -432,15 +429,7 @@ fn render_floating_difference_axis(
     diff_axis_spec.segments = vec![AxisSegment { scale: diff_scale, ..AxisSegment::default() }];
     let (_, y_d_lo_pt) = y_axis.map_value(effect_anchor_value(data, d_lo)).unwrap_or((0, left_r.bottom()));
     let (_, y_d_hi_pt) = y_axis.map_value(effect_anchor_value(data, d_hi)).unwrap_or((0, left_r.y));
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let diff_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
-        &diff_axis_spec,
-        crate::scales::AxisOrientation::Vertical,
-        y_d_lo_pt,
-        y_d_hi_pt,
-        (d_lo, d_hi),
-        legacy_v1,
-    );
+    let diff_axis = SegmentedAxis::build_exact(&diff_axis_spec, crate::scales::AxisOrientation::Vertical, y_d_lo_pt, y_d_hi_pt, (d_lo, d_hi));
 
     let d_span = (d_hi - d_lo).abs();
     let bound_tol = 1e-9 * (max_diff_hi - max_diff_lo).abs();
@@ -527,12 +516,11 @@ fn render_floating_difference_axis(
         }
     });
     // The title ends above the line with the difference.
-    let title_foot =
-        if legacy_v1 { scene.height_pt } else { delta_baseline_pt.unwrap_or(left_r.bottom() + 13.0).min(scene.height_pt) - style.dense_pt };
+    let title_foot = delta_baseline_pt.unwrap_or(left_r.bottom() + 13.0).min(scene.height_pt) - style.dense_pt;
     let max_title_span = (title_foot - 8.0).max(12.0);
     let title_width = |t: &str, pt: f64| t.lines().map(|l| text_metrics(l, pt, typography).width_pt).fold(0.0_f64, f64::max);
     let too_small_on_one_line = style.tick_pt * max_title_span < super::multi_group::MIN_TITLE_PT * title_width(&right_title, style.tick_pt);
-    let right_title = if legacy_v1 || !too_small_on_one_line {
+    let right_title = if !too_small_on_one_line {
         right_title
     } else {
         super::multi_group::break_title_to_panel(&right_title, max_title_span, style.tick_pt, typography)
@@ -584,7 +572,6 @@ fn render_floating_difference_axis(
                 fill: FillPaint::solid(violin_col.with_alpha(95)),
                 stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
                 clip: eff_clip,
-                legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
             },
         );
     }

@@ -486,6 +486,7 @@ impl UiApp {
             cv.direct_label_drag = None;
             cv.dragging_user_guide = None;
             cv.annotation_drag_preview = None;
+            cv.active_nudge = None;
             // Clear index-based canvas selection on undo/redo/restore so reordering objects never
             // leaves a different object selected (`CB-1846`).
             cv.selected_panel_index = None;
@@ -502,6 +503,8 @@ impl UiApp {
         self.grid.row_titles_collapsed_override = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
         self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
+        self.egui_views.trailing_studio.buffered = Default::default();
+        self.egui_views.trailing_studio.layout.panel_size_draft = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();
     }
@@ -544,7 +547,14 @@ impl UiApp {
         }
         if matches!(
             command_id,
-            "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "project.instantiateTemplate" | "edit.undo" | "edit.redo"
+            "project.new"
+                | "file.new"
+                | "project.open"
+                | "project.openExample"
+                | "project.restoreCheckpoint"
+                | "project.instantiateTemplate"
+                | "edit.undo"
+                | "edit.redo"
         ) {
             self.reset_ephemeral_project_state();
         }
@@ -553,7 +563,7 @@ impl UiApp {
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
             self.sync_external_link_baselines();
             self.arm_reopen_rollup_if_needed();
-        } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+        } else if matches!(command_id, "project.new" | "file.new" | "project.openExample" | "project.instantiateTemplate") {
             self.shell.appended_cluster_columns.clear();
             self.clear_reopen_rollup();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
@@ -734,7 +744,8 @@ impl UiApp {
     /// Replace the active [`Session`] (e.g. when loading a dropped project into an existing
     /// window) while preserving host security policies (`path_policy`, `human_path_only`), OS
     /// adapters (`clipboard_adapter`, `url_opener`, `egui_dispatch_hook`), and user preferences
-    /// (`theme`, `locale`, `shortcuts`, `host_draws_menu_bar`, `rulers_visible`).
+    /// (`theme`, `locale`, `shortcuts`, `host_draws_menu_bar`, `rulers_visible`, and the
+    /// default-handler tip's open count and threshold).
     pub fn replace_session_preserving_policies(&mut self, mut session: Session) {
         session.set_path_policy(self.session.path_policy().clone());
 
@@ -744,6 +755,8 @@ impl UiApp {
         let saved_export_figure_default = self.saved_export_figure_default().cloned();
         let saved_import_wizard_preset = self.saved_import_wizard_preset().cloned();
         let saved_stats_defaults = std::mem::take(&mut self.egui_views.stats_modals.saved_defaults);
+        let external_scientific_open_count = self.egui_views.center_stage.external_scientific_open_count;
+        let external_default_handler_tip_at_open = self.egui_views.center_stage.external_default_handler_tip_at_open;
         self.session = session;
         self.nav = WorkspaceNavState::default();
         self.grid = GridViewState::default();
@@ -763,6 +776,8 @@ impl UiApp {
         {
             self.egui_views = egui_shell::EguiShellViewState::default();
             self.egui_views.stats_modals.saved_defaults = saved_stats_defaults;
+            self.egui_views.center_stage.external_scientific_open_count = external_scientific_open_count;
+            self.egui_views.center_stage.external_default_handler_tip_at_open = external_default_handler_tip_at_open;
         }
         self.apply_workspace_layout_preferences(layout_prefs);
         self.set_saved_descriptive_default(saved_descriptive_default);

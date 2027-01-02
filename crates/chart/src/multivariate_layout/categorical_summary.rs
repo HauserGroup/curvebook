@@ -41,7 +41,6 @@ struct CatSlotDraw<'a> {
     cx: f64,
     box_w: f64,
     y_axis: &'a SegmentedAxis,
-    legacy_v1: bool,
     declared_ratio: bool,
     style: &'a crate::ResolvedFigureStyle,
 }
@@ -118,7 +117,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
     let box_w = draw.box_w;
     let y_axis = draw.y_axis;
     let color = draw.color;
-    let (default_stroke_color, default_stroke_width) = if draw.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (color, 0.0) };
+    let (default_stroke_color, default_stroke_width) = (color, 0.0);
     let default_dot = MarkerStyle {
         shape: MarkerShape::Circle,
         fill_mode: MarkerFillMode::Filled,
@@ -159,7 +158,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                 }
             }
             if let Some(overlay_style) = *replicate_overlay {
-                let (bar_stroke_color, bar_stroke_width) = if draw.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (Rgba8::BLACK, 0.5) };
+                let (bar_stroke_color, bar_stroke_width) = (Rgba8::BLACK, 0.5);
                 let bar_dot = MarkerStyle {
                     fill_color: Rgba8::rgb(35, 35, 35),
                     stroke_color: bar_stroke_color,
@@ -215,7 +214,6 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     val_axis: y_axis,
                     series_label: draw.level_label,
                     is_horizontal: false,
-                    legacy_v1: draw.legacy_v1,
                     cached_unclipped_kde: slot.cached_unclipped_kde.as_deref(),
                 },
             );
@@ -250,7 +248,6 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     val_axis: y_axis,
                     series_label: draw.level_label,
                     is_horizontal: false,
-                    legacy_v1: draw.legacy_v1,
                     cached_unclipped_kde: slot.cached_unclipped_kde.as_deref(),
                 },
             );
@@ -584,12 +581,11 @@ pub(super) fn compile_categorical_summary(
         let slot_hi = x_axis.map_value((idx + 1) as f64).map_or(r.right(), |(_, pt)| pt);
         let slot_w = (slot_hi - slot_lo).abs().max(8.0);
         let color = graph.spec.palette.color_at(idx);
-        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let explicit_pat = override_series_index
             .and_then(|si| graph.spec.series.get(si))
             .or_else(|| graph.spec.series.first())
             .map_or(FillPattern::Solid, |s| s.fill_pattern);
-        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, idx, levels.len(), legacy_v1);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, idx, levels.len());
         let box_w = if matches!(gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
             override_series_index
                 .and_then(|si| graph.spec.series.get(si))
@@ -619,7 +615,6 @@ pub(super) fn compile_categorical_summary(
                 cx,
                 box_w,
                 y_axis: &y_axis,
-                legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
                 declared_ratio,
                 style: &style,
             },

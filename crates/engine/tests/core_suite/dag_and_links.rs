@@ -728,7 +728,7 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
         lin.pairwise_comparisons.push(PairwiseComparisonRecord::unestimated((0, 1), ("A".into(), "B".into()), Some(1.0), 0.01, false, true));
         lin.checklist.push(ChecklistItem {
             assumption: "Stale item".into(),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: None,
             explanation: "Stale detail".into(),
             remediation: None,
@@ -1510,7 +1510,8 @@ fn link_expansion_blocks_overwrite_of_manual_cells_and_neighboring_links() {
 
     fs::write(&csv_b1, "11\n22\n33\n44\n").unwrap();
     let recalc_b = ok_cmd(&mut s_b, "project.recalculate", json!({ "include_external_links": true }));
-    assert_eq!(recalc_b.payload["refreshed_links"], json!(1), "only lnk-2 should refresh cleanly");
+    assert_eq!(recalc_b.payload["refreshed_links"], json!(0), "lnk-1 is blocked and unchanged lnk-2 is a no-op");
+    assert!(!ds(&s_b, "dst-b").linked_regions[1].provenance_summary.starts_with("[Conflict]"));
     assert!(recalc_b.warnings.iter().any(|w| w.contains("lnk-2")), "expected overlap warning in {:?}", recalc_b.warnings);
     assert_eq!(col_opt_nums(&s_b, "dst-b", 0), vec![Some(1.0), Some(2.0), None, Some(50.0), Some(60.0)]);
     assert_eq!(ds(&s_b, "dst-b").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
@@ -2499,10 +2500,14 @@ fn sparse_large_link_refresh_remains_linear_and_catches_unowned_collision() {
     );
     assert!(ds(&s, "sp").linked_regions[0].owned_cells.is_some());
 
-    let start = std::time::Instant::now();
     let rec = ok_cmd(&mut s, "project.recalculate", json!({}));
-    assert!(start.elapsed() < std::time::Duration::from_secs(5), "sparse unchanged refresh took {:?}", start.elapsed());
-    assert_eq!(rec.payload["refreshed_links"], 1);
+    assert_eq!((rec.payload["refreshed_links"].as_u64(), rec.mutated), (Some(0), false));
+    csv = csv.replacen("0,0\n", "1,0\n", 1);
+    fs::write(&sparse_path, &csv).unwrap();
+    let start = std::time::Instant::now();
+    let rec_changed = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "sparse changed refresh took {:?}", start.elapsed());
+    assert_eq!((rec_changed.payload["refreshed_links"].as_u64(), cell_num(&s, "sp", 0, 0, 0)), (Some(1), Some(1.0)));
 
     // Put a manual value into the unowned trailing slot (row 9999, col 1), then supply the missing value in CSV -> Conflict caught.
     ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "sp", "row": 9999, "col": 1, "value": 777.0 }));

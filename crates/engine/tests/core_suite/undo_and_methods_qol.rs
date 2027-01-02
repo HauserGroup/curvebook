@@ -444,8 +444,8 @@ fn legacy_pass_checklist_roundtrips_and_renders_as_info_in_methods_report() {
     doc.add_data_sheet(col_sheet("col-1", "Groups", &[("A", &[10.1, 10.4, 9.8, 10.2, 9.9, 10.3]), ("B", &[12.0, 12.4, 11.8, 12.1, 11.9, 12.3])]))
         .unwrap();
 
-    // 1. Reopened legacy ResultSheet retains saved `ChecklistStatus::Pass` across serde roundtrip,
-    //    and renders cleanly as `[INFO]` (never `[PASS]`) in FullReport outputs.
+    // 1. Reopened legacy ResultSheet with saved `"Pass"` status deserializes to `ChecklistStatus::Info`
+    //    via serde alias, and renders cleanly as `[INFO]` (never `[PASS]`) in FullReport outputs.
     let legacy_spec = AnalysisSpec::new(
         "res-legacy",
         "col-1",
@@ -456,13 +456,14 @@ fn legacy_pass_checklist_roundtrips_and_renders_as_info_in_methods_report() {
     legacy_res.status = ResultStatus::UpToDate;
     legacy_res.checklist.push(ChecklistItem {
         assumption: String::from("One-sample Gaussian assumption"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("n = 6")),
         explanation: String::from("Saved by an earlier CurveBook release."),
         remediation: None,
     });
-    let roundtripped: ResultSheet = serde_json::from_str(&serde_json::to_string(&legacy_res).unwrap()).unwrap();
-    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Pass, "reopened legacy sheet must preserve saved Pass status");
+    let legacy_json = serde_json::to_string(&legacy_res).unwrap().replace("\"status\":\"Info\"", "\"status\":\"Pass\"");
+    let roundtripped: ResultSheet = serde_json::from_str(&legacy_json).unwrap();
+    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Info, "reopened legacy Pass status must deserialize as Info");
     doc.add_result_sheet(roundtripped).unwrap();
 
     for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {

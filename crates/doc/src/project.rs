@@ -1238,7 +1238,16 @@ where
         deps.push(src.clone());
     }
     rs.analysis.kind.visit_sheet_ids(|id| deps.push(id.clone()));
-    let mut needs_fallback = false;
+    let mut needs_fallback = matches!(
+        &rs.analysis.kind,
+        crate::AnalysisKind::Transform(
+            crate::TransformAnalysisSpec::Math { .. } | crate::TransformAnalysisSpec::SelectAndTransform { filter_formula: Some(_), .. }
+        )
+    ) || matches!(
+        &rs.analysis.kind,
+        crate::AnalysisKind::Transform(crate::TransformAnalysisSpec::SelectAndTransform { derived_columns, .. })
+            if !derived_columns.is_empty()
+    );
     rs.analysis.kind.visit_hooks(|h| {
         if matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }) {
             needs_fallback = true;

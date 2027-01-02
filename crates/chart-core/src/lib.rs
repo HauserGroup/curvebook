@@ -50,26 +50,23 @@ pub fn excluded_point_marker_style(size_pt: f64) -> MarkerStyle {
     }
 }
 
-/// Returns `true` when excluded numeric observations should be drawn as open grey marks (`F4.3`, `F2.11`).
+/// Returns `true` when excluded numeric observations should be drawn as open grey marks (`F4.3`).
 #[doc(hidden)]
 #[must_use]
 pub fn should_draw_excluded_points(spec: &GraphSpec) -> bool {
-    !matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) && !spec.hide_excluded_points
+    !spec.hide_excluded_points
 }
 
 pub use column_grouped::{
     infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, nested_graph_unit_summary_for_sheet, pluralize_nested_noun,
 };
-pub use figure_style::{
-    ResolvedFigureStyle, ResolvedMarkerShapeCycle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style,
-    resolve_layout_figure_style,
-};
+pub use figure_style::{ResolvedFigureStyle, ResolvedMarkerShapeCycle, UNIFIED_V1_STYLE, resolve_figure_style, resolve_layout_figure_style};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
     PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, evaluate_fit_summary_placement, extract_fit_summary_entries,
     fit_summary_column_widths, measure_fit_summary_card, render_fit_summary_card,
 };
-pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
+pub use markers::{build_marker_path, emit_marker, marker_effective_radius};
 pub use raster_layer::{DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD, DEFAULT_RASTER_LAYER_DPI, RasterLayer};
 pub use scales::merge_and_dedupe_legend_entries;
 pub use scene::{

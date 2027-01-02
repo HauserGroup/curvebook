@@ -39,7 +39,7 @@ See [Analysis Registry: `generalized-linear-model`](../registry/tables.html#anal
 |---|---|
 | Family & intercept | Gaussian linear (`family = linear`), intercept included (`include_intercept = true`) |
 | Weighting & dispersion | Unweighted (`weights = none`), canonical dispersion (`dispersion_mode = canonical`) |
-| Confidence intervals & diagnostics | Symmetric Wald CIs (`ci_method = wald`), `compute_vif = true`, `emit_influence_diagnostics = false` |
+| Confidence intervals & diagnostics | Symmetric Wald CIs (`ci_method = wald`; prefer profile-likelihood `ci_method = profile_likelihood` for small-sample or asymmetric logistic, Poisson, and NB2 GLMs), `compute_vif = true`, `emit_influence_diagnostics = false` |
 | Logistic classification cutoff | `0.5` |
 
 ### References & verification
@@ -72,7 +72,7 @@ Use this analysis for exploratory dimensionality reduction, pairwise correlation
 ### Reported outputs & interpretation
 
 - **PCA and PCR:** **Summary** (eigenvalues; PCR $R^2$, adjusted $R^2$, *F*, RMSE, AIC/BIC), **Parameters and CIs** (loadings, predictor and component estimates), score and biplot coordinates, and **Diagnostics** (leverage and Cook's $D$).
-- **Correlation matrix:** Symmetric matrices of correlation coefficients, unadjusted *P* values, Benjamini–Hochberg *q* values, and pairwise sample counts $n_{ij}$.
+- **Correlation matrix:** Symmetric matrices of correlation coefficients, unadjusted *P* values, Benjamini–Hochberg *q* values, and pairwise sample counts $n_{ij}$ (confidence intervals for individual correlation coefficients are not reported in the matrix summary).
 - **Clustering:** **Summary** and **Parameters and CIs** (cluster centroids, assignments, within-cluster sum of squares, mean silhouette), **Diagnostics** (linkage merge schedule, cut silhouettes, cophenetic $r$, gap statistic), and **Covariance Matrix** (full distance and cophenetic matrices for smaller tables).
 - **Multiple imputation:** Pooled means and optional pooled OLS regression coefficients with pooled SE, *t*, *P*, Barnard–Rubin CIs, and fraction of missing information (FMI).
 
@@ -119,7 +119,7 @@ See [Analysis Registry: `multivariate`](../registry/tables.html#analysis-kind-mu
 
 Use one-way / *k*-group ANCOVA to compare group means on a continuous outcome while linearly adjusting for one or more continuous covariates. Open it from **Analyze › Analyze…** under **Multivariate**.
 
-It works with **Multiple Variables** tables (response, categorical grouping factor, and one or more covariate columns) and **XY** tables (treating *X* as the covariate and each *Y* dataset as a group). Choose Type III (marginal, default for unbalanced designs) or Type I (sequential, covariates entered first) sums of squares, an optional group-by-covariate interaction test for homogeneity of regression slopes, partial $\eta^2$ and $\omega^2$ effect sizes, and covariate-adjusted pairwise contrasts using the multiplicity methods in [Statistical analyses reference](../analyses.md).
+It works with **Multiple Variables** tables (response, categorical grouping factor, and one or more covariate columns) and **XY** tables (treating *X* as the covariate and each *Y* dataset as a group). Choose Type III (marginal, default for unbalanced designs) or Type I (sequential, covariates entered first) sums of squares, an optional group-by-covariate interaction test for homogeneity of regression slopes, partial $\eta^2_p$ and $\omega^2_p$ effect sizes, and covariate-adjusted pairwise contrasts using the multiplicity methods in [Statistical analyses reference](../analyses.md).
 
 ### Reported outputs & interpretation
 
@@ -134,7 +134,7 @@ See [Analysis Registry: `ancova`](../registry/tables.html#analysis-kind-ancova) 
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics:** Warns when the homogeneity-of-slopes interaction test is significant ($P < \alpha$), reports Shapiro–Wilk normality of residuals, and lists omitted incomplete rows.
+- **Checklist diagnostics:** Warns when the homogeneity-of-slopes interaction test shows evidence of non-parallel slopes ($P < \alpha$), reports Shapiro–Wilk normality of residuals, and lists omitted incomplete rows.
 - **Design and sample-size requirements:** Requires at least 2 non-empty groups, at least 1 continuous covariate, a full-rank additive design matrix, and residual degrees of freedom $n - k - q \ge 1$. Collinear covariates or zero residual df return a structured error.
 - **Raw observations required:** Pre-summarized XY subcolumns are rejected.
 
@@ -180,7 +180,7 @@ See [Analysis Registry: `manova`](../registry/tables.html#analysis-kind-manova) 
 
 ### Assumptions, diagnostics & edge cases
 
-- **Missing rows and sample size:** Incomplete or excluded rows are dropped listwise, and retained/omitted counts are reported. The checklist notes the Pillai's trace omnibus decision and warns when total sample size is small relative to $g \times p$.
+- **Missing rows and sample size:** Incomplete or excluded rows are dropped listwise, and retained/omitted counts are reported. The checklist reports the Pillai's trace omnibus result and warns when total sample size is small relative to $g \times p$.
 - **Rank and degrees-of-freedom limits:** Requires $g \ge 2$ groups, $p \ge 2$ response variables, and error degrees of freedom $\nu_e = N - g \ge p$ so $E$ is strictly positive definite. When $s > 1$ and $\nu_e \le p + 1$, Hotelling–Lawley's *F* approximation is undefined and its *F*, denominator df, and *P* cells are left blank.
 - **Collinearity:** Perfectly collinear responses or zero within-group error variance return a zero-variance error instead of `NaN`.
 

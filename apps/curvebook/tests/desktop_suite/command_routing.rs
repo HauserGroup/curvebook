@@ -192,7 +192,6 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
         | "graph.applyCanvasPreset"
         | "ui.canvas.applyPreset"
         | "graph.insertImage"
-        | "graph.updateFigureStyle"
         | "graph.restoreAdvisories"
         | "graph.dismissAdvisory"
         | "graph.editCaption"
@@ -377,10 +376,10 @@ fn submenu_variants_and_diagnostics_route_and_persist_preferences() -> Result<()
     assert!((g_size.width - exp.width).abs() < 1e-3 && (g_size.height - exp.height).abs() < 1e-3);
 
     let before = rt.window(wid)?.app().document().clone();
-    let rem = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("ui.result.applyRemediation") })?;
-    let rem_res = rem.command_result.ok_or("missing remediation result")?;
+    let diag = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("ui.result.inspectDiagnostics") })?;
+    let diag_res = diag.command_result.ok_or("missing diagnostics result")?;
     assert!(
-        rem.handled && rt.window(wid)?.app().document() == &before && rem_res["mutated"] == json!(false) && rem_res["result_sheet_id"].is_string()
+        diag.handled && rt.window(wid)?.app().document() == &before && diag_res["mutated"] == json!(false) && diag_res["result_sheet_id"].is_string()
     );
     Ok(())
 }

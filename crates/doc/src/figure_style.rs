@@ -1,28 +1,24 @@
 //! Unified figure-style tokens and profile versioning (`R24.4a` / `docs/figure-design.md` §2).
 //!
 //! Each [`crate::GraphSpec`] carries one [`FigureStyle`] specifying its active
-//! [`FigureStyleProfile`] (`UnifiedV1` or `LegacyV1`) and optional graph-level overrides
+//! [`FigureStyleProfile`] (`UnifiedV1`) and optional graph-level overrides
 //! (`F2.7` defaults cascade: built-in profile -> project -> graph -> series -> element).
 
 use curvebook_palette::MarkerShape;
 
 use crate::error::DocError;
-use crate::graph::{DiagnosticPlotKind, GraphKind};
+use crate::graph::GraphKind;
 
 /// Maximum number of entries allowed in [`FigureMarkerRole::shape_cycle`] (`F2.5`, `F6.1`).
 pub const MAX_MARKER_SHAPE_CYCLE: usize = 16;
 
-/// Versioned figure-style profile governing built-in defaults and legacy drawing behaviour (`F2.11`).
+/// Versioned figure-style profile governing built-in defaults (`F2.11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum FigureStyleProfile {
     /// Unified publication figure style (`docs/figure-design.md` §2.1–§2.3).
-    UnifiedV1,
-    /// Frozen pre-refactor per-family style preserving saved schema `<= 11` figures (`F2.11`).
-    ///
-    /// Default in `R24.4a` so existing and newly created graphs produce zero visible change until
-    /// `UnifiedV1` defaults are activated in `R24.4b`.
     #[default]
-    LegacyV1,
+    #[serde(alias = "LegacyV1")]
+    UnifiedV1,
 }
 
 /// Optional graph- or project-level overrides for figure typography roles (`docs/figure-design.md` §2.1).
@@ -295,7 +291,7 @@ impl FigureSpacingScale {
 /// Complete figure-style configuration attached to a [`crate::GraphSpec`] or [`crate::ProjectDocument`] (`F2.1`, `F2.7`, `F2.11`).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct FigureStyle {
-    /// Active built-in style profile (`LegacyV1` or `UnifiedV1`).
+    /// Active built-in style profile (`UnifiedV1`).
     #[serde(default)]
     pub profile: FigureStyleProfile,
     /// Optional typography role overrides.
@@ -313,38 +309,6 @@ pub struct FigureStyle {
 }
 
 impl FigureStyle {
-    /// Construct an un-overridden [`FigureStyleProfile::LegacyV1`] style.
-    #[must_use]
-    pub const fn legacy_v1() -> Self {
-        Self {
-            profile: FigureStyleProfile::LegacyV1,
-            type_roles: FigureTypeRoles {
-                title_pt: None,
-                axis_title_pt: None,
-                tick_pt: None,
-                legend_pt: None,
-                annotation_pt: None,
-                dense_pt: None,
-                badge_pt: None,
-            },
-            stroke_roles: FigureStrokeRoles {
-                axis_pt: None,
-                tick_length_pt: None,
-                error_bar_pt: None,
-                error_cap_width_pt: None,
-                error_bar_dash: None,
-                data_line_pt: None,
-                fit_curve_pt: None,
-                reference_pt: None,
-                grid_pt: None,
-                arrow_pt: None,
-                leader_pt: None,
-            },
-            marker_role: FigureMarkerRole { diameter_pt: None, outline_pt: None, shape_cycle: None },
-            spacing: FigureSpacingScale { xs_pt: None, sm_pt: None, md_pt: None, lg_pt: None, xl_pt: None },
-        }
-    }
-
     /// Construct an un-overridden [`FigureStyleProfile::UnifiedV1`] style.
     #[must_use]
     pub const fn unified_v1() -> Self {
@@ -494,45 +458,12 @@ pub const UNIFIED_V1_DEFAULTS: FigureStyleDefaults = FigureStyleDefaults {
     spacing_xl_pt: 12.0,
 };
 
-const LEGACY_V1_BASE_DEFAULTS: FigureStyleDefaults = FigureStyleDefaults { badge_pt: 11.5, arrow_pt: 1.25, leader_pt: 0.65, ..UNIFIED_V1_DEFAULTS };
-
 /// Resolve the built-in effective default values for `(profile, kind)` (`F2.11`, `F6.1`).
 ///
-/// Mirrors `curvebook_chart::UNIFIED_V1_STYLE` and `curvebook_chart::legacy_figure_style_for_family`
-/// so cross-profile and cross-family style copying compares identical effective defaults.
+/// Mirrors `curvebook_chart::UNIFIED_V1_STYLE` so style copying compares identical effective defaults.
 #[must_use]
-pub const fn figure_style_defaults(profile: FigureStyleProfile, kind: GraphKind) -> FigureStyleDefaults {
-    match profile {
-        FigureStyleProfile::UnifiedV1 => UNIFIED_V1_DEFAULTS,
-        FigureStyleProfile::LegacyV1 => match kind {
-            GraphKind::Xy => FigureStyleDefaults { data_line_pt: 1.5, ..LEGACY_V1_BASE_DEFAULTS },
-            GraphKind::PartsOfWhole => FigureStyleDefaults { tick_pt: 8.0, axis_pt: 0.9, data_line_pt: 0.9, ..LEGACY_V1_BASE_DEFAULTS },
-            GraphKind::Survival => FigureStyleDefaults { data_line_pt: 1.8, ..LEGACY_V1_BASE_DEFAULTS },
-            GraphKind::Histogram => FigureStyleDefaults { data_line_pt: 0.9, fit_curve_pt: 1.8, ..LEGACY_V1_BASE_DEFAULTS },
-            GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => FigureStyleDefaults { arrow_pt: 1.35, legend_pt: 7.5, ..LEGACY_V1_BASE_DEFAULTS },
-            GraphKind::Column
-            | GraphKind::Grouped
-            | GraphKind::Contingency
-            | GraphKind::MultipleVariables
-            | GraphKind::Diagnostic(
-                DiagnosticPlotKind::Dendrogram
-                | DiagnosticPlotKind::GapStatisticPlot
-                | DiagnosticPlotKind::RocCurve
-                | DiagnosticPlotKind::ForestPlot
-                | DiagnosticPlotKind::Heatmap
-                | DiagnosticPlotKind::ParameterCorrelationHeatmap
-                | DiagnosticPlotKind::Volcano
-                | DiagnosticPlotKind::BlandAltman
-                | DiagnosticPlotKind::ResidualPlot
-                | DiagnosticPlotKind::NormalQqPlot
-                | DiagnosticPlotKind::HomoscedasticityPlot
-                | DiagnosticPlotKind::ActualVsPredictedPlot
-                | DiagnosticPlotKind::ResidualVsRowPlot
-                | DiagnosticPlotKind::LognormalQqPlot
-                | DiagnosticPlotKind::EstimationPlot,
-            ) => LEGACY_V1_BASE_DEFAULTS,
-        },
-    }
+pub const fn figure_style_defaults(_profile: FigureStyleProfile, _kind: GraphKind) -> FigureStyleDefaults {
+    UNIFIED_V1_DEFAULTS
 }
 
 #[cfg(test)]

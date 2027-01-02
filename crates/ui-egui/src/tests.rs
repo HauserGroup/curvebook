@@ -8,7 +8,7 @@ use super::{ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, parse_control_por
 
 #[test]
 fn ui_commands_table_covers_parity_surface() {
-    assert_eq!(UI_COMMANDS.len(), 129);
+    assert_eq!(UI_COMMANDS.len(), 127);
     for required in [
         "ui.project.openExample",
         "ui.import.data.open",
@@ -34,7 +34,6 @@ fn ui_commands_table_covers_parity_surface() {
         "edit.copyGraphStyle",
         "edit.pasteGraphStyle",
         "ui.applyPipeline.open",
-        "ui.graph.updateFigureStyle",
         "ui.graph.create.open",
         "ui.layout.equalizeScaling.open",
         "ui.layout.distribute",
@@ -58,7 +57,6 @@ fn ui_commands_table_covers_parity_surface() {
         "ui.split.toggle",
         "ui.brush.point",
         "ui.result.copyMethodsReport",
-        "ui.result.applyRemediation",
         "ui.result.copyAiBundle",
         "ui.canvas.applyPreset",
         "ui.canvas.preflight",

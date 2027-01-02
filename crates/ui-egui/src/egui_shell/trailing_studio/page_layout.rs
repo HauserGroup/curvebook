@@ -999,9 +999,7 @@ fn render_selected_panel_bounds_controls(
         }
     };
     let item_id = item.id();
-    let aligned_grid_locks_size = matches!(item, LayoutItem::LiveGraph { .. })
-        && !matches!(ls.spec.style_profile, curvebook_doc::FigureStyleProfile::LegacyV1)
-        && ls.spec.protrusion_grid.enabled;
+    let aligned_grid_locks_size = matches!(item, LayoutItem::LiveGraph { .. }) && ls.spec.protrusion_grid.enabled;
     let enabled = ctx_in.enabled && !aligned_grid_locks_size;
     let size_disabled_reason =
         (ctx_in.enabled && aligned_grid_locks_size).then_some(tr(ctx_in.tokens.locale, "tooltip.studio.layout.disabled.aligned_grid_size"));

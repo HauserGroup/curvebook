@@ -28,7 +28,7 @@ Defaults quietly shape which observations count, which effect is estimated, and 
 | Very small groups on new graphs | Individual points and mean mark only ($n \le 3$) | Explicit error bars of your choice | Avoids noisy, misleading intervals on three or fewer observations. |
 | New forest plots of a column named after a ratio | Ratio scale, no-effect line at 1 | Scale of differences (`forest_ratio_scale: false`) | A hazard or odds ratio of 1 means no effect, so a line at 0 would mislead. |
 | Default figure palette | Curvebook palette with dark outlines and light-line edges | Curvebook bright, Okabe–Ito, Paul Tol, Monochrome | Keeps every series legible on white paper, in print, and with CVD. |
-| *P* values and significance markers | Exact numeric *P* values with hover S-values; stars off | Significance stars and brackets | Preserves full evidential precision without a binary 0.05 cliff. |
+| *P* values and significance markers | Numeric *P* values with hover S-values; stars off | Significance stars and brackets | Preserves full evidential precision without a binary 0.05 cliff. |
 | Repeated-measures ANOVA | Greenhouse–Geisser sphericity correction | Huynh–Feldt, uncorrected *F*, or REML mixed model | Protects against violated sphericity without a Mauchly pretest. |
 | Mixed-effects and nested models | REML with Kenward–Roger degrees of freedom | Satterthwaite degrees of freedom | Reduces variance bias and protects small-sample *P* values. |
 | Nonlinear curve-fit intervals | Profile-likelihood confidence intervals | Symmetric Wald intervals | Captures asymmetric parameter uncertainty and open plateaus. |
@@ -89,7 +89,7 @@ CurveBook also leaves the normality test battery off by default in routine descr
 
 ### Numeric *P* values, S-values, and 95% confidence {#p-values-and-confidence}
 
-CurveBook leads results with the estimated effect and its confidence interval, followed by an exact numeric *P* value. Hovering over a *P* value displays its **S-value** ($S = -\log_2 P$), translating refutational evidence into an intuitive coin-flip scale. Significance stars are off by default so results are not reduced to a 0.05 cliff, and can be enabled per analysis when a journal requires them. See [Interpreting P values, confidence intervals, and S-values](interpreting-results.md) for a full guide.
+CurveBook leads results with the estimated effect and its confidence interval, followed by a numeric *P* value. Hovering over a *P* value displays its **S-value** ($S = -\log_2 P$), translating refutational evidence into an intuitive coin-flip scale. Significance stars are off by default so results are not reduced to a 0.05 cliff, and can be enabled per analysis when a journal requires them. See [Interpreting P values, confidence intervals, and S-values](interpreting-results.md) for a full guide.
 
 Two-sided **95% confidence intervals** ($\alpha = 0.05$) serve as a familiar starting baseline for comparing precision across studies. It is a convention rather than a scientific law, and you can switch to 90%, 99%, or a study-specific level on any analysis.
 
@@ -128,7 +128,7 @@ You can copy and adapt these short sentences for manuscript methods sections or 
 - **Greenhouse–Geisser sphericity correction:** *"Repeated-measures ANOVA F tests applied the Greenhouse–Geisser degrees-of-freedom correction to guard against violations of sphericity without relying on a preliminary Mauchly test (Greenhouse & Geisser, 1959; Maxwell, Delaney, & Kelley, 2017)."*
 - **REML with Kenward–Roger degrees of freedom:** *"Repeated-measures and mixed-effects models were fitted by restricted maximum likelihood (REML) with Kenward–Roger denominator degrees of freedom (Kenward & Roger, 1997)."*
 - **Profile-likelihood curve-fit CIs:** *"Uncertainty for nonlinear regression parameters is reported as profile-likelihood confidence intervals to reflect parameter-space asymmetry (Venzon & Moolgavkar, 1988)."*
-- **Numeric *P* values:** *"Exact numeric P values are reported alongside effect estimates and confidence intervals rather than relying solely on dichotomous significance thresholds (Wasserstein & Lazar, 2016)."*
+- **Numeric *P* values:** *"Numeric P values are reported alongside effect estimates and confidence intervals rather than relying solely on dichotomous significance thresholds (Wasserstein & Lazar, 2016)."*
 - **95% confidence baseline:** *"Two-sided 95% confidence intervals (alpha = 0.05) were used as the baseline precision level unless a study-specific threshold was prespecified."*
 
 ---

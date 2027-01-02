@@ -465,7 +465,7 @@ pub struct SeriesSpec {
     pub style_overrides: SeriesStyleOverrideFlags,
     /// When `true` on a full symmetric [`GraphicalDataObject::Violin`], superimposes all
     /// individual observations using deterministic beeswarm placement (`FIG-A2`).
-    /// Omitted (`false`) on saved graphs so `LegacyV1` and saved `UnifiedV1` scenes remain unchanged.
+    /// Omitted (`false`) on saved graphs so saved `UnifiedV1` scenes remain unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub violin_show_all_points: bool,
 }

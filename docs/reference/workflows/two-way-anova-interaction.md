@@ -15,7 +15,7 @@ Analyze a two-factor time-course experiment (Time × Genotype) measured in tripl
 
 ## Example dataset {#dataset}
 
-Synthetic expression assay (AU, *n* = 3 replicates per cell) crossing three time points (0 h, 6 h, 24 h) with two genotypes (**Wild-Type** and **Mutant**):
+Synthetic expression assay (AU, *n* = 3 independent replicates per cell, harvested separately at each time point) crossing three time points (0 h, 6 h, 24 h) with two genotypes (**Wild-Type** and **Mutant**):
 
 | Time | Wild-Type:Y1 | Wild-Type:Y2 | Wild-Type:Y3 | Mutant:Y1 | Mutant:Y2 | Mutant:Y3 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -43,9 +43,9 @@ Synthetic expression assay (AU, *n* = 3 replicates per cell) crossing three time
 <!-- Verified GUI path (step 2): human_wf_07_12::wf12_human_two_way_anova_interaction_and_grouped_guard -->
 
 1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Two-Way / Three-Way / Multifactor ANOVA**, and click **OK**.
-2. Keep both factors unpaired (between-subjects), select **Šídák** for multiple comparisons, and click **OK**.
+2. Keep both factors unpaired (between-subjects, matching independent samples at each time point), select **Šídák** for within-timepoint genotype comparisons, and click **OK**. *(If the **same subjects** were measured repeatedly at 0 h, 6 h, and 24 h, enable repeated measures on Time—where CurveBook defaults to **Greenhouse–Geisser** sphericity correction—plot individual trajectories, or analyze a pre-specified per-subject summary measure such as AUC or slope.)*
 
-**You should see:** strong main effects for **Row Factor** (Time: *F* ≈ 1082.6, *P* < 0.0001) and **Column Factor** (Genotype: *F* ≈ 909.0, *P* < 0.0001), plus a strong interaction (*F* ≈ 405.9, *P* < 0.0001; residual mean square ≈ 0.84).
+**You should see:** (*n* = 3 independent replicates per cell; 18 observations total) simple-effects **Wild-Type minus Mutant** differences of **−0.03 AU** at 0 h (Šídák 95% simultaneous CI: −2.11 to 2.04), **+9.57 AU** at 6 h (95% simultaneous CI: 7.49 to 11.64, adjusted *P* < 0.0001), and **+29.47 AU** at 24 h (95% simultaneous CI: 27.39 to 31.54, adjusted *P* < 0.0001), alongside the ANOVA table for **Time** (*F*(2, 12) ≈ 1082.6, *P* < 0.0001), **Genotype** (*F*(1, 12) ≈ 909.0, *P* < 0.0001), and **Time × Genotype** (*F*(2, 12) ≈ 405.9, *P* < 0.0001; residual mean square ≈ 0.84; variance-explained effect sizes labelled with explicit subscripts such as $\eta^2_p$ or $\eta^2_G$). Because *n* = 3 per cell (*n* ≤ 5), variance and uncertainty are imprecisely estimated.
 
 ### 3. Watch live recalculation on a replicate edit {#twoway-edit}
 
@@ -60,7 +60,7 @@ Synthetic expression assay (AU, *n* = 3 replicates per cell) crossing three time
 <!-- Verified GUI path (step 4): human_wf_19_24::wf23_human_stacked_superimposed_pcr_r10_and_chaining -->
 
 1. Open the linked grouped graph from the **Project Navigator**. New grouped graphs default to interleaved individual points with mean crossbars (omitting default 95% CI error bars at *n* = 3).
-2. Choose **Change › Change Graph Type…** (or open the **Format Inspector**) to switch to **Grouped Interleaved Bars** with SD error bars if you want a classic bar view of the diverging response.
+2. Keep every replicate visible—if a journal requests bars, choose **Change › Change Graph Type…** (or open the **Format Inspector**) and pick **Bar with Individual Points** rather than hiding points behind solid bars, and avoid adding summary error bars at *n* = 3.
 
 **You should see:** **Wild-Type** and **Mutant** plotted side by side across 0 h, 6 h, and 24 h with every replicate visible.
 
@@ -70,8 +70,9 @@ Synthetic expression assay (AU, *n* = 3 replicates per cell) crossing three time
 
 ## Reading the results & exporting {#reading-results}
 
-- **Check the interaction first:** When Time × Genotype is significant, genotype differences depend on time point. Report simple-effects comparisons at each time point rather than marginal averages alone.
-- **Multiple comparisons:** Read Šídák-adjusted *P* values and 95% confidence intervals on the **Multiple Comparisons** tab.
+- **Check the interaction first:** When the Time × Genotype interaction is large, genotype differences depend on time point. Lead with the simple-effects contrasts and 95% CIs at each time point rather than marginal averages alone.
+- **Multiple comparisons:** On the **Multiple Comparisons** tab, state the comparison family and its size (here, 3 within-timepoint genotype comparisons at family-wise α = 0.05), report Šídák-adjusted numeric *P* values, and note whether the 95% confidence intervals are **simultaneous** (family-wide) or **marginal** (single contrast).
+- **Repeated-measures note:** When the same subjects are measured across time points, use repeated-measures ANOVA (defaulting to Greenhouse–Geisser correction) or a pre-specified per-subject summary measure (such as AUC or slope) and plot individual subject trajectories.
 - **Exporting:** From the results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the graph, choose **File › Export › Figure…**.
 
 ---

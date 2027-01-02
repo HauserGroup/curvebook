@@ -338,14 +338,6 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                     ),
                     b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
                     b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
-                    b.cmd_opt(
-                        "toolbar.graph_options.update_figure_style",
-                        tr(locale, "cmd.ui.graph.updateFigureStyle"),
-                        "ui.graph.updateFigureStyle",
-                        false,
-                        json!({}),
-                        None,
-                    ),
                 ]
                 .into_iter()
                 .chain(size_dropdown_btn(ctx).dropdown_items)

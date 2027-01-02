@@ -1,8 +1,8 @@
 //! Regression residual scatter and normal/lognormal Q-Q diagnostic plot builders.
 
 use curvebook_doc::{
-    AnalysisKind, FigureStyleProfile, GraphSheet, ProjectDocument, ResidualKind, ResidualPlotKind, ResidualPlotXAxis, ResultSheet, ResultTab,
-    ResultTabKind, SheetId, TableArchetype,
+    AnalysisKind, GraphSheet, ProjectDocument, ResidualKind, ResidualPlotKind, ResidualPlotXAxis, ResultSheet, ResultTab, ResultTabKind, SheetId,
+    TableArchetype,
 };
 use curvebook_math::dist::norm_ppf;
 use curvebook_palette::{LineDashStyle, Rgba8};
@@ -31,10 +31,7 @@ enum ResidualScale {
 }
 
 impl ResidualScale {
-    fn for_result(res: &ResultSheet, legacy_v1: bool) -> Self {
-        if legacy_v1 {
-            return Self::Raw;
-        }
+    fn for_result(res: &ResultSheet) -> Self {
         match res.residual_definition.as_ref().map(|d| d.kind) {
             Some(ResidualKind::Weighted) => Self::Weighted,
             Some(ResidualKind::GlmDeviance) => Self::Deviance,
@@ -188,16 +185,15 @@ fn extract_residuals_tab_with_labels(
     tab: &ResultTab,
     graph: &GraphSheet,
     doc: &ProjectDocument,
-    legacy_v1: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> ExtractedResiduals {
     let headers = &tab.column_headers;
     let ds_col = find_dataset_col(headers);
     let pred_x_col = find_header_col(headers, |h| h == "x" || h == "predictor (x)" || h == "predictor");
-    // Respect persisted residual_x_axis / residual_y_kind choices (`F2.11`, `VP4.4`):
-    // None defaults to FittedValue / Raw so saved graphs remain unchanged.
+    // Respect persisted residual_x_axis / residual_y_kind choices (`VP4.4`):
+    // None defaults to FittedValue / Raw.
     let want_predictor_x = graph.spec.residual_x_axis == Some(ResidualPlotXAxis::Predictor);
-    let want_weighted_y = !legacy_v1 && graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
+    let want_weighted_y = graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
     let use_predictor_x =
         want_predictor_x && pred_x_col.is_some_and(|xc| tab.rows.iter().any(|r| r.get(xc).and_then(result_cell_num).is_some_and(f64::is_finite)));
 
@@ -261,13 +257,12 @@ fn extract_residuals_tab_with_labels(
 }
 
 fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> ExtractedResiduals {
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     let has_resid_tab =
         |r: &ResultSheet| !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals);
     let want_custom_axes =
         graph.spec.residual_x_axis == Some(ResidualPlotXAxis::Predictor) || graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, has_resid_tab) {
-        let scale = ResidualScale::for_result(res, legacy_v1);
+        let scale = ResidualScale::for_result(res);
         if !want_custom_axes
             && graph.spec.residual_y_kind.is_none()
             && matches!(scale, ResidualScale::Deviance | ResidualScale::Pearson)
@@ -290,7 +285,7 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             return ExtractedResiduals { points: pts, x_label: String::from("Fitted Value"), y_label: "Residual", x_summary_label: "Fitted" };
         }
         if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals) {
-            let extracted = extract_residuals_tab_with_labels(res, tab, graph, doc, legacy_v1, warnings);
+            let extracted = extract_residuals_tab_with_labels(res, tab, graph, doc, warnings);
             if !extracted.points.is_empty() {
                 return extracted;
             }
@@ -626,7 +621,6 @@ fn values_to_qq_diag_points(mut vals: Vec<(f64, SourceCellId, String)>) -> Vec<D
 }
 
 fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> (Vec<DiagPoint>, bool, bool, ResidualScale) {
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     // 1. Prefer explicit ResultTabKind::NormalQq (excluding BlandAltman), prioritizing `normal-qq` over `lognormal-qq`.
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
         !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::NormalQq)
@@ -734,7 +728,7 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
         !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals)
     }) {
-        let scale = ResidualScale::for_result(res, legacy_v1);
+        let scale = ResidualScale::for_result(res);
         if scale != ResidualScale::Raw
             && let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals)
             && let Some((scaled_pts, omitted)) = extract_scaled_residuals_from_tab(res, tab, graph, doc, scale)

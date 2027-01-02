@@ -360,7 +360,7 @@ macro_rules! with_core_engine_commands {
                     menu_path: "Insert/Clone Pipeline",
                     summary: "Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.",
                     beginner: "Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.",
-                    effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
+                    effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MODIFIES_IMAGE_ASSETS),
                     enabled: helpers::always_enabled,
                 },
                 SheetApplyPipeline => {
@@ -372,7 +372,7 @@ macro_rules! with_core_engine_commands {
                     menu_path: "Analyze/Apply Pipeline From",
                     summary: "Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.",
                     beginner: "Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.",
-                    effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
+                    effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MODIFIES_IMAGE_ASSETS),
                     enabled: helpers::always_enabled,
                 },
                 SheetFreeze => {

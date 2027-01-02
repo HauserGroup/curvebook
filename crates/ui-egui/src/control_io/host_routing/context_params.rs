@@ -122,7 +122,6 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" | "ui.clipboard.copyForSlides" => {
             Some(SheetTargetKind::Renderable)
         }
-        "ui.graph.updateFigureStyle" => Some(SheetTargetKind::ActiveRenderable),
         _ => None,
     }
 }
@@ -369,7 +368,6 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
     let layout_str = active_layout.as_ref().map(SheetId::as_str);
     let strict_layout_str = strict_layout.as_ref().map(SheetId::as_str);
     let render_str = active_render.as_ref().map(SheetId::as_str);
-    let strict_render_str = strict_render.as_ref().map(SheetId::as_str);
     let result_str = active_result.as_ref().map(SheetId::as_str);
     let strict_result_str = strict_result.as_ref().map(SheetId::as_str);
 
@@ -393,7 +391,6 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
             json!({ "sheet_id": graph_str })
         }
         "graph.restoreAdvisories" => sheet_id_obj_or_empty(strict_graph),
-        "graph.updateFigureStyle" => json!({ "sheet_id": strict_render_str }),
         "graph.dismissAdvisory" => json!({ "sheet_id": strict_graph_str, "code": "advisory_overplotting" }),
         "graph.editCaption" => json!({ "sheet_id": strict_graph_str, "action": "sync" }),
         "graph.setDirectLabelOffset" => json!({ "sheet_id": strict_graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),

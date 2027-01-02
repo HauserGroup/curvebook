@@ -1,13 +1,12 @@
 //! Active error-bar dispersion metric and box-plot whisker labelling (`F4.5`).
 //!
-//! Ensures every `UnifiedV1` figure with active error bars or box-plot whiskers
-//! states what those marks represent while keeping `LegacyV1` scenes untouched (`F2.11`).
+//! Ensures every figure with active error bars or box-plot whiskers states what those marks represent.
 
 use std::borrow::Cow;
 
 use curvebook_doc::{
-    ErrorBarMetric, ErrorBarSpec, FigureStyleProfile, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement, MultivariatePlotMode,
-    ProjectDocument, SMALL_N_ERROR_BAR_LIMIT, SeriesSpec, SmallNErrorBars, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod, XColumnMode,
+    ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement, MultivariatePlotMode, ProjectDocument,
+    SMALL_N_ERROR_BAR_LIMIT, SeriesSpec, SmallNErrorBars, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod, XColumnMode,
 };
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 use curvebook_palette::Rgba8;
@@ -144,12 +143,11 @@ fn nested_series_emits_distribution(graph: &GraphSpec, nested: &curvebook_doc::N
 
 /// Whether the app leaves the interval `eb` of `series` out of a group of `n` values (`F4.1`).
 fn omits_interval_at(graph: &GraphSpec, series: &SeriesSpec, eb: &ErrorBarSpec, n: usize) -> bool {
-    let legacy_v1 = matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1);
     if graph.kind == GraphKind::Xy {
-        return !legacy_v1 && eb.is_omitted_at(n);
+        return eb.is_omitted_at(n);
     }
     let stacked = graph.kind == GraphKind::Grouped && graph.grouped_arrangement == GroupedArrangement::Stacked;
-    crate::column_grouped::summary_bars::should_omit_default_small_n_error_bar(&series.gdo, eb, n, stacked, legacy_v1)
+    crate::column_grouped::summary_bars::should_omit_default_small_n_error_bar(&series.gdo, eb, n, stacked)
 }
 
 /// Data sets drawn in the style of `graph.series[series_idx]`. Group graphs draw data sets without a
@@ -699,29 +697,6 @@ pub fn format_per_series_dispersion_detail(graph: &GraphSpec, doc: &ProjectDocum
     Some(parts.join("; "))
 }
 
-/// Build the quiet, dismissible export-preflight notice for saved `LegacyV1` figures that draw
-/// error bars or box-plot whiskers without a figure-level label (`FD25`, `F2.11`).
-///
-/// Never mutates the saved `LegacyV1` scene.
-#[must_use]
-pub fn legacy_unlabelled_dispersion_preflight_issue(graph: &GraphSpec, doc: &ProjectDocument) -> Option<crate::PreflightIssue> {
-    const CODE: &str = "legacy_missing_dispersion_label";
-    if !matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
-        return None;
-    }
-    if graph.dismissed_advisories.iter().any(|c| c == CODE) {
-        return None;
-    }
-    let label = dispersion_caption_for_graph(graph, doc)?;
-    Some(crate::PreflightIssue {
-        code: String::from(CODE),
-        severity: String::from("info"),
-        message: format!(
-            "Saved LegacyV1 figure carries no on-figure uncertainty label ({label}); preserved unchanged per F2.11. Document it in the caption or upgrade to UnifiedV1."
-        ),
-    })
-}
-
 /// Build the concise dispersion/whisker subtitle string for `graph` (`F4.5`, `FD24`),
 /// or `None` if no active error bars or box-plot whiskers are drawn.
 #[must_use]
@@ -764,9 +739,6 @@ fn dispersion_subtitle_layout(
     typography: &ExportTypography,
     scene: &ChartScene,
 ) -> Option<DispersionSubtitleLayout> {
-    if matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
-        return None;
-    }
     let (mut error_bars, whiskers) = collect_graph_dispersion_cow_labels(graph, doc);
     if !error_bars.is_empty() && graph.kind != GraphKind::Survival && !scene_has_emitted_error_bars(scene) {
         error_bars.clear();
@@ -794,8 +766,8 @@ fn dispersion_subtitle_layout(
     Some(DispersionSubtitleLayout { rich, font_size_pt, measured_w, baseline_y })
 }
 
-/// Lower Y coordinate (in scene points) occupied by the `UnifiedV1` F4.5 dispersion subtitle, or
-/// `None` when `LegacyV1` or no dispersion subtitle will be emitted for `scene`.
+/// Lower Y coordinate (in scene points) occupied by the F4.5 dispersion subtitle, or
+/// `None` when no dispersion subtitle will be emitted for `scene`.
 #[must_use]
 pub fn dispersion_subtitle_bottom_y(
     graph: &GraphSpec,
@@ -808,8 +780,7 @@ pub fn dispersion_subtitle_bottom_y(
     Some(layout.baseline_y + layout.font_size_pt * 0.25)
 }
 
-/// Emit a compact dispersion/whisker subtitle on `UnifiedV1` figures (`F4.5`),
-/// leaving `LegacyV1` figures bit-identical (`F2.11`).
+/// Emit a compact dispersion/whisker subtitle (`F4.5`).
 ///
 /// Only labels error bars when error-bar geometry was actually emitted into `scene`
 /// (avoiding dishonest labels when missing `N`, invalid dispersion, or small-*n* rules

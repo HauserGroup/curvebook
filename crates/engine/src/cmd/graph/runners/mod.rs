@@ -48,7 +48,7 @@ use axes_advisories::{next_unique_axis_link_group_id, sync_linked_axis_after_edi
 pub(crate) use point_format::exec_graph_format_selected_points;
 pub(crate) use style_images::{
     GraphImageInsertArgs, exec_graph_apply_canvas_preset, exec_graph_apply_style, exec_graph_apply_style_from, exec_graph_insert_image,
-    exec_graph_preflight_check, exec_graph_update_figure_style, exec_graph_update_image, insert_image_on_graph,
+    exec_graph_preflight_check, exec_graph_update_image, insert_image_on_graph,
 };
 
 pub(in crate::cmd) fn configure_histogram_from_frequency_spec(

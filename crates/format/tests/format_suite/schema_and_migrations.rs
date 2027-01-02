@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn base_image_project() -> ProjectDocument {
+pub(super) fn base_image_project() -> ProjectDocument {
     let mut doc = ProjectDocument::new("Image Asset Test").unwrap();
     let ds = col_sheet("data-1", 2, 3);
     let gs = GraphSheet::new_uninitialized_for_data("graph-1", &ds).unwrap();
@@ -1639,76 +1639,6 @@ fn r1_s01_07_color_ramp_serde_json_validation_and_normalization() {
 }
 
 #[test]
-fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v13() -> TestResult {
-    use curvebook_chart::compile_graph;
-    use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
-
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
-
-    // 1. Build a representative v11 project with per-element values and compile before migration.
-    let mut doc = base_image_project();
-    let gs = &mut doc.graph_sheets[0];
-    gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
-    gs.spec.figure_style = FigureStyle::legacy_v1();
-    if let Some(series) = gs.spec.series.first_mut()
-        && let Some(eb) = series.y_error_bars.as_mut()
-    {
-        eb.stroke_width_pt = Some(1.75);
-        eb.cap_width_pt = Some(5.5);
-    }
-    let pre_scene = compile_graph(&doc.graph_sheets[0], &doc)?;
-
-    // 2. Synthesize a schema-v11 document JSON without `figure_style` on ProjectDocument or GraphSpec.
-    let mut v11_val = serde_json::to_value(&doc)?;
-    v11_val["schema_version"] = json!(11);
-    v11_val.as_object_mut().unwrap().remove("figure_style");
-    for g in v11_val["graph_sheets"].as_array_mut().unwrap() {
-        g["spec"].as_object_mut().unwrap().remove("figure_style");
-    }
-
-    // 3. Migrate via archive open (11 -> CURRENT_SCHEMA_VERSION).
-    let v11_zip = build_archive_zip_from_value(&v11_val, 11);
-    let migrated = open_project_bytes(&v11_zip)?;
-    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
-    assert!(migrated.figure_style.is_none());
-    assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
-    assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
-    let eb_after = migrated.graph_sheets[0].spec.series[0].y_error_bars.as_ref().unwrap();
-    assert_eq!(eb_after.stroke_width_pt, Some(1.75));
-    assert_eq!(eb_after.cap_width_pt, Some(5.5));
-
-    let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
-    assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");
-
-    // 4. Save at current schema and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
-    let saved_v12 = save_project_bytes(&migrated)?;
-    let reopened = open_project_bytes(&saved_v12)?;
-    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
-    assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
-    let after_reopen_scene = compile_graph(&reopened.graph_sheets[0], &reopened)?;
-    assert_eq!(pre_scene, after_reopen_scene, "v12 save + reopen must produce identical ChartScene");
-
-    let mut with_proj_style = reopened;
-    with_proj_style.figure_style = Some(FigureStyle {
-        profile: FigureStyleProfile::UnifiedV1,
-        type_roles: FigureTypeRoles { title_pt: Some(13.0), ..FigureTypeRoles::default() },
-        ..FigureStyle::unified_v1()
-    });
-    let saved_with_style = save_project_bytes(&with_proj_style)?;
-    let reopened_with_style = open_project_bytes(&saved_with_style)?;
-    assert_eq!(reopened_with_style.figure_style, with_proj_style.figure_style);
-
-    // 5. Forward-safety refusal: schema_version > CURRENT_SCHEMA_VERSION must be rejected cleanly.
-    let future_ver = CURRENT_SCHEMA_VERSION + 1;
-    let mut future_val = serde_json::to_value(&migrated)?;
-    future_val["schema_version"] = json!(future_ver);
-    let err = open_project_bytes(&build_archive_zip_from_value(&future_val, future_ver)).unwrap_err();
-    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future_ver, max_supported: CURRENT_SCHEMA_VERSION });
-
-    Ok(())
-}
-
-#[test]
 fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph, compile_layout};
     use curvebook_doc::{DiagnosticPlotKind, FigureStyleProfile, GraphKind, HistogramDisplayStyle, VariableRole};
@@ -1892,22 +1822,50 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     layout_spec.items.push(live_graph_item("p-b", "g-col"));
     doc.add_layout_sheet(LayoutSheet::new("l-1", "Figure 1", layout_spec)?)?;
 
-    // Stamp simulated v11 graphs with LegacyV1 + 360x260 pt before compiling baseline
+    // Stamp simulated v11 graphs with materialized defaults (360x260 pt, explicit title, small_n = Show) + UnifiedV1 before compiling baseline
     for g in &mut doc.graph_sheets {
         g.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
-        g.spec.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+        if !g.spec.title.trim().is_empty() {
+            g.spec.custom_title = true;
+        }
+        g.spec.figure_style = curvebook_doc::FigureStyle::unified_v1();
+        for s in &mut g.spec.series {
+            if let Some(eb) = s.y_error_bars.as_mut() {
+                eb.small_n = curvebook_doc::SmallNErrorBars::Show;
+            }
+            if let Some(eb) = s.x_error_bars.as_mut() {
+                eb.small_n = curvebook_doc::SmallNErrorBars::Show;
+            }
+        }
+        if let Some(mv) = g.spec.multivariate.as_mut()
+            && let curvebook_doc::MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mut mv.plot_mode
+        {
+            eb.small_n = curvebook_doc::SmallNErrorBars::Show;
+        }
     }
 
     // Compile all graphs + layout before migration
     let pre_graphs: Vec<ChartScene> = doc.graph_sheets.iter().map(|g| compile_graph(g, &doc)).collect::<Result<_, _>>()?;
     let pre_layout = compile_layout(&doc.layout_sheets[0], &doc)?;
 
-    // Synthesize schema-v11 archive (no `figure_style` fields)
+    // Synthesize schema-v11 archive (no `figure_style` / `style_profile` / `small_n` fields)
     let mut v11_val = serde_json::to_value(&doc)?;
     v11_val["schema_version"] = json!(11);
     v11_val.as_object_mut().unwrap().remove("figure_style");
     for g in v11_val["graph_sheets"].as_array_mut().unwrap() {
-        g["spec"].as_object_mut().unwrap().remove("figure_style");
+        let spec_obj = g["spec"].as_object_mut().unwrap();
+        spec_obj.remove("figure_style");
+        spec_obj.remove("custom_title");
+        for s in spec_obj["series"].as_array_mut().unwrap() {
+            for key in ["y_error_bars", "x_error_bars"] {
+                if let Some(eb) = s.get_mut(key).and_then(serde_json::Value::as_object_mut) {
+                    eb.remove("small_n");
+                }
+            }
+        }
+    }
+    for ls in v11_val["layout_sheets"].as_array_mut().unwrap() {
+        ls["spec"].as_object_mut().unwrap().remove("style_profile");
     }
     let v11_zip = build_archive_zip_from_value(&v11_val, 11);
 
@@ -1915,8 +1873,9 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     let migrated = open_project_bytes(&v11_zip)?;
     assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
     for g in &migrated.graph_sheets {
-        assert_eq!(g.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+        assert_eq!(g.spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
     }
+    assert_eq!(migrated.layout_sheets[0].spec.style_profile, FigureStyleProfile::UnifiedV1);
     let mig_graphs: Vec<ChartScene> = migrated.graph_sheets.iter().map(|g| compile_graph(g, &migrated)).collect::<Result<_, _>>()?;
     let mig_layout = compile_layout(&migrated.layout_sheets[0], &migrated)?;
 

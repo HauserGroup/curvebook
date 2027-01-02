@@ -369,7 +369,7 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
             rs.checklist = vec![
                 checklist_item(
                     "Normality of residuals",
-                    ChecklistStatus::Pass,
+                    ChecklistStatus::Info,
                     "Shapiro-Wilk W = 0.96, p = 0.62",
                     "Residuals are consistent with Gaussian noise.",
                 ),

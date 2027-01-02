@@ -112,7 +112,6 @@ fn classify_col_tier(header: &str, sampled_cells: &[&ResultCell]) -> (ColTier, f
     (ColTier::Secondary, 84.0, max_w)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn collect_bounded_sample_rows(total_rows: usize, vis_start: usize) -> Vec<usize> {
     if total_rows <= 256 {
         return (0..total_rows).collect();

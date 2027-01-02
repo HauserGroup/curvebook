@@ -10,6 +10,7 @@ pub mod gui_window;
 pub mod hang_watch;
 pub mod live_control;
 pub mod mac_menu;
+pub mod macos_apple_events;
 pub mod os_open_file;
 pub mod presentation;
 pub mod single_instance;

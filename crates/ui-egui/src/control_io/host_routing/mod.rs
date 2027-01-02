@@ -40,8 +40,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn issue_cb869_update_figure_style_is_not_read_only() {
-        assert!(!is_read_only_ui_command("ui.graph.updateFigureStyle"));
+    fn issue_cb869_mutating_ui_commands_are_not_read_only() {
+        assert!(!is_read_only_ui_command("ui.canvas.applyPreset"));
         assert!(is_read_only_ui_command("ui.theme.set"));
     }
 

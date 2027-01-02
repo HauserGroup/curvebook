@@ -185,15 +185,18 @@ fn build_synthetic_dose_response_sheet(id: &str) -> Result<DataSheet, Box<dyn Er
     // Log10 molar concentrations spanning -9.0 to -4.5 (clean-room synthetic 4PL agonist curve).
     let log_concs = [-9.0_f64, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5];
     let mut table = XyTable::new(SubcolumnMode::RawReplicates(3), 2, log_concs.len())?;
-    table.x_title = String::from("Log [Conc]");
+    table.x_title = String::from("Log10 [Compound X] (M)");
     let [ds0, ds1, ..] = table.data_sets.as_mut_slice() else {
         return Err("expected 2 XY datasets".into());
     };
     ds0.title = String::from("Wild-Type");
     ds1.title = String::from("Variant R1");
 
-    let offsets_wt = [-2.4_f64, 0.3, 2.1];
-    let offsets_vr = [-1.9_f64, 0.2, 1.7];
+    // Non-alternating deterministic mean shifts so residuals behave randomly (Runs test p > 0.2).
+    let row_shift_wt = [0.6_f64, 1.0, -0.8, -0.4, 0.9, -1.1, -0.5, 0.7, 0.3, -0.7];
+    let row_shift_vr = [-0.7_f64, 0.5, 0.9, -0.6, -0.8, 0.8, 0.4, -0.5, 0.6, -0.5];
+    let offsets_wt = [-2.2_f64, 0.1, 2.1];
+    let offsets_vr = [-1.8_f64, 0.1, 1.7];
 
     for (row, &x) in log_concs.iter().enumerate() {
         let x_cell = table.x_cells.get_mut(row).and_then(|r| r.first_mut()).ok_or("missing X cell")?;
@@ -201,13 +204,14 @@ fn build_synthetic_dose_response_sheet(id: &str) -> Result<DataSheet, Box<dyn Er
 
         let y_wt = 8.0 + 88.0 / (1.0 + 10.0_f64.powf((-6.85 - x) * 1.15));
         let y_vr = 10.0 + 72.0 / (1.0 + 10.0_f64.powf((-5.95 - x) * 0.95));
+        let sw = row_shift_wt.get(row).copied().unwrap_or(0.0);
+        let sv = row_shift_vr.get(row).copied().unwrap_or(0.0);
 
         for (rep, (&ow, &ov)) in offsets_wt.iter().zip(offsets_vr.iter()).enumerate() {
-            let phase = if row % 2 == 0 { 1.0 } else { -1.0 };
             let c0 = ds0.cells.get_mut(row).and_then(|r| r.get_mut(rep)).ok_or("missing WT Y cell")?;
-            *c0 = Cell::number(((y_wt + ow * phase) * 100.0).round() / 100.0);
+            *c0 = Cell::number(((y_wt + sw + ow) * 100.0).round() / 100.0);
             let c1 = ds1.cells.get_mut(row).and_then(|r| r.get_mut(rep)).ok_or("missing VR Y cell")?;
-            *c1 = Cell::number(((y_vr + ov * phase) * 100.0).round() / 100.0);
+            *c1 = Cell::number(((y_vr + sv + ov) * 100.0).round() / 100.0);
         }
     }
 
@@ -215,11 +219,12 @@ fn build_synthetic_dose_response_sheet(id: &str) -> Result<DataSheet, Box<dyn Er
 }
 
 fn build_synthetic_efficacy_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
+    // Unordered treatment arms (n = 5 independent replicates/arm) for categorical Welch ANOVA.
     let groups = [
         ("Vehicle", [11.2_f64, 12.6, 10.4, 11.9, 12.1]),
-        ("10 nM", [28.4, 31.1, 27.6, 29.8, 30.2]),
-        ("100 nM", [64.5, 68.2, 62.9, 66.1, 65.8]),
-        ("1 uM", [88.9, 92.4, 86.7, 90.5, 91.2]),
+        ("Compound A", [28.4, 31.1, 27.6, 29.8, 30.2]),
+        ("Compound B", [64.5, 68.2, 62.9, 66.1, 65.8]),
+        ("Positive Ctrl", [88.9, 92.4, 86.7, 90.5, 91.2]),
     ];
     let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, groups.len(), 5)?;
     for (col, (label, vals)) in groups.iter().enumerate() {
@@ -256,6 +261,21 @@ fn verify_dose_graph_preflight(app: &UiApp, graph_id: &str) -> Result<(), Box<dy
     Ok(())
 }
 
+fn format_log_ec50_line(app: &UiApp, result_id: &str, dataset_label: &str, short_label: &str) -> String {
+    use curvebook_doc::{CiBound, ResultCell};
+    let target_row = format!("LogEC50 [{dataset_label}]");
+    if let Some(rs) = app.document().result_sheet(&SheetId::new(result_id))
+        && let Some(tab) = rs.tabs.iter().find(|t| t.id == "nonlinear_parameters")
+        && let Some(row_idx) = tab.row_labels.iter().position(|label| label == &target_row)
+        && let Some(row) = tab.rows.get(row_idx)
+        && let Some(est) = row.first().and_then(ResultCell::as_f64)
+        && let Some(ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) }) = row.get(1)
+    {
+        return format!("{short_label}: {est:.2} [{lo:.2},{hi:.2}]");
+    }
+    format!("{short_label} log10(EC50): n/a")
+}
+
 fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_for_layout: bool) -> Result<(), Box<dyn Error>> {
     app.execute_command(
         "graph.setAxes",
@@ -263,20 +283,21 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
             "sheet_id": graph_id,
             "frame_preset": "open_l",
             "x_axis": { "title": "Log10 [Compound X] (M)" },
-            "y_axis": { "title": "Normalized Signal (%)" }
+            "y_axis": { "title": "Response (%)" }
         }),
     )?;
 
-    let (canvas, legend_pos) = if compact_for_layout {
-        (json!({ "width": 270.0, "height": 230.0 }), json!([62.0, 24.0]))
+    let (canvas, legend_pos, title) = if compact_for_layout {
+        (json!({ "width": 300.0, "height": 236.0 }), json!([62.0, 24.0]), "Concentration-Response (n = 3/dose)")
     } else {
-        (json!({ "width": 400.0, "height": 450.0 }), json!([62.0, 44.0]))
+        (json!({ "width": 400.0, "height": 450.0 }), json!([62.0, 44.0]), "4PL Curve Fit (n = 3/dose; 95% CI band)")
     };
     app.execute_command(
         "graph.setSpec",
         json!({
             "sheet_id": graph_id,
             "spec": {
+                "title": title,
                 "canvas_size_pt": canvas,
                 "legend": { "visible": true, "bordered": true, "position_pt": legend_pos }
             }
@@ -296,13 +317,16 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
     )?;
 
     if compact_for_layout {
+        let wt_line = format_log_ec50_line(app, result_id, "Wild-Type", "WT");
+        let r1_line = format_log_ec50_line(app, result_id, "Variant R1", "R1");
+        let summary_text = format!("**4PL log10(EC50), 95% CI**\n{wt_line}\n{r1_line}\nBand: 95% CI (n=3/dose)");
         app.execute_command(
             "graph.addAnnotation",
             json!({
                 "sheet_id": graph_id,
                 "kind": "text",
-                "text": "**4PL Fit Summary**\nWT EC50: -6.85\nR1 EC50: -5.95\n95% CI Ribbon",
-                "bounds_pt": [62.0, 72.0, 88.0, 50.0],
+                "text": summary_text,
+                "bounds_pt": [62.0, 66.0, 108.0, 50.0],
                 "bordered": true
             }),
         )?;
@@ -315,8 +339,8 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
                 "result_sheet_id": result_id,
                 "data_set_index": 0,
                 "mode": "symbolic",
-                "bounds_pt": [62.0, 92.0, 0.0, 0.0],
-                "font_size_pt": 7.8,
+                "bounds_pt": [62.0, 96.0, 0.0, 0.0],
+                "font_size_pt": 7.6,
                 "bordered": true
             }),
         )?;
@@ -327,10 +351,10 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
                 "target_sheet_id": graph_id,
                 "tab_id": "nonlinear_parameters",
                 "selected_rows": [4, 5, 6, 7],
-                "selected_cols": [0],
-                "bounds_pt": [62.0, 134.0, 152.0, 58.0],
+                "selected_cols": [0, 1],
+                "bounds_pt": [146.0, 36.0, 224.0, 56.0],
                 "style": {
-                    "font_size_pt": 6.8,
+                    "font_size_pt": 6.4,
                     "bold_headers": true,
                     "outer_border_width_pt": 0.75,
                     "gridline_width_pt": 0.45
@@ -357,7 +381,8 @@ fn build_split_fit_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "fit-4pl",
             "source_sheet_id": "xy-dose",
             "kind": "four_parameter_logistic",
-            "title": "4PL Dose-Response Fit"
+            "title": "4PL Dose-Response Fit",
+            "identify_unstable_parameters": true
         }),
     )?;
 
@@ -367,6 +392,7 @@ fn build_split_fit_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "g-dose",
             "data_sheet_id": "xy-dose",
             "kind": "xy",
+            "option_id": "xy.scatter",
             "title": "4PL Curve Fit"
         }),
     )?;
@@ -429,7 +455,7 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
             "source_sheet_id": "col-anova",
             "kind": "one_way_anova",
             "title": "One-Way ANOVA (Welch)",
-            "multiplicity": "tukey",
+            "multiplicity": "games_howell",
             "compute_effect_sizes": true
         }),
     )?;
@@ -457,7 +483,7 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
         json!({
             "sheet_id": "g-anova",
             "spec": {
-                "title": "Activity by Genotype",
+                "title": "Activity by Genotype (n = 8/group)",
                 "canvas_size_pt": { "width": 390.0, "height": 320.0 },
                 "legend": { "visible": false }
             }
@@ -486,7 +512,7 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
     app.nav.inspector_open = false;
     app.family_open = false;
     app.split.enabled = true;
-    app.split.set_ratio(0.54);
+    app.split.set_ratio(0.69);
     app.split.primary_sheet_id = Some(anova_id);
     app.split.secondary_sheet_id = Some(SheetId::new("g-anova"));
     app.sync_views();
@@ -513,7 +539,8 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "fit-4pl",
             "source_sheet_id": "xy-dose",
             "kind": "four_parameter_logistic",
-            "title": "4PL Fit Analysis"
+            "title": "4PL Fit Analysis",
+            "identify_unstable_parameters": true
         }),
     )?;
     app.execute_command(
@@ -522,7 +549,9 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "anova-eff",
             "source_sheet_id": "col-eff",
             "kind": "one_way_anova",
-            "title": "One-Way ANOVA"
+            "title": "One-Way ANOVA (Welch)",
+            "multiplicity": "games_howell",
+            "compute_effect_sizes": true
         }),
     )?;
 
@@ -532,6 +561,7 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "g-dose",
             "data_sheet_id": "xy-dose",
             "kind": "xy",
+            "option_id": "xy.scatter",
             "title": "Concentration-Response"
         }),
     )?;
@@ -551,8 +581,8 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
         json!({
             "sheet_id": "g-eff",
             "frame_preset": "open_l",
-            "x_axis": { "title": "Treatment Group" },
-            "y_axis": { "title": "Activation (%)", "min": 0.0, "max": 124.0, "major_tick_interval": 25.0 }
+            "x_axis": { "title": "Treatment Arm" },
+            "y_axis": { "title": "Activation (%)", "min": 0.0, "max": 160.0, "major_tick_interval": 40.0 }
         }),
     )?;
     app.execute_command(
@@ -560,6 +590,7 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
         json!({
             "sheet_id": "g-eff",
             "spec": {
+                "title": "Efficacy (n = 5/arm; Games–Howell P)",
                 "canvas_size_pt": { "width": 308.0, "height": 304.0 },
                 "legend": { "visible": false }
             }
@@ -570,58 +601,23 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
         json!({
             "sheet_id": "g-eff",
             "result_sheet_id": "anova-eff",
-            "significant_only": true,
+            "significant_only": false,
             "style": "square",
-            "label_mode": "stars",
+            "label_mode": "numeric",
             "font_size_pt": 8.0,
-            "bracket_step_pt": 17.0
+            "bracket_step_pt": 14.0
         }),
     )?;
-
-    // Physical scale bar drawn onto Panel B canvas corner (bottom-right of 308x304 pt graph).
-    app.execute_command(
-        "graph.addAnnotation",
-        json!({
-            "sheet_id": "g-eff",
-            "kind": "line",
-            "start_pt": [241.3, 292.0],
-            "end_pt": [298.0, 292.0],
-            "arrowhead": false,
-            "color": "#111827"
-        }),
-    )?;
-    app.execute_command(
-        "graph.addAnnotation",
-        json!({
-            "sheet_id": "g-eff",
-            "kind": "line",
-            "start_pt": [241.3, 288.0],
-            "end_pt": [241.3, 296.0],
-            "arrowhead": false,
-            "color": "#111827"
-        }),
-    )?;
-    app.execute_command(
-        "graph.addAnnotation",
-        json!({
-            "sheet_id": "g-eff",
-            "kind": "line",
-            "start_pt": [298.0, 288.0],
-            "end_pt": [298.0, 296.0],
-            "arrowhead": false,
-            "color": "#111827"
-        }),
-    )?;
-    app.execute_command(
-        "graph.addAnnotation",
-        json!({
-            "sheet_id": "g-eff",
-            "kind": "text",
-            "text": "20 mm",
-            "bounds_pt": [251.3, 276.0, 44.0, 14.0],
-            "bordered": false
-        }),
-    )?;
+    {
+        let doc = app.document();
+        if let Some(gs) = doc.graph_sheet(&SheetId::new("g-eff")) {
+            let scene = compile_graph(gs, doc)?;
+            let issues = preflight_check_scene(&scene);
+            if !issues.is_empty() {
+                return Err(format!("g-eff preflight issues: {:?}", issues).into());
+            }
+        }
+    }
 
     // Double-column 174 mm x 120 mm figure page (~493.2 x 340.2 pt).
     app.execute_command(
@@ -641,7 +637,7 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "fig-pub",
             "kind": "graph",
             "graph_sheet_id": "g-dose",
-            "bounds_pt": [18.0, 22.0, 224.0, 220.0],
+            "bounds_pt": [18.0, 18.0, 224.0, 204.0],
             "badge_override": "A"
         }),
     )?;
@@ -651,7 +647,7 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "fig-pub",
             "kind": "graph",
             "graph_sheet_id": "g-eff",
-            "bounds_pt": [254.0, 22.0, 224.0, 220.0],
+            "bounds_pt": [254.0, 18.0, 224.0, 204.0],
             "badge_override": "B"
         }),
     )?;
@@ -661,10 +657,20 @@ fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "fig-pub",
             "kind": "table",
             "source_sheet_id": "col-eff",
-            "bounds_pt": [18.0, 254.0, 460.0, 70.0]
+            "bounds_pt": [18.0, 232.0, 460.0, 96.0]
         }),
     )?;
 
+    {
+        let doc = app.document();
+        if let Some(ls) = doc.layout_sheet(&SheetId::new("fig-pub")) {
+            let scene = curvebook_chart::compile_layout(ls, doc)?;
+            let issues = preflight_check_scene(&scene);
+            if !issues.is_empty() {
+                return Err(format!("fig-pub preflight issues: {:?}", issues).into());
+            }
+        }
+    }
     app.execute_command("sheet.select", json!({ "sheet_id": "fig-pub" }))?;
     let doc_snap = app.document().clone();
     app.canvas_dialogs.on_sheet_selected(&doc_snap, &SheetId::new("fig-pub"));
@@ -705,6 +711,10 @@ fn build_tutorial_agonist_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
         (-4.0, [97.8, 98.4, 98.0]),
     ];
     let mut table = XyTable::new(SubcolumnMode::RawReplicates(3), 1, TUTORIAL_ROWS.len())?;
+    table.x_title = String::from("Log10 [Agonist] (M)");
+    if let Some(ds0) = table.data_sets.first_mut() {
+        ds0.title = String::from("Agonist Response");
+    }
     for (row, &(x, ys)) in TUTORIAL_ROWS.iter().enumerate() {
         let x_cell = table.x_cells.get_mut(row).and_then(|r| r.first_mut()).ok_or("missing tutorial X cell")?;
         *x_cell = Cell::number(x);
@@ -756,6 +766,26 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
         "graph.create",
         json!({ "sheet_id": "g-tutorial", "data_sheet_id": "xy-tutorial", "kind": "xy", "option_id": "xy.scatter", "title": "Agonist assay" }),
     )?;
+    app.execute_command(
+        "graph.setAxes",
+        json!({
+            "sheet_id": "g-tutorial",
+            "frame_preset": "open_l",
+            "x_axis": { "title": "Log10 [Agonist] (M)" },
+            "y_axis": { "title": "Response (%)" }
+        }),
+    )?;
+    app.execute_command(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g-tutorial",
+            "spec": {
+                "title": "Agonist Assay (4PL fit, 95% CI band)",
+                "canvas_size_pt": { "width": 400.0, "height": 300.0 },
+                "legend": { "visible": true, "bordered": true, "position_pt": [66.0, 42.0] }
+            }
+        }),
+    )?;
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-tutorial" }))?;
     app.sync_views();
 
@@ -801,11 +831,22 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
         }),
     )?;
     app.execute_command(
-        "table.excludeCells",
+        "table.excludeCellsWithReason",
         json!({
             "sheet_id": "xy-tutorial",
-            "cells": [{ "row": 3, "col": 0, "subcol": 1 }],
-            "excluded": true
+            "reason_tag": "pipetting_artifact",
+            "note": "Pipetting artifact",
+            "coords": [{ "row": 3, "col": 0, "subcol": 1 }]
+        }),
+    )?;
+    app.execute_command(
+        "graph.addAnnotation",
+        json!({
+            "sheet_id": "g-tutorial",
+            "kind": "text",
+            "text": "○ Excluded (n = 1 of 21, pipetting artifact)",
+            "bounds_pt": [196.0, 212.0, 178.0, 22.0],
+            "bordered": true
         }),
     )?;
 

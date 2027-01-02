@@ -354,7 +354,7 @@ pub(super) fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
             return true;
         }
     }
-    matches!(command_id, "ui.screenshot" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics")
+    matches!(command_id, "ui.screenshot" | "ui.result.inspectDiagnostics")
 }
 
 pub(super) fn execute_remote_command(state: &mut McpServerState, command_id: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
