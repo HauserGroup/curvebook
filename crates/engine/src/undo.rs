@@ -65,6 +65,8 @@ pub(crate) struct SingleCellDelta {
     pub(crate) exclusion_notes: Option<Vec<CellExclusionNote>>,
     pub(crate) plate_well_origins: Option<Vec<PlateCellOrigin>>,
     pub(crate) result_sheets: Option<Vec<(usize, ResultSheet)>>,
+    pub(crate) active_sheet_id: Option<SheetId>,
+    pub(crate) family_anchor_sheet_id: Option<SheetId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -398,6 +400,8 @@ impl UndoEntry {
                         std::mem::swap(rs_slot, prev_rs);
                     }
                 }
+                std::mem::swap(&mut doc.active_sheet_id, &mut delta.active_sheet_id);
+                std::mem::swap(&mut doc.family_anchor_sheet_id, &mut delta.family_anchor_sheet_id);
                 let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
                     (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
                     (None, None) => true,
@@ -618,6 +622,8 @@ mod tests {
                 exclusion_notes: None,
                 plate_well_origins: None,
                 result_sheets: None,
+                active_sheet_id: None,
+                family_anchor_sheet_id: None,
             },
             None,
             None,

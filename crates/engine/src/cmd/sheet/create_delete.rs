@@ -518,7 +518,7 @@ fn propagate_auto_titles_on_rename(doc: &mut ProjectDocument, root_id: &SheetId,
         }
 
         for rs in &mut doc.result_sheets {
-            if rs.analysis.source_sheet_id.as_ref() != Some(&src_id) || rs.analysis.custom_title.is_some() {
+            if rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(&src_id) || rs.analysis.custom_title.is_some() {
                 continue;
             }
             let prev_auto = rs.analysis.auto_title.clone();

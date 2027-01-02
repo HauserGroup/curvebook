@@ -261,7 +261,7 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                         _ => None,
                     })
                     .unwrap_or_else(|| col_titles.clone());
-                for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
+                for rs in doc.result_sheets.iter_mut().filter(|rs| !rs.frozen && rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
                     rs.analysis.level_numbering.iter_mut().for_each(|n| n.rename_levels(column, &pairs));
                     if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
                         &mut rs.analysis.kind
@@ -293,6 +293,9 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                     }
                 }
                 for ds_other in &mut doc.data_sheets {
+                    if ds_other.frozen {
+                        continue;
+                    }
                     for region in &mut ds_other.linked_regions {
                         if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, kind, range, .. } = region.spec.source
                             && *src_id == sheet_id
@@ -374,7 +377,7 @@ fn recode_analysis_reference_levels(
     }
     let mut updated = 0;
     for rs in result_sheets {
-        if rs.analysis.source_sheet_id.as_ref() != Some(source_sheet_id) {
+        if rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(source_sheet_id) {
             continue;
         }
         match &mut rs.analysis.kind {

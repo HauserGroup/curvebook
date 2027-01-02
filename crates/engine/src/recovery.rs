@@ -275,6 +275,7 @@ impl Session {
             save_date: self.save_date.clone(),
             file_fingerprint: self.file_fingerprint.clone(),
             dirty: self.dirty,
+            clean_undo_depth: (!self.dirty).then_some(0),
             path_policy: self.path_policy.clone(),
             authorized_external_link_paths: self.authorized_external_link_paths.clone(),
             undo_stack: VecDeque::new(),
@@ -435,6 +436,7 @@ impl Session {
         self.wal_undo_depth.store(0);
         self.wal_redo_depth.store(0);
         self.dirty = false;
+        self.clean_undo_depth = Some(self.undo_stack.len());
         Ok(backend)
     }
 
@@ -455,6 +457,7 @@ impl Session {
         self.wal_undo_depth.store(0);
         self.wal_redo_depth.store(0);
         self.dirty = false;
+        self.clean_undo_depth = Some(self.undo_stack.len());
         Ok(backend)
     }
 
@@ -486,6 +489,7 @@ impl Session {
         self.wal_undo_depth.store(0);
         self.wal_redo_depth.store(0);
         self.dirty = false;
+        self.clean_undo_depth = Some(self.undo_stack.len());
         Ok(backend)
     }
 }

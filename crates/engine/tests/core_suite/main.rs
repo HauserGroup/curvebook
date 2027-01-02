@@ -60,6 +60,7 @@ mod table_structure_edits;
 mod table_structure_options;
 mod typed_command_parity;
 mod undo_and_methods_qol;
+mod undo_rollback_guard;
 mod wire_contract_sweeps;
 mod xlsx_link_refresh;
 mod xlsx_live_links;

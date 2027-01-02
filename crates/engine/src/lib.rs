@@ -154,6 +154,9 @@ pub struct Session {
     save_date: Option<String>,
     file_fingerprint: Option<FileFingerprint>,
     dirty: bool,
+    /// `undo_stack.len()` at which the document matches the last clean save/load state,
+    /// or `None` if that state is unreachable (discarded on a redo branch or evicted).
+    clean_undo_depth: Option<usize>,
     path_policy: ExternalPathPolicy,
     authorized_external_link_paths: BTreeSet<PathBuf>,
     undo_stack: VecDeque<UndoEntry>,
@@ -177,6 +180,7 @@ impl PartialEq for Session {
         self.doc == other.doc
             && self.file_path == other.file_path
             && self.dirty == other.dirty
+            && self.clean_undo_depth == other.clean_undo_depth
             && self.path_policy == other.path_policy
             && self.authorized_external_link_paths == other.authorized_external_link_paths
             && self.undo_stack == other.undo_stack
@@ -383,6 +387,7 @@ impl Session {
             save_date: None,
             file_fingerprint: None,
             dirty: false,
+            clean_undo_depth: Some(0),
             path_policy: ExternalPathPolicy::Unconstrained,
             authorized_external_link_paths: BTreeSet::new(),
             undo_stack: VecDeque::new(),
@@ -641,6 +646,7 @@ impl Session {
         }
         if mark_clean {
             self.dirty = false;
+            self.clean_undo_depth = Some(self.undo_stack.len());
         }
     }
 
@@ -653,6 +659,7 @@ impl Session {
     /// was never saved to a project file.
     pub const fn mark_unsaved(&mut self) {
         self.dirty = true;
+        self.clean_undo_depth = None;
     }
 
     /// Whether the project has unsaved edits since creation or the last clean save/load.
@@ -720,6 +727,13 @@ impl Session {
     }
 
     fn push_undo_entry(&mut self, entry: UndoEntry) {
+        self.push_undo_entry_inner(entry, true);
+    }
+
+    fn push_undo_entry_inner(&mut self, entry: UndoEntry, clearing_redo: bool) {
+        if clearing_redo && self.clean_undo_depth.is_some_and(|d| d > self.undo_stack.len()) {
+            self.clean_undo_depth = None;
+        }
         self.undo_stack.push_back(entry);
         let mut total_cells = self.undo_cell_slots();
         let mut total_cp_bytes = self.undo_checkpoint_bytes();
@@ -729,6 +743,7 @@ impl Session {
             if let Some(evicted) = self.undo_stack.pop_front() {
                 total_cells = total_cells.saturating_sub(evicted.cell_slots());
                 total_cp_bytes = total_cp_bytes.saturating_sub(evicted.checkpoint_bytes());
+                self.clean_undo_depth = self.clean_undo_depth.and_then(|d| d.checked_sub(1));
             }
         }
     }
@@ -774,13 +789,18 @@ impl Session {
             let pre_fp = baseline.file_fingerprint.take();
             let group_meta = self.pending_group_metadata.take().unwrap_or_else(|| UndoMetadata::fallback_group(self.doc.active_sheet_id.as_ref()));
             self.undo_stack = baseline.undo_stack;
+            if !saved_or_opened_clean {
+                self.clean_undo_depth = baseline.clean_undo_depth;
+            }
             if self.record_undo {
                 self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified, group_meta);
             } else {
                 UndoMetadata::merge_group(&mut self.pending_group_metadata, group_meta);
             }
             self.redo_stack.clear();
-            if !saved_or_opened_clean {
+            if saved_or_opened_clean {
+                self.clean_undo_depth = (!self.dirty).then_some(self.undo_stack.len());
+            } else {
                 self.dirty = true;
             }
             true
@@ -789,8 +809,11 @@ impl Session {
             self.undo_stack = baseline.undo_stack;
             self.redo_stack = baseline.redo_stack;
             self.baseline_verified = baseline.baseline_verified;
-            if !saved_or_opened_clean {
+            if saved_or_opened_clean {
+                self.clean_undo_depth = (!self.dirty).then_some(self.undo_stack.len());
+            } else {
                 self.dirty = baseline.dirty;
+                self.clean_undo_depth = baseline.clean_undo_depth;
             }
             false
         }
@@ -981,14 +1004,18 @@ impl Session {
             let before_active = self.doc.active_sheet_id.clone();
             let before_anchor = self.doc.family_anchor_sheet_id.clone();
             let before_path = self.file_path.clone();
+            let before_fingerprint = self.file_fingerprint.clone();
             let before_dirty = self.dirty;
+            let before_clean_undo_depth = self.clean_undo_depth;
             let before_clean_epoch = self.clean_epoch;
             let res = invoke_typed_command(self, command, caller, cancelled)?;
             if let Err(hook_err) = after_commit(self, &res) {
                 self.doc.active_sheet_id = before_active;
                 self.doc.family_anchor_sheet_id = before_anchor;
                 self.file_path = before_path;
+                self.file_fingerprint = before_fingerprint;
                 self.dirty = before_dirty;
+                self.clean_undo_depth = before_clean_undo_depth;
                 self.clean_epoch = before_clean_epoch;
                 return Err(hook_err);
             }
@@ -1295,6 +1322,8 @@ impl Session {
                 exclusion_notes: prev_exclusion_notes,
                 plate_well_origins: prev_plate_well_origins,
                 result_sheets: prev_result_sheets,
+                active_sheet_id: self.doc.active_sheet_id.clone(),
+                family_anchor_sheet_id: self.doc.family_anchor_sheet_id.clone(),
             };
             let metadata = UndoMetadata::from_cell_delta(spec, &delta);
             self.push_undo_entry(UndoEntry::from_cell_delta(
@@ -1366,6 +1395,7 @@ impl Session {
         let before_path = self.file_path.clone();
         let before_fingerprint = self.file_fingerprint.clone();
         let before_dirty = self.dirty;
+        let before_clean_undo_depth = self.clean_undo_depth;
         let before_authorized = self.authorized_external_link_paths.clone();
         let before_cached_text_bytes = self.cached_cell_text_bytes;
         let restore_before = |session: &mut Self, mut before_doc: ProjectDocument, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
@@ -1379,6 +1409,7 @@ impl Session {
             session.file_path = path;
             session.file_fingerprint = fingerprint;
             session.dirty = before_dirty;
+            session.clean_undo_depth = before_clean_undo_depth;
             session.authorized_external_link_paths = before_authorized;
             session.cached_cell_text_bytes = before_cached_text_bytes;
             session.recalc_fingerprints.clear();
@@ -1444,6 +1475,7 @@ impl Session {
                     self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
                     if opens_project_path {
                         self.clean_epoch = self.clean_epoch.wrapping_add(1);
+                        self.clean_undo_depth = Some(self.undo_stack.len());
                     }
                 } else if let Err(hook_err) = after_commit(self, &res) {
                     restore_before(self, before, before_path, before_fingerprint);
@@ -1469,7 +1501,7 @@ impl Session {
         self.baseline_verified = restored_verified;
         self.cached_cell_text_bytes = None;
         self.recalc_fingerprints.clear();
-        self.dirty = true;
+        self.dirty = self.clean_undo_depth != Some(self.undo_stack.len());
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
     }
@@ -1481,11 +1513,11 @@ impl Session {
         };
         let (undo_entry, restored_verified) =
             next.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
-        self.push_undo_entry(undo_entry);
+        self.push_undo_entry_inner(undo_entry, false);
         self.baseline_verified = restored_verified;
         self.cached_cell_text_bytes = None;
         self.recalc_fingerprints.clear();
-        self.dirty = true;
+        self.dirty = self.clean_undo_depth != Some(self.undo_stack.len());
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
     }
