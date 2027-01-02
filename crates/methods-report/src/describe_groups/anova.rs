@@ -103,8 +103,7 @@ fn with_reference_as_control<'a>(s: &'a OneWayAnovaSpec, res: &ResultSheet, sour
     let (Some(reference), Some(ds), Some(_)) = (s.reference_group.as_ref(), source_ds, s.multiplicity.effective_control_column()) else {
         return Cow::Borrowed(s);
     };
-    let is_blocked =
-        matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman);
+    let is_blocked = matches!(s.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman);
     if is_blocked && !matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) {
         return Cow::Borrowed(s);
     }

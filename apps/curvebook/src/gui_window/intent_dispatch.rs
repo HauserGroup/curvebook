@@ -565,6 +565,22 @@ impl CurveBookNativeApp {
         }
     }
 
+    fn copy_troubleshooting_info(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
+        let info = crate::hang_watch::global_hang_beacon().format_troubleshooting_info();
+        let key = Some(NoticeKey::Operation(String::from("help.troubleshooting_info")));
+        match self.runtime.copy_plain_text(window_id, &info) {
+            Ok(outcome) => {
+                if let Some(ctx_ref) = ctx {
+                    self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
+                }
+                self.set_window_notice(window_id, NoticeSeverity::Info, "Troubleshooting info copied to clipboard.", None, key);
+            }
+            Err(err) => {
+                self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, key);
+            }
+        }
+    }
+
     pub(super) fn execute_menu_command_with_params(
         &mut self,
         ctx: Option<&egui::Context>,
@@ -574,19 +590,7 @@ impl CurveBookNativeApp {
     ) -> bool {
         crate::hang_watch::global_hang_beacon().record_command_id(command_id);
         if command_id == "help.copy_troubleshooting_info" {
-            let info = crate::hang_watch::global_hang_beacon().format_troubleshooting_info();
-            let key = Some(NoticeKey::Operation(String::from("help.troubleshooting_info")));
-            match self.runtime.copy_plain_text(window_id, &info) {
-                Ok(outcome) => {
-                    if let Some(ctx_ref) = ctx {
-                        self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
-                    }
-                    self.set_window_notice(window_id, NoticeSeverity::Info, "Troubleshooting info copied to clipboard.", None, key);
-                }
-                Err(err) => {
-                    self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, key);
-                }
-            }
+            self.copy_troubleshooting_info(ctx, window_id);
             return true;
         }
         if let Some(ctx_ref) = ctx {
