@@ -424,8 +424,8 @@ pub(super) struct Allowed {
     zero_symbols: bool,
 }
 
-/// A group whose mean is off the axis loses its mean line and error bar, which a warning must say
-/// (`check_announced`), and a line that joins means stops where a neighbour is off the axis or
+/// A group whose mean is off the axis loses its mean line, which a warning must say
+/// (`check_announced`), but not the rest of its error bar. A line that joins means stops where a neighbour is off the axis or
 /// beyond a break.
 fn allowed(fig: &Figure, d: &Data, w: &Window) -> Allowed {
     let mut out = Allowed { zero_symbols: fig.name.starts_with("histogram curve"), ..Allowed::default() };
@@ -438,9 +438,6 @@ fn allowed(fig: &Figure, d: &Data, w: &Window) -> Allowed {
     let seg = |v: f64| w.segs.iter().position(|(lo, hi)| v >= *lo && v <= *hi);
     for (i, m) in means.iter().enumerate() {
         let at = i as f64;
-        if seg(*m).is_none() {
-            out.line_gaps.push(across(at, at + 1.0));
-        }
         if fig.name.ends_with("with line") && means.get(i + 1).is_some_and(|next| seg(*m).is_none() || seg(*m) != seg(*next)) {
             out.line_gaps.push(across(at + 0.5, at + 1.5));
         }

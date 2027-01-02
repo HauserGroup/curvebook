@@ -18,6 +18,10 @@ use crate::survival_cat::{path_line, path_move, solid_stroke, text_metrics};
 
 /// Type size of row and column names.
 const HEATMAP_LABEL_PT: f64 = 7.5;
+/// Names get smaller type down to this print minimum before some of them are left out.
+const MIN_HEATMAP_LABEL_PT: f64 = 5.0;
+/// Distance between lines of names, as a share of their type size, at which they stay apart.
+const NAME_LINE_EM: f64 = 0.85;
 
 /// Maximum vector heatmap tiles emitted per compiled scene (`GAP-02-13` OOM DoS guard).
 const MAX_HEATMAP_RENDER_CELLS: usize = 25_000;
@@ -199,13 +203,18 @@ pub(super) fn measure_heatmap_labels(inputs: &HeatmapLabelInputs<'_>, typography
     HeatmapLabelMetrics { max_row_lbl_w, resolved_col_labels, col_lbl_proj_h, col0_left_overhang_pt }
 }
 
-/// The angle that column names need when they run into each other horizontally on cells of this width.
+/// The angle that column names need when they run into each other on cells of this width.
 pub(super) fn slant_for_colliding_names(
     lbl_spec: HeatmapLabelSpec,
     col_labels: &[String],
     cell_w: f64,
     typography: &curvebook_text::ExportTypography,
 ) -> Option<HeatmapColumnLabelAngle> {
+    if lbl_spec.column_angle == HeatmapColumnLabelAngle::Angled45 {
+        // Slanted names need more width than upright ones.
+        let crowded = NameFit::lines(cell_w * std::f64::consts::FRAC_1_SQRT_2).step > 1;
+        return crowded.then_some(HeatmapColumnLabelAngle::Vertical90);
+    }
     let widths: Vec<f64> = col_labels.iter().map(|l| text_metrics(l, HEATMAP_LABEL_PT, typography).width_pt).collect();
     let collide = widths.windows(2).any(|w| w.iter().sum::<f64>() * 0.5 + 2.0 > cell_w);
     let slant =
@@ -230,6 +239,8 @@ pub(super) struct HeatmapGridSpec<'a> {
     pub(super) col_order: &'a [usize],
     pub(super) color: &'a ContinuousColorSpec,
     pub(super) lbl_spec: HeatmapLabelSpec,
+    /// Older figures keep every name, also where names run into each other.
+    pub(super) keep_all_names: bool,
     pub(super) max_gap_frac: f64,
     pub(super) cell_border_alpha: u8,
     pub(super) cell_text: HeatmapCellTextStyle,
@@ -240,6 +251,59 @@ pub(super) struct HeatmapColorbarSpec<'a> {
     pub(super) title: &'a str,
     pub(super) y_inset_pt: f64,
     pub(super) height_inset_pt: f64,
+}
+
+/// Every how many rows or columns a name is drawn, and in which type size.
+#[derive(Clone, Copy)]
+struct NameFit {
+    step: usize,
+    font_pt: f64,
+}
+
+impl NameFit {
+    const ALL: Self = Self { step: 1, font_pt: HEATMAP_LABEL_PT };
+
+    /// The least step with which names of `needed_pt` clear each other when they stand `pitch_pt` apart.
+    fn thinned(pitch_pt: f64, needed_pt: f64) -> Self {
+        Self { step: (1..1000).find(|k| (*k as f64) * pitch_pt >= needed_pt).unwrap_or(1000), ..Self::ALL }
+    }
+
+    /// Lines of text `pitch_pt` apart: smaller type first, and only then fewer names.
+    fn lines(pitch_pt: f64) -> Self {
+        let font_pt = HEATMAP_LABEL_PT.min(pitch_pt / NAME_LINE_EM);
+        if font_pt >= MIN_HEATMAP_LABEL_PT { Self { step: 1, font_pt } } else { Self::thinned(pitch_pt, NAME_LINE_EM * HEATMAP_LABEL_PT) }
+    }
+}
+
+/// How the names of rows and columns are drawn. A warning counts the names that are left out.
+fn fit_heatmap_names(
+    scene: &mut ChartScene,
+    spec: &HeatmapGridSpec<'_>,
+    cell_w: f64,
+    cell_h: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> (NameFit, NameFit) {
+    if spec.keep_all_names {
+        return (NameFit::ALL, NameFit::ALL);
+    }
+    let rows = if spec.lbl_spec.row_labels == HeatmapRowLabelMode::None { NameFit::ALL } else { NameFit::lines(cell_h) };
+    let widest = || spec.resolved_col_labels.iter().map(|l| text_metrics(l, HEATMAP_LABEL_PT, typography).width_pt).fold(0.0_f64, f64::max);
+    let cols = match spec.lbl_spec.column_angle {
+        _ if spec.resolved_col_labels.is_empty() => NameFit::ALL,
+        HeatmapColumnLabelAngle::Horizontal0 => NameFit::thinned(cell_w, widest() + 2.0),
+        HeatmapColumnLabelAngle::Angled45 => NameFit::lines(cell_w * std::f64::consts::FRAC_1_SQRT_2),
+        HeatmapColumnLabelAngle::Vertical90 => NameFit::lines(cell_w),
+    };
+    for (n, step, what, remedy) in [(spec.row_order.len(), rows.step, "row", "taller"), (spec.col_order.len(), cols.step, "column", "wider")] {
+        let missing = n - n.div_ceil(step);
+        if missing > 0 {
+            scene.warnings.push(ChartWarning::new(
+                "heatmap_names_omitted",
+                format!("{missing} of {n} {what} names are left out because there is no room for them; make the figure {remedy} to show all"),
+            ));
+        }
+    }
+    (rows, cols)
 }
 
 fn draw_heatmap_tile(
@@ -315,6 +379,8 @@ pub(super) fn draw_heatmap_tiles_and_labels(
     let show_cell_values =
         spec.cell_text.enabled && spec.cell_text.min_tile_size.is_none_or(|(min_w, min_h)| (cell_w - gap) >= min_w && (cell_h - gap) >= min_h);
 
+    let (row_names, col_names) = fit_heatmap_names(scene, spec, cell_w, cell_h, typography);
+
     let mut non_positive_log_count = 0_usize;
     for (vis_row, &orig_row) in spec.row_order.iter().enumerate() {
         let Some(row_vals) = spec.values.get(orig_row) else { continue };
@@ -327,25 +393,26 @@ pub(super) fn draw_heatmap_tiles_and_labels(
         }
 
         let row_label_text = match spec.lbl_spec.row_labels {
+            _ if vis_row % row_names.step != 0 => None,
             HeatmapRowLabelMode::RowTitles => Some(spec.row_labels.get(orig_row).map(String::as_str).unwrap_or("").to_owned()),
             HeatmapRowLabelMode::RowNumbers => Some(format!("{}", orig_row + 1)),
             HeatmapRowLabelMode::None => None,
         };
         if let Some(raw_row_lbl) = row_label_text {
             let max_row_w = (spec.row_label_x - 2.0).max(8.0);
-            let fitted = crate::scales::truncate_plain_to_width_pt(&raw_row_lbl, max_row_w, 7.5, typography);
+            let fitted = crate::scales::truncate_plain_to_width_pt(&raw_row_lbl, max_row_w, row_names.font_pt, typography);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(fitted),
-                anchor_pt: PointPt::new(spec.row_label_x, y + cell_h * 0.5 + 3.0),
+                anchor_pt: PointPt::new(spec.row_label_x, y + cell_h * 0.5 + 0.4 * row_names.font_pt),
                 anchor: TextAnchor::End,
-                font_size_pt: 7.5,
+                font_size_pt: row_names.font_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::BLACK,
             }));
         }
     }
 
-    for (vis_col, lbl) in spec.col_order.iter().filter_map(|&c| spec.resolved_col_labels.get(c)).enumerate() {
+    for (vis_col, lbl) in spec.col_order.iter().filter_map(|&c| spec.resolved_col_labels.get(c)).enumerate().step_by(col_names.step) {
         let cx = grid.x + ((vis_col as f64) + 0.5) * cell_w;
         let (anchor_pt, anchor, rotation_deg, max_w) = match spec.lbl_spec.column_angle {
             HeatmapColumnLabelAngle::Horizontal0 => {
@@ -361,18 +428,18 @@ pub(super) fn draw_heatmap_tiles_and_labels(
                 (PointPt::new(ax, ay), TextAnchor::End, -45.0, max_len)
             }
             HeatmapColumnLabelAngle::Vertical90 => {
-                let ax = (cx + 2.5).max(8.0);
+                let ax = (cx + col_names.font_pt / 3.0).max(8.0);
                 let ay = grid.bottom() + 6.0;
                 let max_len = (scene.height_pt - 4.0 - ay).max(8.0);
                 (PointPt::new(ax, ay), TextAnchor::End, -90.0, max_len)
             }
         };
-        let fitted = crate::scales::truncate_plain_to_width_pt(lbl, max_w, 7.5, typography);
+        let fitted = crate::scales::truncate_plain_to_width_pt(lbl, max_w, col_names.font_pt, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(fitted),
             anchor_pt,
             anchor,
-            font_size_pt: 7.5,
+            font_size_pt: col_names.font_pt,
             rotation_deg,
             color: Rgba8::BLACK,
         }));

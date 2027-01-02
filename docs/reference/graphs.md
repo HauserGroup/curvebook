@@ -32,11 +32,11 @@ Notable representation options across families:
 - **Theoretical distribution overlays:** Plot continuous Normal, Student *t*, Fisher *F*, and $\chi^2$ density curves with shaded tails, or discrete Binomial and Poisson PMF spikes, bars, and step-CDF curves.
 - **Column and Grouped options:** New Column, Grouped, and Nested graphs default to deterministic beeswarm scatter dot plots with a horizontal mean crossbar and 95% CI error bars (omitting default 95% CI error bars at $n \le 3$ so small groups show individual points and the mean mark without noisy intervals; if only some groups are that small, the caption says so, and an error bar you choose yourself is always drawn). Contingency tables keep count bars by default, and paired Column tables default to before–after lines. Both families support horizontal orientation (axis titles, scales, and limits turn with the graph), back-to-back stacked population pyramids, and two- or three-way designs. Bar-with-points, box-and-whisker (Tukey 1.5×IQR), violin (full or truncated with raw points), and raincloud representations remain available in **Change › Change Graph Type…**. Min–max and percentile whiskers (10–90, 5–95, 2.5–97.5, and 1–99) are available through automation only.
 - **Survival metrics:** Display percent survival, percent cumulative events, or fraction survival with Greenwood 95% confidence intervals (drawn as dashed lines by default) or SEM error bars, plus Cox PH baseline and covariate-profile overlays.
-- **Heatmaps and forest plots:** Heatmaps support continuous color ramps, row/column labels at 0°, 45°, or 90°, and parameter correlation matrices with a −1 to 1 colorbar. Forest plots accept regression estimates or pre-summarized study bounds (**Mean / Lower / Upper** or **Mean / -Err / +Err**), with optional pooled diamonds and reference lines.
+- **Heatmaps and forest plots:** Heatmaps support continuous color ramps, row/column labels at 0°, 45°, or 90°, and parameter correlation matrices with a −1 to 1 colorbar. Forest plots accept regression estimates or pre-summarized study bounds (**Mean / Lower / Upper** or **Mean / -Err / +Err**), with optional pooled diamonds and reference lines. A new forest plot uses the ratio scale, with the no-effect line at 1, when the estimate column is named after a ratio (such as "Hazard ratio" or "OR") and all its values are above zero. When a heatmap has no room for all row or column names even in smaller type, it shows every second or third name and so on, and a warning says how many are left out.
 - **Statistical diagnostic plots:**
   - **Volcano plots:** Plot fold change ($\log_{2}\text{FC}$ or raw group difference) against significance ($-\log_{10} P$, $-\log_{10}\text{adj.\ }P$, or $-\log_{10} q$) with configurable cutoffs, Okabe–Ito up/down/non-significant styling, optional Up/Down/NS hit counts, exact-zero *P*-value ceiling indicators (`▲`), non-overlapping feature labels with leader lines, and hybrid SVG/PDF output at omics scale.
   - **Bland–Altman plots:** Display mean bias and 95% limits of agreement against sample averages.
-  - **Estimation plots:** Support **Gardner–Altman** two-group views and **Cumming** multi-group layouts (Shared Control, Paired Repeated, and Adjacent Pairs), pairing raw observations with seeded BCa or percentile bootstrap effect distributions as shaded half-violins (Mean Difference, Median Difference, Hedges' *g*, and Cliff's delta) and optional matched-pair slope lines (Gardner & Altman 1986; Cumming 2012; Ho et al. 2019).
+  - **Estimation plots:** Support **Gardner–Altman** two-group views and **Cumming** multi-group layouts (Shared Control, Paired Repeated, and Adjacent Pairs), pairing raw observations with seeded BCa or percentile bootstrap effect distributions as shaded half-violins (Mean Difference, Median Difference, Hedges' *g*, and Cliff's delta) and optional matched-pair slope lines (Gardner & Altman 1986; Cumming 2012; Ho et al. 2019). Limits, scale, and breaks of the value axis apply to the panel with the values; the panel with the differences keeps its automatic axis.
   - **ROC and calibration:** ROC plots show sensitivity vs. $1 - \text{specificity}$ with a diagonal reference line and AUC label (from standalone ROC or multivariable logistic GLM). Actual vs. predicted plots include a $y = x$ identity line and Hosmer–Lemeshow calibration bins.
   - **Residuals, Q–Q and clustering:** Homoscedasticity plots show residual spread vs. fitted values; residual vs. row plots trace GLM or Cox–Snell residuals; normal and lognormal Q–Q plots compare sample values with Blom quantiles; gap statistic plots draw consensus K-means Gap curves with 1-SE bars and the optimal $k^*$; standalone **hierarchical dendrograms** render agglomerative merge trees with an optional cut-height line; and **PCA biplots** overlay PC1 vs. PC2 observation scores (colored by a grouping column) with scaled variable loading vectors.
 
@@ -80,7 +80,7 @@ Set the scale independently on the X axis, primary Y axis, and secondary right Y
 
 ### Discontinuous and broken axes {#broken-axes}
 
-Any axis can be split into 1 to 3 contiguous range segments, each with its own `[min, max]` interval and proportional visual share. Segments are separated by a configurable gap marked with a double-slash, zigzag, or blank-gap ornament; bars, lines, and points clip cleanly at break boundaries.
+Any axis can be split into 1 to 3 contiguous range segments, each with its own `[min, max]` interval and proportional visual share. Segments are separated by a configurable gap marked with a double-slash, zigzag, or blank-gap ornament; bars, lines, and points clip cleanly at break boundaries. When a mean lies outside the axis range, the part of its error bar that is inside is still drawn, and a warning names the hidden mean.
 
 ### Frame presets, thresholds and additional ticks {#frames-and-ticks}
 
@@ -140,6 +140,7 @@ Run **File › Export › Check Before Export** to inspect compiled vector primi
 - Any stroked path renders thinner than 0.25 pt.
 - A text anchor or bounding box falls outside the canvas or clip rectangle.
 - Two labels are printed over each other, for example long group names over a legend.
+- Text hardly stands out from a dark background, for example black labels on dark paper.
 
 ### Supported export formats and hard safety limits {#export-formats}
 
@@ -174,6 +175,7 @@ New graphs and exports start with the defaults below. Saved figures preserve the
 | Setting | Default | Notes |
 |---|---|---|
 | Group graph representation (Column, Grouped, Nested) | Individual points (beeswarm) + mean crossbar + 95% CI | Nested tables plot unit means + 95% CI; Contingency keeps count bars; paired Column defaults to before–after lines. |
+| Forest plot scale | Ratio when the estimate column is named after a ratio, otherwise difference | Saved forest plots keep their scale and show a warning instead. |
 | Small-group error bar rule | Omit default 95% CI bar at $n \le 3$ | Shows points and center mark only; user-chosen error bars are always drawn. |
 | Color palette | **Curvebook** | Dark ink marker outlines and thin dark edges on solid light-colored lines. |
 | Standalone canvas size | 252 × 180 pt (3.5 × 2.5 in; 88.9 × 63.5 mm) | Solid opaque background fill. |

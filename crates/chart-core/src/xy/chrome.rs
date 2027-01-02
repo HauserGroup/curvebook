@@ -614,11 +614,14 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 mapped_cats.push((x_pt, label.as_str()));
             }
         }
-        let (eff_angle, drop_pt) =
+        let (eff_angle, drop_pt, name_pt) =
             resolve_categorical_x_tick_layout(axis.tick_angle_deg, axis.show_tick_labels, &mapped_cats, style.tick_pt, legacy_v1, typography);
         let rotated = eff_angle.abs() > 15.0;
         let anchor = if rotated { TextAnchor::End } else { TextAnchor::Middle };
         let label_y = if rotated { spine_y + 10.0 } else { spine_y + 13.0 };
+        // Names that were turned upright for lack of room stand centred on their tick.
+        let upright = eff_angle <= -89.0 && axis.tick_angle_deg.abs() <= 1.0;
+        let label_dx = if upright { 0.36 * name_pt } else { 0.0 };
         for (x_pt, label) in mapped_cats {
             major_pts.push(x_pt);
             if let Some((o0, o1)) = major_span {
@@ -632,9 +635,9 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
             if axis.show_tick_labels {
                 primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: RichText::plain(label),
-                    anchor_pt: PointPt::new(x_pt, label_y),
+                    anchor_pt: PointPt::new(x_pt + label_dx, label_y),
                     anchor,
-                    font_size_pt: style.tick_pt,
+                    font_size_pt: name_pt,
                     rotation_deg: eff_angle,
                     color: Rgba8::BLACK,
                 }));

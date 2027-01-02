@@ -369,7 +369,11 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             let x_scale_init = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
             let is_log_init = matches!(x_scale_init, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
             let title_implies_ratio = title_implies_ratio_scale(&graph.spec.x_axis.title);
-            is_log_init || extracted.is_ratio_scale || title_implies_ratio
+            // A value at or below zero cannot be a ratio, whatever its column is called.
+            let column_implies_ratio = graph.spec.forest_ratio_from_title
+                && extracted.ratio_column.is_some()
+                && extracted.entries.iter().all(|e| e.estimate > 0.0 && e.lower > 0.0 && e.upper > 0.0);
+            is_log_init || extracted.is_ratio_scale || title_implies_ratio || column_implies_ratio
         }
     };
     if let Some(title) = extracted.ratio_column.take().filter(|_| !is_ratio && graph.spec.forest_ratio_scale.is_none()) {

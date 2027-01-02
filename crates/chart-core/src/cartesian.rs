@@ -355,9 +355,13 @@ pub(crate) struct CategoricalXMarginNeeds {
     pub extra_right_pt: f64,
 }
 
+/// Smallest type that names of groups are set in to keep them apart: the print minimum of the preflight.
+const MIN_NAME_PT: f64 = 5.0;
+
 /// Determine whether horizontal categorical X-axis tick labels would collide and, if so,
 /// compute an automatic rotation angle (degrees, negative = slanted down-left) and the resulting
-/// vertical descent below the X spine in points.
+/// vertical descent below the X spine in points. The third value is the type size: upright names that
+/// stand closer than their type is high get smaller type, down to [`MIN_NAME_PT`].
 pub(crate) fn resolve_categorical_x_tick_layout(
     axis_angle_deg: f64,
     show_tick_labels: bool,
@@ -365,10 +369,11 @@ pub(crate) fn resolve_categorical_x_tick_layout(
     tick_font_pt: f64,
     legacy_v1: bool,
     typography: &ExportTypography,
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     if !show_tick_labels || mapped_ticks.is_empty() {
-        return (axis_angle_deg, 0.0);
+        return (axis_angle_deg, 0.0, tick_font_pt);
     }
+    let mut font_pt = tick_font_pt;
     let mut items: Vec<(f64, f64, f64)> = mapped_ticks
         .iter()
         .map(|&(x_pt, lbl)| {
@@ -402,19 +407,22 @@ pub(crate) fn resolve_categorical_x_tick_layout(
                 eff_angle = -35.0;
             } else if min_dx * 45.0_f64.to_radians().sin() >= need_perp {
                 eff_angle = -45.0;
-            } else {
+            } else if min_dx * 60.0_f64.to_radians().sin() >= 0.8 * tick_font_pt {
                 eff_angle = -60.0;
+            } else {
+                eff_angle = -90.0;
+                font_pt = tick_font_pt.min((min_dx / 0.95).max(MIN_NAME_PT));
             }
         }
     }
 
     let drop_pt = if eff_angle.abs() > ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
         let rad = eff_angle.abs().min(90.0).to_radians();
-        10.0 + max_w * rad.sin() + max_desc * rad.cos()
+        10.0 + max_w * (font_pt / tick_font_pt) * rad.sin() + max_desc * rad.cos()
     } else {
         13.0 + max_desc
     };
-    (eff_angle, drop_pt)
+    (eff_angle, drop_pt, font_pt)
 }
 
 /// Estimate extra bottom and left margin needed when categorical X-axis labels are rotated
@@ -443,9 +451,9 @@ pub(crate) fn mapped_categorical_x_margins_pt(
     }
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let (eff_angle, drop_pt) =
+    let (eff_angle, drop_pt, name_pt) =
         resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, mapped, style.tick_pt, legacy_v1, typography);
-    let (over_l, extra_right_pt, _) = measure_mapped_x_tick_margins_pt(mapped, plot_w, eff_angle, style.tick_pt, typography);
+    let (over_l, extra_right_pt, _) = measure_mapped_x_tick_margins_pt(mapped, plot_w, eff_angle, name_pt, typography);
     if eff_angle.abs() <= ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
         return CategoricalXMarginNeeds { extra_bottom_pt: 0.0, min_left_pt: if over_l > 0.0 { over_l + 2.0 } else { 0.0 }, extra_right_pt };
     }
