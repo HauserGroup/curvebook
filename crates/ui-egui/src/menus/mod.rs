@@ -81,7 +81,6 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.powerWizard.open"
             | "ui.changeGraphType.open"
             | "ui.formatPoints.open"
-            | "ui.sheet.reorder.open"
             | "ui.sheet.rename.open"
             | "ui.table.decimalFormat.open"
             | "ui.table.recodeLevels.open"

@@ -1428,3 +1428,54 @@ fn linked_sheets_pr1_checks_7_8_delete_undo_dangling_and_missing_scope_first_cli
     }
     Ok(())
 }
+
+#[test]
+fn nav_inline_rename_and_keyboard_context_reorder_respect_section_boundaries() -> BoxRes {
+    let mut app = build_publication_figure_app()?;
+    app.egui_views.leading_collapsed_rail = true;
+    app.sync_views();
+    let d1 = app.document().data_sheets.first().ok_or("d1")?.id.clone();
+    let d2 = app.document().data_sheets.get(1).ok_or("d2")?.id.clone();
+    let g1 = app.document().graph_sheets.first().ok_or("g1")?.id.clone();
+
+    // 1. `ui.sheet.rename.open` expands collapsed Navigator and focuses `nav.rename_input`.
+    let res = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": d1.as_str() }))?.ok_or("rename payload")?;
+    assert_eq!(res.get("surface").and_then(Value::as_str), Some("navigator"));
+    assert!(!app.egui_views.leading_collapsed_rail);
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 800.0);
+    assert!(driver.frame_meta().find_by_widget_id("nav.rename_input").is_some(), "nav.rename_input must render");
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(driver.state().views.leading_dock.renaming_sheet_id.is_none());
+
+    // 2. When Portfolio Gallery is open, `ui.sheet.rename.open` starts Gallery inline rename.
+    driver.state_mut().app.nav.gallery.open = true;
+    let res_gal = ui_cmd(&mut driver.state_mut().app, "ui.sheet.rename.open", json!({ "sheet_id": d1.as_str() }))?.ok_or("gal payload")?;
+    assert_eq!(res_gal.get("surface").and_then(Value::as_str), Some("portfolio_gallery"));
+    driver.state_mut().views.center_stage.gallery_renaming = driver.state().app.egui_views.center_stage.gallery_renaming.clone();
+    driver.step_single_frame();
+    assert!(driver.frame_meta().find_by_widget_id("gallery.card.rename_input").is_some(), "gallery inline rename input must render");
+    driver.state_mut().app.nav.gallery.open = false;
+    driver.state_mut().views.center_stage.gallery_renaming = None;
+    driver.step_single_frame();
+
+    // 3. Alt+Down / Alt+Up reorders within Data section and never crosses into Graphs.
+    driver.click_widget_id(&format!("nav.sheet.{}", d1.as_str()))?;
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::ALT);
+    assert_eq!(driver.state().app.document().data_sheets.first().map(|s| &s.id), Some(&d1), "Alt+Up at top must not move");
+    driver.press_egui_key(egui::Key::ArrowDown, egui::Modifiers::ALT);
+    assert_eq!(driver.state().app.document().data_sheets.first().map(|s| &s.id), Some(&d2), "Alt+Down must swap d1 below d2");
+    assert_eq!(driver.state().app.document().data_sheets.get(1).map(|s| &s.id), Some(&d1));
+    assert_eq!(driver.state().app.document().graph_sheets.first().map(|s| &s.id), Some(&g1), "section boundary preserved");
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::ALT);
+    assert_eq!(driver.state().app.document().data_sheets.first().map(|s| &s.id), Some(&d1), "Alt+Up must restore d1 to top");
+
+    // 4. Context menu Move Up / Move Down disables at boundaries and reorders cleanly.
+    driver.click_widget_id(&format!("nav.sheet.{}", d1.as_str()))?;
+    driver.press_egui_key(egui::Key::F10, egui::Modifiers::SHIFT);
+    let up = driver.frame_meta().find_by_widget_id("nav.ctx.move_up").ok_or("missing nav.ctx.move_up")?;
+    let down = driver.frame_meta().find_by_widget_id("nav.ctx.move_down").ok_or("missing nav.ctx.move_down")?;
+    assert!(!up.enabled && down.enabled, "top sheet must disable Move Up and enable Move Down");
+    driver.click_widget_id("nav.ctx.move_down")?;
+    assert_eq!(driver.state().app.document().data_sheets.first().map(|s| &s.id), Some(&d2), "context Move Down must reorder");
+    Ok(())
+}

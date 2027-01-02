@@ -443,32 +443,89 @@ pub(super) fn dispatch_ui_app_manual(app: &mut UiApp) -> Value {
     json!({ "dialog": "UserManual", "open": true })
 }
 
-pub(super) fn dispatch_ui_sheet_reorder_open(app: &mut UiApp) -> Value {
-    let modal = crate::egui_shell::app_modals::build_reorder_sheets_modal(app.document());
-    open_shell_action_modal(app, modal);
-    json!({ "dialog": "ReorderSheets", "open": true })
-}
-
 pub(super) fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let explicit = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
-    if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+    let blocked_by_overlay_or_modal =
+        app.nav.welcome.open || app.egui_views.launcher_open || crate::control_io::host_routing::has_blocking_stage_modal(app);
+    if explicit.is_none() && blocked_by_overlay_or_modal {
         return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
     }
-    let (sheet_id, modal) = {
+    let sheet_id = {
         let doc = app.session.document();
-        let sheet_id = match explicit {
+        let resolved = match explicit {
             Some(id) => id,
-            None => match doc.active_sheet_id.clone() {
-                Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no active sheet to rename" })),
-            },
+            None => {
+                let gallery_single = (app.nav.gallery.open && app.nav.gallery.selected_ids.len() == 1)
+                    .then(|| app.nav.gallery.selected_ids.iter().next().cloned())
+                    .flatten()
+                    .filter(|id| crate::egui_shell::doc_sheet_title(doc, id).is_some());
+                match gallery_single.or_else(|| doc.active_sheet_id.clone()) {
+                    Some(id) => id,
+                    None => return Ok(json!({ "applied": false, "reason": "no active sheet to rename" })),
+                }
+            }
         };
-        let modal = crate::egui_shell::app_modals::build_rename_sheet_modal(doc, &sheet_id)
-            .ok_or_else(|| UiError::NotFound(format!("sheet `{}` not found", sheet_id.as_str())))?;
-        (sheet_id, modal)
+        if crate::egui_shell::doc_sheet_title(doc, &resolved).is_none() {
+            return Err(UiError::NotFound(format!("sheet `{}` not found", resolved.as_str())));
+        }
+        if doc.is_sheet_frozen(&resolved) {
+            return Ok(json!({ "applied": false, "reason": "sheet is frozen (read-only)" }));
+        }
+        resolved
     };
-    open_shell_action_modal(app, modal);
-    Ok(json!({ "dialog": "RenameSheet", "sheet_id": sheet_id.as_str() }))
+
+    if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) {
+        app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    }
+
+    if app.nav.gallery.open {
+        let title = crate::egui_shell::doc_sheet_title(app.session.document(), &sheet_id).unwrap_or(sheet_id.as_str()).to_owned();
+        app.egui_views.center_stage.gallery_renaming =
+            Some(crate::egui_shell::center_stage::GalleryInlineRenameState { sheet_id: sheet_id.clone(), draft: title, request_focus: true });
+        app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
+        return Ok(json!({ "inline_rename": true, "surface": "portfolio_gallery", "sheet_id": sheet_id.as_str() }));
+    }
+
+    app.nav.navigator_open = true;
+    app.egui_views.leading_collapsed_rail = false;
+    if let Some(section) = app.session.document().sheet_section(&sheet_id) {
+        app.nav.set_section_collapsed(section, false);
+        if !app.egui_views.leading_dock.kind_chip.matches_section(section) {
+            app.egui_views.leading_dock.kind_chip = crate::egui_shell::leading_dock::NavigatorKindChip::All;
+        }
+    }
+    let upstream = app.session.document().upstream_dependencies(&sheet_id);
+    for up_id in upstream {
+        app.nav.set_nested_parent_collapsed(up_id, false);
+    }
+    if let Some(info) = app.session.document().info_sheet(&sheet_id) {
+        let linked: Vec<SheetId> = info.linked_data_sheets.clone();
+        for data_id in linked {
+            app.nav.set_nested_parent_collapsed(data_id, false);
+        }
+    }
+    let query_lower = app.egui_views.leading_dock.search_draft.trim().to_lowercase();
+    if !query_lower.is_empty()
+        && app
+            .nav
+            .all_entries
+            .iter()
+            .find(|e| e.sheet_id == sheet_id)
+            .is_some_and(|e| !crate::egui_shell::leading_dock::entry_matches_query(e, &query_lower))
+    {
+        app.egui_views.leading_dock.search_draft.clear();
+        app.egui_views.leading_dock.last_synced_query.clear();
+        app.nav.search_query.clear();
+    }
+    app.egui_views.leading_dock.request_scroll_to_sheet(sheet_id.clone());
+    app.egui_views.leading_dock.focus_cursor = Some(crate::egui_shell::leading_dock::NavigatorTreeNode::Sheet(sheet_id.clone()));
+    app.egui_views.leading_dock.focus_cursor_parent = None;
+    app.egui_views.leading_dock.rename_reveal_pending = true;
+    app.egui_views.leading_dock.rename_return_pane = Some(crate::workspace_nav::ActiveWorkspacePane::Navigator);
+    crate::egui_shell::leading_dock::begin_inline_rename(app.session.document(), &mut app.shell.egui_views.leading_dock, sheet_id.clone());
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::Navigator;
+    app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
+    Ok(json!({ "inline_rename": true, "surface": "navigator", "sheet_id": sheet_id.as_str() }))
 }
 
 pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
@@ -476,7 +533,7 @@ pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -
     if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
         return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
     }
-    let (sheet_id, modal) = {
+    let (sheet_id, popover) = {
         let doc = app.session.document();
         let sheet_id = match explicit {
             Some(id) => id,
@@ -492,12 +549,13 @@ pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -
         let preferred_col = opt_usize_param(params, &["col"])
             .map_err(|m| UiError::Engine(bad_input_pointer_err("/col", m)))?
             .or_else(|| app.shell.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
-        let Some(modal) = crate::egui_shell::app_modals::build_decimal_format_modal(doc, &sheet_id, preferred_col) else {
+        let Some(popover) = crate::egui_shell::app_modals::build_decimal_format_popover(doc, &sheet_id, preferred_col, None) else {
             return Err(UiError::InvalidParam(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str())));
         };
-        (sheet_id, modal)
+        (sheet_id, popover)
     };
-    open_shell_action_modal(app, modal);
+    app.egui_views.app_modals.decimal_format_popover = Some(popover);
+    app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
     Ok(json!({ "dialog": "DecimalFormat", "sheet_id": sheet_id.as_str() }))
 }
 
@@ -536,7 +594,7 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
     if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
         return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
     }
-    let (sheet_id, modal) = {
+    let (sheet_id, popover) = {
         let doc = app.session.document();
         let sheet_id = match explicit {
             Some(id) => id,
@@ -549,11 +607,11 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
         let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
         let at_row = active_cell.map(|c| c.row).or_else(|| app.shell.grid.active_x_cell_for_sheet(&sheet_id).map(|(r, _)| r));
         let at_col = active_cell.map(|c| c.col);
-        let modal = crate::egui_shell::app_modals::build_insert_col_or_rows_modal(doc, &sheet_id, default_column, at_row, at_col)
+        let popover = crate::egui_shell::app_modals::build_insert_col_or_rows_popover(doc, &sheet_id, default_column, at_row, at_col, None)
             .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
-        (sheet_id, modal)
+        (sheet_id, popover)
     };
-    open_shell_action_modal(app, modal);
+    app.egui_views.app_modals.insert_col_rows_popover = Some(popover);
     Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
 }
 

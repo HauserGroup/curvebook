@@ -235,7 +235,7 @@ pub fn render_power_studio_modal(
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 670.0)
             .with_banner(Some(&solved_summary), "power.status_banner")
             .with_body_scroll(false)

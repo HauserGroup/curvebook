@@ -732,3 +732,171 @@ fn toolbar_distinct_icons_freeze_reason_cluster_scoping_and_hc_disabled_alpha() 
     );
     Ok(())
 }
+
+#[test]
+fn compact_toolbar_palette_popover_single_column_bounds_and_dismissal() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let app = app_for_context(&base, Some("gs-xy"), false)?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert_clean_parity(&driver, "compact palette popover open")?;
+
+    let popup = settled_widget(&driver, "popup.toolbar.palette")?;
+    let popup_w = popup.unclipped_rect.width();
+    let popup_h = popup.unclipped_rect.height();
+    assert!((200.0..=260.0).contains(&popup_w), "compact palette popover width should be ~220 pt (not ~430 pt), got {popup_w:.1}");
+    assert!((260.0..=320.0).contains(&popup_h), "compact palette popover height should be ~296 pt (not ~440 pt), got {popup_h:.1}");
+
+    let ak_tree = driver.accesskit_tree().ok_or("missing AccessKit tree while palette popover is open")?;
+    let ak_by_id: BTreeMap<_, _> = ak_tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let popup_ak = ak_by_id.get(&popup.accesskit_id).ok_or("popup.toolbar.palette missing AccessKit node")?;
+    assert!(!popup_ak.label().unwrap_or("").trim().is_empty(), "popup.toolbar.palette must have non-empty AccessKit label");
+
+    let mut row_rects = Vec::with_capacity(PaletteId::ALL.len());
+    for pal in PaletteId::ALL {
+        let wid = format!("toolbar.palette_gallery.card.{pal:?}");
+        let row = settled_widget(&driver, &wid)?;
+        assert!(!row.ellipsized, "palette row {wid} must not ellipsize");
+        assert!(
+            (26.0..=30.0).contains(&row.unclipped_rect.height()),
+            "palette row {wid} should be ~28 pt tall, got {:.1}",
+            row.unclipped_rect.height()
+        );
+        let row_ak = ak_by_id.get(&row.accesskit_id).ok_or_else(|| format!("{wid} missing AccessKit node"))?;
+        assert!(!row_ak.label().unwrap_or("").trim().is_empty(), "{wid} must have non-empty AccessKit label");
+        row_rects.push((wid, row.unclipped_rect));
+    }
+    let first_x = row_rects.first().map(|(_, r)| r.min.x).ok_or("no palette rows")?;
+    let first_w = row_rects.first().map(|(_, r)| r.width()).ok_or("no palette rows")?;
+    for (idx, (wid, rect)) in row_rects.iter().enumerate() {
+        assert!((rect.min.x - first_x).abs() <= 1.0, "single-column alignment failed for {wid}: x={:.1} vs {first_x:.1}", rect.min.x);
+        assert!((rect.width() - first_w).abs() <= 1.0, "single-column width mismatch for {wid}: w={:.1} vs {first_w:.1}", rect.width());
+        if let Some((_, prev)) = idx.checked_sub(1).and_then(|p| row_rects.get(p)) {
+            assert!(
+                rect.min.y >= prev.max.y - 0.5,
+                "single-column vertical stacking failed at {wid}: min.y={:.1} < prev.max.y={:.1}",
+                rect.min.y,
+                prev.max.y
+            );
+        }
+    }
+
+    // Live switching + idempotent re-click.
+    driver.click_widget_id("toolbar.palette_gallery.card.MonochromePrint")?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"));
+    assert_eq!(graph_sheet(&driver.state().app, "gs-xy")?.spec.palette, PaletteId::MonochromePrint);
+
+    let undo_before = driver.state().app.session().undo_depth();
+    click_seq(&mut driver, &["toolbar.graph_palette", "toolbar.palette_gallery.card.MonochromePrint"])?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"));
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before, "re-clicking active palette must not push undo step");
+
+    // Escape dismisses.
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    assert!(!has_widget(&driver, "popup.toolbar.palette"), "Escape must dismiss palette popover");
+
+    // Outside click dismisses.
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    let popup_rect = settled_widget(&driver, "popup.toolbar.palette")?.unclipped_rect;
+    let outside = egui::pos2((popup_rect.max.x + 120.0).min(1200.0), (popup_rect.max.y + 120.0).min(760.0));
+    assert!(!popup_rect.contains(outside), "test click point must be outside popup");
+    driver.click_at(outside)?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"), "outside click must dismiss palette popover");
+    Ok(())
+}
+
+#[test]
+fn anchored_preflight_popover_passed_issues_export_and_dismissal() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let app = app_for_context(&base, Some("gs-xy"), false)?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+
+    // (a) Clean GraphSheet: clicking toolbar.preflight opens popup.toolbar.preflight in Passed state with Export Figure… action.
+    driver.click_widget_id("toolbar.preflight")?;
+    assert_clean_parity(&driver, "preflight popover passed")?;
+    let popup = settled_widget(&driver, "popup.toolbar.preflight")?;
+    assert!(
+        (260.0..=350.0).contains(&popup.unclipped_rect.width()),
+        "preflight popover width should be ~320 pt, got {:.1}",
+        popup.unclipped_rect.width()
+    );
+    assert_eq!(popup.value.as_ref().and_then(|v| v.get("passed")).and_then(Value::as_bool), Some(true));
+    assert_eq!(popup.value.as_ref().and_then(|v| v.get("issue_count")).and_then(Value::as_u64), Some(0));
+    assert!(has_widget(&driver, "toolbar.preflight.export_figure"), "preflight popover must expose Export Figure… button");
+
+    let ak_tree = driver.accesskit_tree().ok_or("missing AccessKit tree while preflight popover is open")?;
+    let ak_by_id: BTreeMap<_, _> = ak_tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let popup_ak = ak_by_id.get(&popup.accesskit_id).ok_or("popup.toolbar.preflight missing AccessKit node")?;
+    assert!(!popup_ak.label().unwrap_or("").trim().is_empty(), "popup.toolbar.preflight must have non-empty AccessKit label");
+
+    // Clicking toolbar.preflight again while already open toggles it closed.
+    driver.click_widget_id("toolbar.preflight")?;
+    assert!(!has_widget(&driver, "popup.toolbar.preflight"), "re-clicking toolbar.preflight must toggle popover closed");
+
+    // (c) Escape and outside click both dismiss cleanly.
+    driver.click_widget_id("toolbar.preflight")?;
+    assert!(has_widget(&driver, "popup.toolbar.preflight"));
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    assert!(!has_widget(&driver, "popup.toolbar.preflight"), "Escape must dismiss preflight popover");
+
+    driver.click_widget_id("toolbar.preflight")?;
+    assert!(has_widget(&driver, "popup.toolbar.preflight"));
+    let pop_rect = settled_widget(&driver, "popup.toolbar.preflight")?.unclipped_rect;
+    let outside = egui::pos2((pop_rect.min.x - 120.0).max(40.0), (pop_rect.max.y + 120.0).min(760.0));
+    assert!(!pop_rect.contains(outside));
+    driver.click_at(outside)?;
+    assert!(!has_widget(&driver, "popup.toolbar.preflight"), "outside click must dismiss preflight popover");
+
+    // Clicking Export Figure… closes popover and opens Export Figure dialog.
+    driver.click_widget_id("toolbar.preflight")?;
+    driver.click_widget_id("toolbar.preflight.export_figure")?;
+    assert!(!has_widget(&driver, "popup.toolbar.preflight"), "Export Figure… must close preflight popover");
+    assert!(
+        matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }),
+        "Export Figure… must open ExportFigure modal"
+    );
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+
+    // (b) & (d) Graph with a real preflight warning (cramped canvas bounds): ui.canvas.preflight JSON stays intact
+    // and popup.toolbar.preflight renders the warning issue message.
+    let mut warn_app = app_for_context(&base, Some("gs-xy"), false)?;
+    exec(
+        &mut warn_app,
+        "graph.setSpec",
+        json!({
+            "sheet_id": "gs-xy",
+            "spec": { "canvas_size_pt": { "width": 60.0, "height": 50.0 } },
+        }),
+    )?;
+    let resp = call_control(&mut warn_app, &json!({ "id": "pf-1", "method": "ui.canvas.preflight", "params": { "sheet_id": "gs-xy" } }))?;
+    assert_eq!(resp.get("ok").and_then(Value::as_bool), Some(true), "ui.canvas.preflight failed: {resp}");
+    let result = resp.get("result").ok_or("missing ui.canvas.preflight result")?;
+    assert_eq!(result.get("sheet_id").and_then(Value::as_str), Some("gs-xy"));
+    assert_eq!(result.get("passed").and_then(Value::as_bool), Some(false));
+    let issue_count = result.get("issue_count").and_then(Value::as_u64).unwrap_or(0);
+    assert!(issue_count >= 1, "expected >= 1 preflight issue for 3.5 pt title, got {result}");
+    let issues_arr = result.get("issues").and_then(Value::as_array).ok_or("missing issues array")?;
+    assert_eq!(issues_arr.len() as u64, issue_count);
+    let expected_msg = issues_arr[0].get("message").and_then(Value::as_str).ok_or("missing issue message")?.to_owned();
+
+    // Reset popover flag and open via human toolbar click on the warning graph.
+    warn_app.egui_views.top_chrome.preflight_popover_open = false;
+    warn_app.egui_views.top_chrome.preflight_sheet_id = None;
+    let mut warn_driver = make_shell_driver(warn_app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    warn_driver.click_widget_id("toolbar.preflight")?;
+    assert_clean_parity(&warn_driver, "preflight popover with warning")?;
+    let warn_popup = settled_widget(&warn_driver, "popup.toolbar.preflight")?;
+    assert_eq!(warn_popup.value.as_ref().and_then(|v| v.get("passed")).and_then(Value::as_bool), Some(false));
+    assert_eq!(warn_popup.value.as_ref().and_then(|v| v.get("issue_count")).and_then(Value::as_u64), Some(issue_count));
+    let rendered_issues =
+        warn_popup.value.as_ref().and_then(|v| v.get("issues")).and_then(Value::as_array).ok_or("missing rendered issues metadata")?;
+    assert!(
+        rendered_issues.iter().any(|v| v.as_str() == Some(expected_msg.as_str())),
+        "popup.toolbar.preflight must include issue message `{expected_msg}`, got {rendered_issues:?}"
+    );
+    Ok(())
+}

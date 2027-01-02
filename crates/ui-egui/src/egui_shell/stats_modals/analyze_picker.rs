@@ -121,7 +121,7 @@ pub fn render_analyze_sheet_modal(
     let search_enter_key_pressed = search_focused_before && ctx.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.any());
 
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.analyze_sheet", tr(locale, "w6.view.modal.analyze_data"), 780.0, 640.0)
             .with_banner(validation_error.as_deref(), "analyze.status_banner")
             .with_footer_reserve(40.0),

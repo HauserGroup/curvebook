@@ -215,10 +215,12 @@ fn curve_calculus_savitzky_golay_lineweaver_burk_and_anova_holm_duncan_ui_work()
     driver.run_settled();
     driver.click_widget_id("edit.transform.mode.pharmacology").unwrap();
     driver.run_settled();
-    assert!(driver.frame_meta().find_by_widget_id("edit.transform.pharmacology.lineweaver_burk").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("edit.transform.pharmacology").is_some());
     for (slug, expected_sub) in
         [("eadie_hofstee", "Display only"), ("hanes_woolf", "Display only"), ("scatchard", "Display only"), ("lineweaver_burk", "Reciprocal")]
     {
+        driver.click_widget_id("edit.transform.pharmacology").unwrap();
+        driver.run_settled();
         driver.click_widget_id(&format!("edit.transform.pharmacology.{slug}")).unwrap();
         driver.run_settled();
         let warn = driver

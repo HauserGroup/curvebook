@@ -297,4 +297,5 @@ pub(super) fn render_recovery_prompt_modal(
             );
         },
     )
+    .capture
 }

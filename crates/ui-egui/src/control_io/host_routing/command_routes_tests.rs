@@ -192,6 +192,8 @@ fn non_table_sheets_overlays_and_modals_block_table_routes_sort_and_dialogs() {
         let out = crate::dispatch_ui_command(&mut app, ui_cmd, &json!({})).expect("ui_cmd").expect("payload");
         assert_eq!(out["applied"], json!(false), "on graph: {ui_cmd}");
         assert!(app.egui_views.app_modals.shell_action.is_none(), "on graph modal: {ui_cmd}");
+        assert!(app.egui_views.app_modals.decimal_format_popover.is_none(), "on graph popover: {ui_cmd}");
+        assert!(app.egui_views.app_modals.insert_col_rows_popover.is_none(), "on graph popover: {ui_cmd}");
     }
 
     // Welcome Hub / Launcher / Gallery overlays & blocking modals block table routes & tooltips (F5/F6).

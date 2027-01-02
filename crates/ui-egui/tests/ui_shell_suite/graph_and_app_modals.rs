@@ -4669,16 +4669,20 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
     assert!(cell_is_empty(data_sheet(&app, "xy-cmd")?, 1, 0));
     exec(&mut app, "edit.undo", json!({}))?;
 
-    // 2. Rename, Reorder, Decimal Format, Insert Column/Rows, Recode Levels, Help > Manual
+    // 2. Inline Rename, Navigator Reorder, Decimal Format, Insert Column/Rows, Recode Levels, Help > Manual
     {
         let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": "xy-cmd" }))?;
         let mut drv = ShellFixture::driver_at(app, 1280.0, 800.0);
-        set_textbox(&mut drv, "dialog.sheet.rename.input", "Dose Renamed")?;
-        drv.click_widget_id("modal.ok")?;
+        set_textbox(&mut drv, "nav.rename_input", "Dose Renamed")?;
+        drv.press_egui_key(Key::Enter, Modifiers::NONE);
         assert_eq!(data_sheet(&drv.state().app, "xy-cmd")?.title, "Dose Renamed");
+        drv.click_widget_id("nav.sheet.xy-cmd")?;
+        drv.press_egui_key(Key::F10, Modifiers::SHIFT);
+        if drv.frame_meta().find_by_widget_id("nav.ctx.move_up").is_some_and(|e| e.enabled) {
+            drv.click_widget_id("nav.ctx.move_up")?;
+        }
 
         for (cmd, params, click_before, textbox) in [
-            ("ui.sheet.reorder.open", json!({}), Some("dialog.sheet.reorder.up"), None),
             ("ui.table.decimalFormat.open", json!({ "sheet_id": "xy-cmd" }), None, None),
             ("ui.table.insertColumnOrRows.open", json!({ "sheet_id": "xy-cmd" }), None, None),
             ("ui.table.recodeLevels.open", json!({ "sheet_id": mv_id.as_str() }), None, Some(("dialog.table.recode_levels.to.0", "Control Renamed"))),
@@ -4692,7 +4696,17 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
             if let Some((wid, txt)) = textbox {
                 set_textbox(&mut drv, wid, txt)?;
             }
-            drv.click_widget_id(if cmd == "app.manual" { "dialog.help.manual.close" } else { "modal.ok" })?;
+            if cmd == "ui.table.decimalFormat.open" {
+                assert!(has_widget(&drv, "dialog.table.decimal_format"), "DecimalFormat live popover must open");
+                drv.press_egui_key(Key::Escape, Modifiers::NONE);
+                drv.run_settled();
+            } else {
+                drv.click_widget_id(match cmd {
+                    "app.manual" => "dialog.help.manual.close",
+                    "ui.table.insertColumnOrRows.open" => "dialog.table.insert.submit",
+                    _ => "modal.ok",
+                })?;
+            }
         }
         assert_eq!(drv.state().app.document().data_sheets.first().map(|s| s.id.as_str()), Some("xy-cmd"));
         assert!(data_sheet(&drv.state().app, "xy-cmd")?.archetype.row_count() >= 5);
@@ -4831,53 +4845,7 @@ fn ui_table_clear_respects_sheet_ownership_and_clears_dragged_range() -> Result<
 }
 
 #[test]
-fn decimal_format_modal_preserves_existing_custom_pvalue_format() -> TestRes {
-    let mut app = UiApp::new();
-    exec_batch(
-        &mut app,
-        &[
-            ("project.new", json!({ "title": "Custom P-Value Format" })),
-            (
-                "sheet.createData",
-                json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false, "auto_info": false }),
-            ),
-            (
-                "table.setCells",
-                json!({ "sheet_id": "ds-1", "edits": [
-                { "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 10.0 },
-                { "row": 1, "col": 0, "value": 2.0 }, { "row": 1, "col": 1, "value": 11.0 },
-                { "row": 2, "col": 0, "value": 3.0 }, { "row": 2, "col": 1, "value": 12.0 }
-            ] }),
-            ),
-            (
-                "stats.run",
-                json!({ "sheet_id": "rs-1", "source_sheet_id": "ds-1", "kind": "descriptive_stats", "p_value_format": { "Custom": { "decimals": 6, "scientific_below": null } } }),
-            ),
-            ("sheet.select", json!({ "sheet_id": "rs-1" })),
-        ],
-    )?;
-    app.sync_views();
-
-    let rs_id = SheetId::new("rs-1");
-    let expected = curvebook_doc::PValueFormat::Custom { decimals: 6, scientific_below: None };
-    assert_eq!(result_sheet(&app, &rs_id)?.analysis.p_value_format, expected);
-
-    let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    let modal = curvebook_ui_egui::egui_shell::app_modals::build_decimal_format_modal(driver.state().app.document(), &rs_id, None)
-        .ok_or("expected DecimalFormat modal for rs-1")?;
-    driver.state_mut().views.app_modals.shell_action = Some(modal);
-    driver.step_single_frame();
-    driver.step_single_frame();
-    assert!(has_widget(&driver, "dialog.table.decimal_format.p_custom"), "DecimalFormat modal must expose Custom P-value format option");
-
-    driver.click_widget_id("modal.ok")?;
-    assert!(driver.state().views.app_modals.shell_action.is_none(), "DecimalFormat modal should close on Apply");
-    assert_eq!(result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format, expected);
-    Ok(())
-}
-
-#[test]
-fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
+fn rename_sheet_inline_confirms_on_return_key() -> TestRes {
     let mut app = UiApp::new();
     exec_batch(
         &mut app,
@@ -4890,27 +4858,23 @@ fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
             ("sheet.select", json!({ "sheet_id": "ds-ren" })),
         ],
     )?;
+    app.egui_views.leading_collapsed_rail = true;
     app.sync_views();
-
-    let ds_id = SheetId::new("ds-ren");
+    let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": "ds-ren" }))?;
+    assert!(!app.egui_views.leading_collapsed_rail && app.egui_views.app_modals.shell_action.is_none());
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    let modal = curvebook_ui_egui::egui_shell::app_modals::build_rename_sheet_modal(driver.state().app.document(), &ds_id)
-        .ok_or("expected RenameSheet modal")?;
-    driver.state_mut().views.app_modals.shell_action = Some(modal);
     driver.step_single_frame();
-    driver.step_single_frame();
-    match &mut driver.state_mut().views.app_modals.shell_action {
-        Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) => title.clear(),
-        _ => return Err("CB-1983: expected RenameSheet".into()),
-    }
-    driver.step_single_frame();
+    assert!(has_widget(&driver, "nav.rename_input"));
+    driver.state_mut().views.leading_dock.rename_draft.clear();
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(driver.state().views.app_modals.shell_action.is_some(), "empty rename draft must stay open on Return");
     assert_eq!(data_sheet(&driver.state().app, "ds-ren")?.title, "Original");
-    driver.click_widget_id("dialog.sheet.rename.input")?;
+    let _ = ui_cmd(&mut driver.state_mut().app, "ui.sheet.rename.open", json!({ "sheet_id": "ds-ren" }))?;
+    sync_app_to_driver(&mut driver);
+    driver.state_mut().views.leading_dock.rename_draft.clear();
+    driver.click_widget_id("nav.rename_input")?;
     driver.type_text("Renamed Sheet")?;
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(driver.state().views.app_modals.shell_action.is_none(), "RenameSheet modal must close on Return");
+    assert!(driver.state().views.leading_dock.renaming_sheet_id.is_none());
     assert_eq!(data_sheet(&driver.state().app, "ds-ren")?.title, "Renamed Sheet");
     Ok(())
 }
@@ -4970,7 +4934,7 @@ fn ui_table_clear_clears_selected_xy_x_and_survival_time_and_guards_generated_x(
 
 #[test]
 fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> TestRes {
-    use curvebook_ui_egui::egui_shell::app_modals::{DecimalFormatModalState, ShellActionModal, build_decimal_format_modal};
+    use curvebook_ui_egui::egui_shell::app_modals::{DecimalFormatPopoverKind, build_decimal_format_popover};
 
     let mut app = UiApp::new();
     exec_batch(
@@ -4981,20 +4945,20 @@ fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> Test
         ],
     )?;
 
-    let modal = build_decimal_format_modal(app.document(), &SheetId::new("xy-dec"), Some(0)).ok_or("expected DecimalFormat modal")?;
-    match modal {
-        ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { is_xy, selected_target, automatic, target_decimals, .. }) => {
+    let popover = build_decimal_format_popover(app.document(), &SheetId::new("xy-dec"), Some(0), None).ok_or("expected DecimalFormat popover")?;
+    match popover.kind {
+        DecimalFormatPopoverKind::DataTable { is_xy, selected_target, automatic, target_decimals, .. } => {
             assert!(is_xy && selected_target == 2 && automatic);
             assert_eq!((target_decimals.get(1).copied().flatten(), target_decimals.get(2).copied().flatten()), (Some(2), None));
         }
-        other => return Err(format!("unexpected modal: {other:?}")),
+        other => return Err(format!("unexpected popover: {other:?}")),
     }
 
     app.grid.select_single_for_sheet(&SheetId::new("xy-dec"), GridCellCoord::new(0, 0, 0));
     let _ = ui_cmd(&mut app, "ui.table.decimalFormat.open", json!({}))?;
     let mut drv = make_commit_driver(app);
     drv.run_settled();
-    drv.click_widget_id("modal.ok")?;
+    drv.press_egui_key(Key::Escape, Modifiers::NONE);
     drv.run_settled();
     let xy = xy_table(&drv.state().app, "xy-dec")?;
     assert_eq!((xy.x_display_decimals, xy.data_sets[0].display_decimals), (Some(2), None));
@@ -5003,8 +4967,6 @@ fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> Test
 
 #[test]
 fn insert_rows_modal_ignores_selection_from_another_sheet() -> TestRes {
-    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
-
     let mut app = UiApp::new();
     exec_batch(
         &mut app,
@@ -5029,17 +4991,14 @@ fn insert_rows_modal_ignores_selection_from_another_sheet() -> TestRes {
     app.sync_views();
 
     let _ = ui_cmd(&mut app, "ui.table.insertColumnOrRows.open", json!({}))?;
-    match app.egui_views.app_modals.shell_action.as_ref() {
-        Some(ShellActionModal::InsertColumnOrRows { sheet_id, at_row, at_col, insert_rows_at_selection, .. }) => {
-            assert_eq!((sheet_id.as_str(), *at_row, *at_col, *insert_rows_at_selection), ("s-b", None, None, false));
-        }
-        other => return Err(format!("expected InsertColumnOrRows modal, got {other:?}")),
-    }
-
+    assert_eq!(app.active_modal_kind(), None);
+    let pop = app.egui_views.app_modals.insert_col_rows_popover.as_ref().ok_or("expected InsertColRowsPopoverState")?;
+    assert_eq!((pop.sheet_id.as_str(), pop.at_row, pop.at_col, pop.insert_rows_at_selection), ("s-b", None, None, false));
     let mut drv = make_commit_driver(app);
     drv.run_settled();
-    drv.click_widget_id("modal.ok")?;
+    drv.click_widget_id("dialog.table.insert.submit")?;
     drv.run_settled();
+    assert!(drv.state().app.egui_views.app_modals.insert_col_rows_popover.is_none());
     let ds_b = data_sheet(&drv.state().app, "s-b")?;
     for (r, val) in [(0, 101.0), (1, 202.0), (2, 303.0)] {
         assert_eq!(ds_b.cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number), Some(val));

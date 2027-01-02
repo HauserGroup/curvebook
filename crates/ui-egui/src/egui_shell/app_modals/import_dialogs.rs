@@ -77,7 +77,7 @@ pub(super) fn render_import_warnings_modal(
     let state = &app.import_warnings;
     let count = state.warnings.len();
 
-    show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -191,7 +191,9 @@ pub(super) fn render_import_warnings_modal(
                 },
             );
         },
-    )
+    );
+    let _ = crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
+    out.capture
 }
 
 // ============================================================================
@@ -359,4 +361,5 @@ pub(super) fn render_import_project_mode_modal(
             );
         },
     )
+    .capture
 }

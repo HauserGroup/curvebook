@@ -10,7 +10,7 @@ use egui::Ui;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r8_subcolumn_aggregation, source_table_shape};
 
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{CheckItem, DropdownItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -734,34 +734,31 @@ pub(super) fn render_row_statistics_design(
     let locale_preset = &rcx.app.locale_preset;
     let locale = rcx.tokens.locale;
     let (mut form, intents) = rcx.split_form(ui);
-    form.section_title_with_tooltip(
-        tr(locale, "row_stats.section.summary"),
-        "Choose the center and dispersion metric computed across replicates for each row.",
-    );
-    if let Some(kind) = form.radio_grid(
-        [
-            RadioItem::new("edit.row_stats.summary.mean_sd", tr(locale, "row_stats.summary.mean_sd"), RowSummaryKind::MeanSd),
-            RadioItem::new("edit.row_stats.summary.mean_sem", tr(locale, "row_stats.summary.mean_sem"), RowSummaryKind::MeanSem),
-            RadioItem::new("edit.row_stats.summary.mean_cv", tr(locale, "row_stats.summary.mean_cv"), RowSummaryKind::MeanCv),
-            RadioItem::new("edit.row_stats.summary.mean_ci", tr(locale, "row_stats.summary.mean_ci"), RowSummaryKind::MeanCi),
-            RadioItem::new("edit.row_stats.summary.mean_min_max", tr(locale, "row_stats.summary.mean_min_max"), RowSummaryKind::MeanMinMax),
-            RadioItem::new("edit.row_stats.summary.total", tr(locale, "row_stats.summary.total"), RowSummaryKind::Total),
-            RadioItem::new(
-                "edit.row_stats.summary.median_quartiles",
-                tr(locale, "row_stats.summary.median_quartiles"),
-                RowSummaryKind::MedianQuartiles,
-            ),
-            RadioItem::new("edit.row_stats.summary.median_min_max", tr(locale, "row_stats.summary.median_min_max"), RowSummaryKind::MedianMinMax),
-            RadioItem::new(
-                "edit.row_stats.summary.median_percentiles",
-                tr(locale, "row_stats.summary.median_percentiles"),
-                RowSummaryKind::MedianPercentiles,
-            ),
-            RadioItem::new("edit.row_stats.summary.geomean_sd", tr(locale, "row_stats.summary.geomean_sd"), RowSummaryKind::GeometricMeanSd),
-            RadioItem::new("edit.row_stats.summary.geomean_ci", tr(locale, "row_stats.summary.geomean_ci"), RowSummaryKind::GeometricMeanCi),
-        ],
-        |&k| rs.summary == k,
-    ) {
+    let summary_heading = tr(locale, "row_stats.section.summary");
+    form.section_title_with_tooltip(summary_heading, "Choose the center and dispersion metric computed across replicates for each row.");
+    let summary_items = [
+        DropdownItem::new("edit.row_stats.summary.mean_sd", tr(locale, "row_stats.summary.mean_sd"), RowSummaryKind::MeanSd),
+        DropdownItem::new("edit.row_stats.summary.mean_sem", tr(locale, "row_stats.summary.mean_sem"), RowSummaryKind::MeanSem),
+        DropdownItem::new("edit.row_stats.summary.mean_cv", tr(locale, "row_stats.summary.mean_cv"), RowSummaryKind::MeanCv),
+        DropdownItem::new("edit.row_stats.summary.mean_ci", tr(locale, "row_stats.summary.mean_ci"), RowSummaryKind::MeanCi),
+        DropdownItem::new("edit.row_stats.summary.mean_min_max", tr(locale, "row_stats.summary.mean_min_max"), RowSummaryKind::MeanMinMax),
+        DropdownItem::new("edit.row_stats.summary.total", tr(locale, "row_stats.summary.total"), RowSummaryKind::Total),
+        DropdownItem::new(
+            "edit.row_stats.summary.median_quartiles",
+            tr(locale, "row_stats.summary.median_quartiles"),
+            RowSummaryKind::MedianQuartiles,
+        ),
+        DropdownItem::new("edit.row_stats.summary.median_min_max", tr(locale, "row_stats.summary.median_min_max"), RowSummaryKind::MedianMinMax),
+        DropdownItem::new(
+            "edit.row_stats.summary.median_percentiles",
+            tr(locale, "row_stats.summary.median_percentiles"),
+            RowSummaryKind::MedianPercentiles,
+        ),
+        DropdownItem::new("edit.row_stats.summary.geomean_sd", tr(locale, "row_stats.summary.geomean_sd"), RowSummaryKind::GeometricMeanSd),
+        DropdownItem::new("edit.row_stats.summary.geomean_ci", tr(locale, "row_stats.summary.geomean_ci"), RowSummaryKind::GeometricMeanCi),
+    ];
+    let cur_summary_lbl = summary_items.iter().find(|it| it.value == rs.summary).map_or("", |it| it.label.as_ref());
+    if let Some(kind) = form.modal_dropdown("edit.row_stats.summary", summary_heading, cur_summary_lbl, 300.0, &summary_items, Some(rs.summary)) {
         edit_analysis_draft(spec, intents, |ak| {
             if let AnalysisKind::RowStatistics(r) = ak {
                 r.summary = kind;

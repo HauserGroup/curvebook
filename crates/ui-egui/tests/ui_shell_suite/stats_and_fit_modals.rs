@@ -2012,6 +2012,8 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> BoxR
     let dlg = driver.state_mut().app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true).dialog.ok_or("missing dialog")?;
     assert_eq!(dlg.buttons.iter().find(|b| b.widget_id == "modal.ok").ok_or("missing ok")?.label, "OK");
     assert_backdrop_captures(&mut driver, pos2(6.0, 120.0), "ANOVA modal")?;
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "clean ANOVA modal must dismiss on backdrop click");
+    driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
 
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Welch's ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
@@ -2141,9 +2143,8 @@ fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10()
     let mut driver = build_pharma_xy_driver();
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
-    click_seq(&mut driver, &["edit.transform.mode.pharmacology", "edit.transform.y_transform.none"])?;
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.none")?, Some(json!(true)));
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!(false)));
+    click_seq(&mut driver, &["edit.transform.mode.pharmacology", "edit.transform.y_transform", "edit.transform.y_transform.none"])?;
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform")?, Some(json!("None")));
     assert_absent(&driver, &["edit.transform.zero_conc_sub", "edit.transform.create_graph"], "pharmacology transform");
 
     driver.click_widget_id("modal.ok")?;
@@ -2174,9 +2175,8 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     let mut driver = build_pharma_xy_driver();
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
-    driver.click_widget_id("edit.transform.y_transform.divide_k")?;
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.divide_k")?, Some(json!(true)));
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!(false)));
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.divide_k"])?;
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform")?, Some(json!("Y / K")));
 
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some());
@@ -2186,7 +2186,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     assert_eq!(driver.state().views.transform_modals.open_kind, Some(TransformModalKind::TransformValues));
     assert!(driver.state().app.document().result_sheets.is_empty());
 
-    driver.click_widget_id("edit.transform.y_transform.multiply_k")?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.multiply_k"])?;
     set_textbox(&mut driver, "edit.transform.constant_k", "2")?;
     assert!(driver.state().views.transform_modals.validation_error.is_none());
     driver.click_widget_id("modal.ok")?;
@@ -2215,7 +2215,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     commit_shell_intents(&mut driver)?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
 
-    driver.click_widget_id("edit.transform.y_transform.multiply_k")?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.multiply_k"])?;
     set_textbox(&mut driver, "edit.transform.constant_k", "3")?;
     driver.click_widget_id("modal.ok")?;
     assert!(driver.state().last_intent_error.is_none());
@@ -2223,7 +2223,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
 
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({}));
     commit_shell_intents(&mut driver)?;
-    driver.click_widget_id("edit.transform.y_transform.divide_k")?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.divide_k"])?;
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
     driver.click_widget_id("modal.cancel")?;
@@ -3537,8 +3537,9 @@ fn r10_1_spike_analyze_and_edit_params_one_way_anova_human_path() {
     h.assert_parity_and_layout("EditAnalysisParameters").expect("EditAnalysisParameters parity");
     let res_before = h.app().document().result_sheets.len();
     h.driver.click_at(Pos2::new(8.0, 20.0)).expect("backdrop click");
-    assert!(matches!(h.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+    assert_eq!(h.app().canvas_dialogs.active_dialog, ActiveDialog::None);
     assert_eq!(h.app().document().result_sheets.len(), res_before);
+    h.open_cmd_t().expect("reopen Cmd+T after clean backdrop dismiss");
     for mods in [
         KeyModifiers::default(),
         KeyModifiers::default(),

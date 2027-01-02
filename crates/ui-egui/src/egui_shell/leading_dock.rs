@@ -38,6 +38,7 @@ pub(crate) use context_menu::render_navigator_delete_confirm_modal;
 pub use state::{
     FamilyFocusTarget, NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids,
 };
+pub(crate) use state::{begin_inline_rename, entry_matches_query};
 pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
@@ -45,8 +46,8 @@ use drag_drop::finalize_drag_state;
 use family_keyboard::begin_family_inline_rename;
 use family_pane::{render_family_collapsed_strip, render_family_pane};
 use state::{
-    NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename, clear_inline_rename,
-    collect_visible_nav_nodes, handle_navigator_keyboard, is_sheet_frozen, solve_nav_split_heights, sync_navigator_selection,
+    NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, clear_inline_rename, collect_visible_nav_nodes,
+    handle_navigator_keyboard, is_sheet_frozen, solve_nav_split_heights, sync_navigator_selection,
 };
 use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
@@ -66,6 +67,7 @@ pub struct LeadingDockEguiState {
     pub last_focused_tree_item_id: Option<egui::Id>,
     pub family_focus_cursor: Option<FamilyFocusTarget>,
     pub family_keyboard_focus_sync_pending: bool,
+    pub(crate) family_focus_ring_visible: bool,
     pub last_focused_family_item_id: Option<egui::Id>,
     pub family_scroll_to_sheet: Option<SheetId>,
     pub renaming_sheet_id: Option<SheetId>,
@@ -100,6 +102,7 @@ impl Default for LeadingDockEguiState {
             last_focused_tree_item_id: None,
             family_focus_cursor: None,
             family_keyboard_focus_sync_pending: false,
+            family_focus_ring_visible: false,
             last_focused_family_item_id: None,
             family_scroll_to_sheet: None,
             renaming_sheet_id: None,
@@ -387,7 +390,7 @@ fn handle_leading_dock_shortcuts(
         if rename_from_family {
             begin_family_inline_rename(ui, app, state, target_id, intents);
         } else {
-            begin_inline_rename(app, state, target_id);
+            begin_inline_rename(app.document(), state, target_id);
             state.rename_return_pane = Some(ActiveWorkspacePane::Navigator);
         }
     }

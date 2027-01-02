@@ -66,6 +66,9 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
         if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) {
             super::import_wizard::reset_import_reshape_session(&mut app.egui_views.import_wizard);
         }
+        if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview) {
+            app.grid.import.column_roles.clear();
+        }
         reset_analysis_modal_drafts(app);
         close_active_modal(app);
         return Ok(json!({ "action": "cancel", "closed": true, "previous_dialog": prev }));
@@ -1231,9 +1234,7 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
     if !selected.enabled {
         return Err(disabled_err(format!("command `{}` is currently disabled", selected.id)));
     }
-    if app.canvas_dialogs.active_dialog == ActiveDialog::CommandPalette {
-        app.canvas_dialogs.close_dialog();
-    }
+    app.close_command_palette();
     let is_ui = matches!(selected.origin, crate::dialogs_canvas::CommandOrigin::Ui);
     if let Some(route) = super::command_palette::resolve_shell_command_route(app, selected.id, is_ui) {
         return match route {

@@ -188,7 +188,6 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.table.randomSampleRows"
             | "ui.table.simulateDistributions"
             | "ui.table.openFormulaBar"
-            | "ui.sheet.reorder.open"
             | "ui.sheet.rename.open"
             | "ui.table.decimalFormat.open"
             | "ui.table.recodeLevels.open"

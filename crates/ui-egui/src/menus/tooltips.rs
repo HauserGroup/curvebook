@@ -503,7 +503,6 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.links.relinkExternal" => ("menu.edit", "Edit/Linked Data/Relink External Source"),
         "ui.links.unlinkRegion" => ("menu.edit", "Edit/Linked Data/Unlink Region"),
         "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
-        "ui.sheet.reorder.open" => ("menu.family", "Linked Sheets/Reorder Sheets"),
         "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
         "ui.table.fillSeries.open" => ("menu.insert", "Insert/Data Table/Fill Series"),
         "ui.graph.linkConstant.open" => ("menu.insert", "Insert/Insert Object/Link Constant"),
@@ -645,14 +644,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             doc.data_sheet(id).is_some_and(|ds| !ds.frozen && !matches!(ds.archetype, curvebook_doc::TableArchetype::Nested(_)))
                 || doc.result_sheet(id).is_some_and(|rs| !rs.is_imported())
         }),
-        "ui.sheet.rename.open" => doc.active_sheet_id.is_some(),
-        "ui.sheet.reorder.open" => {
-            doc.data_sheets.len() >= 2
-                || doc.info_sheets.len() >= 2
-                || doc.result_sheets.len() >= 2
-                || doc.graph_sheets.len() >= 2
-                || doc.layout_sheets.len() >= 2
-        }
+        "ui.sheet.rename.open" => doc.active_sheet_id.as_ref().is_some_and(|id| !doc.is_sheet_frozen(id)),
         "ui.info.create" => true,
         "ui.info.removeConstant" => doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id)).is_some_and(|info| !info.constants.is_empty()),
         "ui.analyze.quick" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()),

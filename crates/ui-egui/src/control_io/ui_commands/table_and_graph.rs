@@ -214,6 +214,8 @@ pub(super) fn dispatch_ui_canvas_preflight(app: &mut UiApp, params: &Value) -> R
     let sheet_id = resolve_renderable_sheet_id(app.document(), params)?;
     let scene = app.session().render_sheet_scene(&sheet_id)?;
     app.canvas_dialogs.refresh_preflight(&scene);
+    app.egui_views.top_chrome.preflight_popover_open = true;
+    app.egui_views.top_chrome.preflight_sheet_id = Some(sheet_id.clone());
     Ok(json!({
         "sheet_id": sheet_id.as_str(),
         "passed": app.canvas_dialogs.preflight_issues.is_empty(),

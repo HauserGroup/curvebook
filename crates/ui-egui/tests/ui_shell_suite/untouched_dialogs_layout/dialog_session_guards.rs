@@ -685,3 +685,202 @@ fn export_figure_multi_window_open_does_not_reset_other_window_state() {
         "Window 2 opening ExportFigure wiped Window 1's active scrub error"
     );
 }
+
+fn click_modal_backdrop(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, dialog_wid: &str, label: &str) {
+    let rect =
+        driver.frame_meta().find_by_widget_id(dialog_wid).unwrap_or_else(|| panic!("{label}: expected modal `{dialog_wid}` to be open")).clipped_rect;
+    let pt = egui::Pos2::new(12.0, 12.0);
+    assert!(!rect.contains(pt), "{label}: test backdrop point {pt:?} unexpectedly inside `{dialog_wid}` rect {rect:?}");
+    driver.click_at(pt).unwrap_or_else(|e| panic!("{label}: backdrop click errored: {e}"));
+    driver.run_settled();
+}
+
+#[test]
+fn scrolled_modals_clean_backdrop_dismiss_and_prompt_protection() {
+    use curvebook_ui_egui::dialogs_canvas::CsvExportTargetKind;
+    use curvebook_ui_egui::egui_shell::app_modals::{LeftBehindRecoveryItem, RecoveryPromptState};
+
+    let mut doc = seed_all_table_archetypes_doc();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-bd", doc.data_sheet(&SheetId::new("ds-xy")).unwrap()).unwrap();
+    gs.initialized = true;
+    doc.add_graph_sheet(gs).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let mut driver = make_guard_driver(app);
+    driver.run_settled();
+
+    let doc_before = serde_json::to_value(driver.state().app.document()).unwrap();
+    let history_before = driver.state().app.session().undo_depth();
+
+    // 1. Untouched Preferences dismisses cleanly on backdrop click.
+    let sc = driver.state().app.shortcuts.clone();
+    driver.state_mut().views.app_modals.open_preferences(&sc, Some(PreferencesCategory::General));
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.preferences", "Preferences untouched");
+    assert!(!driver.state().views.app_modals.preferences_open, "untouched Preferences must dismiss on backdrop click");
+
+    // 2. Dirty Preferences stays open on backdrop click.
+    let sc = driver.state().app.shortcuts.clone();
+    driver.state_mut().views.app_modals.open_preferences(&sc, Some(PreferencesCategory::General));
+    driver.run_settled();
+    must_click(&mut driver, "prefs.general.nav_nested", "Preferences toggle nesting");
+    click_modal_backdrop(&mut driver, "dialog.preferences", "Preferences dirty");
+    assert!(driver.state().views.app_modals.preferences_open, "dirty Preferences must NOT dismiss on backdrop click");
+    click_modal_action(&mut driver, "modal.cancel", "Preferences Cancel").unwrap();
+    assert!(!driver.state().views.app_modals.preferences_open);
+
+    // 3. Untouched Checkpoints dismisses cleanly on backdrop click; dirty Checkpoints stays open.
+    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::Checkpoints;
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.checkpoints", "Checkpoints untouched");
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "untouched Checkpoints must dismiss on backdrop click");
+
+    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::Checkpoints;
+    driver.run_settled();
+    must_click(&mut driver, "checkpoints.name", "Checkpoints focus name");
+    let _ = driver.type_text("v1");
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.checkpoints", "Checkpoints dirty");
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints, "dirty Checkpoints must NOT dismiss on backdrop click");
+    click_modal_action(&mut driver, "modal.cancel", "Checkpoints Cancel").unwrap();
+
+    // 4. Untouched Export Figure dismisses cleanly; dirty Export Figure stays open.
+    let _ = ui_cmd(&mut driver.state_mut().app, "ui.export.figure.open", json!({ "sheet_id": "g-bd" })).unwrap();
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.export_figure", "Export Figure untouched");
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "untouched Export Figure must dismiss on backdrop click");
+
+    let _ = ui_cmd(&mut driver.state_mut().app, "ui.export.figure.open", json!({ "sheet_id": "g-bd" })).unwrap();
+    driver.run_settled();
+    must_click(&mut driver, "export.fmt.pdf", "Export Figure switch to PDF");
+    click_modal_backdrop(&mut driver, "dialog.export_figure", "Export Figure dirty");
+    assert!(
+        matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }),
+        "dirty Export Figure must NOT dismiss on backdrop click"
+    );
+    click_modal_action(&mut driver, "modal.cancel", "Export Figure Cancel").unwrap();
+
+    // 5. Untouched Export Office (PPTX & DOCX), Data Export (CSV), Print, Import Warnings, and Import Preview dismiss cleanly.
+    for (label, dialog, wid) in [
+        ("Export PPTX", ActiveDialog::ExportPptx, "dialog.export_pptx"),
+        ("Export DOCX", ActiveDialog::ExportDocx, "dialog.export_docx"),
+        (
+            "CSV Export Options",
+            ActiveDialog::CsvExportOptions(CsvExportTargetKind::DataTable { sheet_id: SheetId::new("ds-xy") }),
+            "dialog.csv_export_options",
+        ),
+        ("Import Warnings", ActiveDialog::ImportWarnings, "dialog.import_warnings"),
+        ("Import Data Preview", ActiveDialog::ImportDataPreview, "dialog.import_data_preview"),
+    ] {
+        driver.state_mut().app.canvas_dialogs.active_dialog = dialog;
+        driver.run_settled();
+        click_modal_backdrop(&mut driver, wid, label);
+        assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "untouched {label} must dismiss on backdrop click");
+    }
+
+    let _ = ui_cmd(&mut driver.state_mut().app, "ui.print.open", json!({ "sheet_id": "g-bd" })).unwrap();
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.print", "Print untouched");
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "untouched Print must dismiss on backdrop click");
+
+    // 6. Protected decision prompts MUST NOT dismiss on backdrop click: UnsavedChanges, RecoveryPrompt, ImportProjectMode.
+    driver.state_mut().views.app_modals.unsaved_changes_open = true;
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.unsaved_changes", "UnsavedChanges");
+    assert!(driver.state().views.app_modals.unsaved_changes_open, "UnsavedChanges must NOT dismiss on backdrop click");
+    driver.state_mut().views.app_modals.unsaved_changes_open = false;
+    driver.run_settled();
+
+    driver.state_mut().views.app_modals.recovery_prompt = Some(RecoveryPromptState {
+        items: vec![LeftBehindRecoveryItem {
+            id: String::from("rec-1"),
+            title: String::from("Draft Study"),
+            source_file_name: None,
+            sheet_count: Some(2),
+            unreadable: false,
+            newer_version: false,
+            age_days: Some(1),
+        }],
+        pending_discard_id: None,
+    });
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.recovery_prompt", "RecoveryPrompt");
+    assert!(driver.state().views.app_modals.recovery_prompt.is_some(), "RecoveryPrompt must NOT dismiss on backdrop click");
+    driver.state_mut().views.app_modals.recovery_prompt = None;
+    driver.run_settled();
+
+    driver.state_mut().app.canvas_dialogs.active_dialog =
+        ActiveDialog::ImportProjectMode { command_id: String::from("table.importPzfx"), path: String::from("study.pzfx"), has_unsaved_changes: true };
+    driver.run_settled();
+    click_modal_backdrop(&mut driver, "dialog.import_project_mode", "ImportProjectMode");
+    assert!(
+        matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportProjectMode { .. }),
+        "ImportProjectMode must NOT dismiss on backdrop click"
+    );
+    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    driver.run_settled();
+
+    // Verify zero engine mutations / undo history changes across all backdrop dismissals.
+    let doc_after = serde_json::to_value(driver.state().app.document()).unwrap();
+    check_json_identical("backdrop dismiss suite", &doc_before, &doc_after).unwrap();
+    assert_eq!(driver.state().app.session().undo_depth(), history_before, "backdrop dismissals must emit zero engine commands");
+}
+
+#[test]
+fn short_analysis_dialogs_hug_content_height_while_studios_stay_fixed() {
+    let mut doc = seed_all_table_archetypes_doc();
+    let spec = AnalysisSpec::new("rs-dup", "ds-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    let res = ResultSheet::new(spec).unwrap();
+    doc.add_result_sheet(res).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let mut driver = super::make_guard_driver_at(app, 1440.0, 960.0);
+    driver.run_settled();
+
+    // Use an empty column list so SimulateDistributions has sparse content well below its 480 pt cap.
+    driver.state_mut().app.canvas_dialogs.simulate_distributions.columns.clear();
+
+    // Short analysis_dialog callers with `.with_auto_height()` must hug their sparse content
+    // instead of stretching to their max_height_pt ceiling.
+    let short_cases: [(&str, ActiveDialog, &str, f32); 6] = [
+        ("RandomizeGroups", ActiveDialog::RandomizeGroups, "dialog.randomize_groups", 460.0),
+        ("RandomSampleRows", ActiveDialog::RandomSampleRows { source_sheet_id: Some(SheetId::new("ds-xy")) }, "dialog.random_sample_rows", 480.0),
+        ("SimulateDistributions", ActiveDialog::SimulateDistributions, "dialog.simulate_distributions", 480.0),
+        (
+            "DuplicateAnalysis",
+            ActiveDialog::DuplicateAnalysisPrompt {
+                source_sheet_id: SheetId::new("ds-col"),
+                pending_entry_id: String::from("one_way_anova"),
+                existing_result_ids: vec![SheetId::new("rs-dup")],
+            },
+            "dialog.duplicate_analysis",
+            380.0,
+        ),
+        ("ChangeDataAnalyzed", ActiveDialog::ChangeDataAnalyzed { result_sheet_id: SheetId::new("rs-dup") }, "dialog.change_data_analyzed", 480.0),
+        ("ConstantHookPicker", ActiveDialog::ConstantHookPicker { target_sheet_id: SheetId::new("rs-dup") }, "dialog.constant_hook_picker", 520.0),
+    ];
+
+    for (label, dialog, wid, max_h) in short_cases {
+        driver.state_mut().app.canvas_dialogs.active_dialog = dialog;
+        driver.run_settled();
+        let h = driver.frame_meta().find_by_widget_id(wid).unwrap_or_else(|| panic!("{label}: missing dialog `{wid}`")).clipped_rect.height();
+        assert!(h > 100.0 && h < max_h - 12.0, "{label} (`{wid}`) should hug content height below max_height_pt={max_h}, got {h:.1} pt");
+        driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+        driver.run_settled();
+    }
+
+    // Intentional studio dialogs (`Analyze Picker`, `Power & Sample Size`) keep their fixed height.
+    for (label, dialog, wid, fixed_h) in [
+        ("AnalyzePicker", ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::new("ds-col") }, "dialog.analyze_sheet", 640.0),
+        ("PowerAndSampleSize", ActiveDialog::PowerAndSampleSize, "dialog.power_and_sample_size", 670.0),
+    ] {
+        driver.state_mut().app.canvas_dialogs.active_dialog = dialog;
+        driver.run_settled();
+        let h = driver.frame_meta().find_by_widget_id(wid).unwrap_or_else(|| panic!("{label}: missing dialog `{wid}`")).clipped_rect.height();
+        assert!((h - fixed_h).abs() <= 24.0, "{label} (`{wid}`) must retain its fixed studio height near {fixed_h}, got {h:.1} pt");
+        driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+        driver.run_settled();
+    }
+}

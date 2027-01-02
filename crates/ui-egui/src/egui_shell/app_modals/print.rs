@@ -40,7 +40,7 @@ pub(super) fn render_print_modal(
 
     let close_lbl = tr(locale, "btn.close");
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
-    let (capture, close_clicked) = show_scrolled_modal_with_close(
+    let out = show_scrolled_modal_with_close(
         ModalFrameCtx { ctx, tokens, meta },
         ScrolledModalCfg {
             tokens,
@@ -263,14 +263,16 @@ pub(super) fn render_print_modal(
         },
     );
 
-    if close_clicked {
+    if out.close_x_clicked {
         state.reset_print_spinners();
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents) {
+        state.reset_print_spinners();
     } else if enter_guard.consume_submit_enter(ctx, true) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
-    capture
+    out.capture
 }
 
 /// Commit `modal.ok` on `ActiveDialog::Print`: either submit to the OS spooler when `submit_to_os`

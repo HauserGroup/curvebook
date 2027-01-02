@@ -23,7 +23,7 @@ use super::dialog_params::{
 };
 pub(super) use super::dialog_params::{
     dispatch_ui_app_manual, dispatch_ui_decimal_format_open, dispatch_ui_fill_series_open, dispatch_ui_insert_col_or_rows_open,
-    dispatch_ui_recode_levels_open, dispatch_ui_sheet_rename_open, dispatch_ui_sheet_reorder_open,
+    dispatch_ui_recode_levels_open, dispatch_ui_sheet_rename_open,
 };
 
 const CREATE_GRAPH_ID_KEYS: &[&str] = &["data_sheet_id", "source_sheet_id", "sheet_id", "sheetId"];
@@ -198,9 +198,8 @@ const IMPORT_RESHAPE_MODES: &[(ImportReshapeMode, &[&str])] = &[
 ];
 
 const SHEET_DIALOGS: &[SheetDialogSpec] = &[
-    SheetDialogSpec::custom("ui.palette.open", "CommandPalette", SheetDialogTarget::None, &[], |a, _, _, _| {
-        a.canvas_dialogs.open_command_palette();
-        a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
+    SheetDialogSpec::custom_app("ui.palette.open", "CommandPalette", SheetDialogTarget::None, &[], |a, _, _| {
+        a.open_command_palette(None);
         Ok(())
     })
     .extra(|a| json!({ "palette_open": matches!(a.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) })),

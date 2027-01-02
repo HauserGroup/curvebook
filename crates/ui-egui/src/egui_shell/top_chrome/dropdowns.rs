@@ -1,18 +1,21 @@
 //! Top-bar popups (split presets, overflow, dropdowns, graph-type & palette galleries) and action-intent helpers.
 
+use curvebook_math::SafeClamp;
 use egui::{CornerRadius, Id, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ChangeGraphTypeState, GraphTypeOption};
 use crate::egui_shell::graph_modals::{active_graph_type_option_id, paint_graph_type_thumbnail};
-use crate::egui_shell::icons::ToolbarIconInk;
+use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, ToolbarIconInk, paint_icon_at};
 use crate::egui_shell::trailing_studio::{apply_graph_palette_intent, graph_palette_short_label};
 use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, GalleryItemSpec, GalleryMoreSpec, GalleryWellSpec, PopoverGallerySpec,
-    action_menu_popup, measure_gallery_more_width, paint_rect_snapped, popover_gallery,
+    TooltipSpec, action_menu_popup, apply_muted_scroll_visuals, capture_popover_opener, centered_singleline_text_y, clear_popover_opener,
+    consume_key_if, consume_key_if_ctx, elided_galley, float_edge_color, measure_gallery_more_width, paint_focus_ring_snapped, paint_rect_snapped,
+    paint_scroll_overflow_cue, popover_gallery, record_visible_viewport, restore_popover_opener, show_elevated_frame, show_tooltip_for_control,
 };
-use crate::egui_shell::{ActionRank, FrameInspectMeta, PendingUiIntents, UiIntent, rgba8_to_color32};
+use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, UiIntent, rgba8_to_color32};
 use crate::inspect::ZLayer;
 use crate::menus::{CommandTooltip, command_tooltip, default_command_action_rank, format_shortcut_for_platform};
 use crate::tr;
@@ -177,6 +180,17 @@ pub(super) fn render_tier2_overflow_popup(
                     state.gallery_anchor = Some(anchor);
                     return;
                 }
+                if opt.widget_id == "toolbar.insert_col_or_rows" {
+                    state.overflow_menu_open = false;
+                    intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(anchor) });
+                    return;
+                }
+                if opt.command_id == "ui.canvas.preflight" {
+                    state.overflow_menu_open = false;
+                    state.gallery_anchor = Some(anchor);
+                    emit_dropdown_option_intent(input.app, opt, intents);
+                    return;
+                }
                 emit_dropdown_option_intent(input.app, opt, intents);
                 state.overflow_menu_open = false;
             } else {
@@ -226,6 +240,17 @@ pub(super) fn render_toolbar_dropdown_popup(
                     state.open_dropdown_id = None;
                     state.split_menu_open = true;
                     state.gallery_anchor = Some(anchor);
+                    return;
+                }
+                if opt.widget_id == "toolbar.insert_col_or_rows" {
+                    state.open_dropdown_id = None;
+                    intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(anchor) });
+                    return;
+                }
+                if opt.command_id == "ui.canvas.preflight" {
+                    state.open_dropdown_id = None;
+                    state.gallery_anchor = Some(anchor);
+                    emit_dropdown_option_intent(input.app, opt, intents);
                     return;
                 }
                 emit_dropdown_option_intent(input.app, opt, intents);
@@ -470,6 +495,64 @@ fn palette_popover_caption(locale: &str, pal: PaletteId) -> &'static str {
     }
 }
 
+fn handle_palette_popup_keyboard_nav(ctx: &egui::Context, area_id: Id, targets: &[(Id, bool)]) {
+    if !targets.iter().any(|(_, enabled)| *enabled) {
+        return;
+    }
+    let focused_idx = ctx.memory(|mem| targets.iter().position(|(id, enabled)| *enabled && mem.has_focus(*id)));
+    if let Some(idx) = focused_idx
+        && let Some(&(focused_id, true)) = targets.get(idx)
+    {
+        ctx.memory_mut(|mem| {
+            mem.set_focus_lock_filter(focused_id, egui::EventFilter { tab: false, horizontal_arrows: false, vertical_arrows: true, escape: false });
+        });
+    }
+    let step_enabled = |start: usize, step: isize| -> Option<usize> {
+        let len = targets.len();
+        let mut cur = start as isize;
+        for _ in 0..len {
+            cur = (cur + step).rem_euclid(len as isize);
+            let idx = cur as usize;
+            if targets.get(idx).is_some_and(|(_, en)| *en) {
+                return Some(idx);
+            }
+        }
+        None
+    };
+
+    let target_idx = if consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::ArrowDown) {
+        match focused_idx {
+            Some(idx) => step_enabled(idx, 1),
+            None => targets.iter().position(|(_, en)| *en),
+        }
+    } else if consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::ArrowUp) {
+        match focused_idx {
+            Some(idx) => step_enabled(idx, -1),
+            None => targets.iter().rposition(|(_, en)| *en),
+        }
+    } else if consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Home) {
+        targets.iter().position(|(_, en)| *en)
+    } else if consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::End) {
+        targets.iter().rposition(|(_, en)| *en)
+    } else {
+        None
+    };
+
+    if let Some(idx) = target_idx
+        && let Some(&(id, true)) = targets.get(idx)
+    {
+        ctx.memory_mut(|mem| {
+            mem.request_focus(id);
+            mem.set_focus_lock_filter(id, egui::EventFilter { tab: false, horizontal_arrows: false, vertical_arrows: true, escape: false });
+        });
+        ctx.data_mut(|d| {
+            d.insert_temp(area_id.with("pending_focus"), id);
+            d.insert_temp(area_id.with("scroll_to_focus"), id);
+        });
+        ctx.request_repaint();
+    }
+}
+
 pub(super) fn render_palette_gallery_popup(
     ctx: &egui::Context,
     input: &Tier1PopupsInput<'_>,
@@ -478,6 +561,11 @@ pub(super) fn render_palette_gallery_popup(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    const TARGET_POPUP_W: f32 = 220.0;
+    const SWATCH_COUNT: usize = 5;
+    const CHIP_W: f32 = 10.0;
+    const CHIP_H: f32 = 12.0;
+
     let doc = input.app.document();
     let Some(gs_id) = doc.active_sheet_id.as_ref() else {
         state.palette_gallery_open = false;
@@ -487,76 +575,263 @@ pub(super) fn render_palette_gallery_popup(
         state.palette_gallery_open = false;
         return;
     };
+
     let tokens = input.tokens;
     let m = tokens.metrics;
     let locale = tokens.locale;
-    let wids: Vec<String> = PaletteId::ALL.iter().map(|pal| format!("toolbar.palette_gallery.card.{pal:?}")).collect();
-    let items: Vec<GalleryItemSpec<'_>> = PaletteId::ALL
+    let area_id = Id::unique("egui_shell.toolbar.palette_gallery_popup");
+    let container_label = tr(locale, "inspector.graph.palette");
+
+    capture_popover_opener(ctx, area_id, None);
+    let pending_focus_key = area_id.with("pending_focus");
+    if let Some(pending_id) = ctx.data_mut(|d| {
+        let id = d.get_temp::<Id>(pending_focus_key);
+        if id.is_some() {
+            d.remove::<Id>(pending_focus_key);
+        }
+        id
+    }) {
+        ctx.memory_mut(|mem| {
+            mem.request_focus(pending_id);
+            mem.set_focus_lock_filter(pending_id, egui::EventFilter { tab: false, horizontal_arrows: false, vertical_arrows: true, escape: false });
+        });
+    }
+    let scroll_to_key = area_id.with("scroll_to_focus");
+    let scroll_to_id: Option<Id> = ctx.data_mut(|d| {
+        let id = d.get_temp(scroll_to_key);
+        if id.is_some() {
+            d.remove::<Id>(scroll_to_key);
+        }
+        id
+    });
+
+    let screen = ctx.content_rect();
+    #[allow(clippy::cast_possible_truncation)]
+    let pad_i8 = m.space_md as i8;
+    let pad_f = f32::from(pad_i8);
+    let row_h = m.min_toolbar_target_pt;
+    let chip_gap = m.space_xxs;
+    let strip_w = (SWATCH_COUNT as f32) * CHIP_W + ((SWATCH_COUNT - 1) as f32) * chip_gap;
+
+    let label_font = egui::FontId::proportional(m.font_ui_body_pt);
+    let measure_painter = ctx.layer_painter(egui::LayerId::background());
+    let max_label_w = PaletteId::ALL
         .iter()
-        .zip(wids.iter())
-        .map(|(&pal, wid)| GalleryItemSpec {
-            widget_id: wid.as_str(),
-            accessible_name: pal.label(),
-            caption: Some(palette_popover_caption(locale, pal)),
-            tooltip: Some(pal.label()),
-            selected: gs.spec.palette == pal,
-            enabled: input.enabled,
-            disabled_reason: modal_reason(input.enabled),
-            command_id: Some("graph.setSpec"),
-            value: Some(json!({ "sheet_id": gs.id.as_str(), "palette": pal })),
+        .map(|&pal| {
+            let cap = palette_popover_caption(locale, pal);
+            measure_painter.layout_no_wrap(cap.to_owned(), label_font.clone(), tokens.text_primary).size().x.ceil()
         })
-        .collect();
+        .fold(0.0_f32, f32::max);
+    let min_row_w = m.space_md + strip_w + m.space_md + max_label_w + m.space_xs + ICON_TEXT_PT + m.space_md;
+    let max_popup_w = (screen.width() - m.space_xl).max(160.0);
+    let popup_w = TARGET_POPUP_W.max(min_row_w + pad_f * 2.0).min(max_popup_w);
+    let inner_w = (popup_w - pad_f * 2.0).max(120.0);
 
-    let card_w = m.min_toolbar_target_pt * 3.0 + m.space_xl + m.space_md;
-    let card_h = m.action_strip_h - m.space_xs;
-    let out = popover_gallery(
-        ctx,
-        tokens,
-        Some(meta),
-        &PopoverGallerySpec {
-            area_id: Id::unique("egui_shell.toolbar.palette_gallery_popup"),
-            container_widget_id: "popup.toolbar.palette",
-            container_label: tr(locale, "inspector.graph.palette"),
-            anchor,
-            well: GalleryWellSpec {
-                gallery_id: "toolbar.palette_gallery",
-                card_size: Vec2::new(card_w, card_h),
-                max_columns: Some(3),
-                z_layer: ZLayer::DropdownMenu,
-                action_rank: None,
-                well_height: None,
-                well_padding: Vec2::new(m.space_xs, m.space_xs),
-                card_gap: m.space_xs,
-                outer_radius_pt: m.radius_lg,
-                more: None,
-                more_width: None,
-            },
-        },
-        &items,
-        |painter, rect, idx, _selected| {
-            let Some(&pal) = PaletteId::ALL.get(idx) else {
-                return;
-            };
-            let swatch_count = 5usize;
-            let bar_gap = m.space_xxs;
-            let bar_w = ((rect.width() - bar_gap * ((swatch_count - 1) as f32)) / (swatch_count as f32)).max(m.space_xs);
-            for s_idx in 0..swatch_count {
-                let x0 = rect.left() + (s_idx as f32) * (bar_w + bar_gap);
-                let sw_rect = Rect::from_min_size(Pos2::new(x0, rect.top()), Vec2::new(bar_w, rect.height()));
-                let col = rgba8_to_color32(pal.color_at(s_idx).with_alpha(255));
-                paint_rect_snapped(painter, sw_rect, CornerRadius::same(m.radius_sm), col, Stroke::NONE, StrokeKind::Inside);
+    let content_h = (PaletteId::ALL.len() as f32) * row_h;
+    let max_popup_h = (screen.height() - m.space_xl).max(row_h + pad_f * 2.0);
+    let needs_scroll = content_h + pad_f * 2.0 > max_popup_h;
+    let popup_h = (content_h + pad_f * 2.0).min(max_popup_h);
+    let max_inner_h = (popup_h - pad_f * 2.0).max(row_h);
+    let row_w = if needs_scroll { (inner_w - m.scrollbar_width_pt - m.space_xs).max(120.0) } else { inner_w };
+
+    let min_x = screen.left() + m.space_xs;
+    let max_x = (screen.right() - popup_w - m.space_xs).max(min_x);
+    let desired_x = if anchor.center().x > screen.center().x {
+        (anchor.right() - popup_w).clamp_or_lo(min_x, max_x)
+    } else {
+        anchor.left().clamp_or_lo(min_x, max_x)
+    };
+    let below_y = anchor.bottom() + m.space_xs;
+    let above_y = anchor.top() - m.space_xs - popup_h;
+    let min_y = screen.top() + m.space_xs;
+    let max_y = (screen.bottom() - popup_h - m.space_xs).max(min_y);
+    let desired_y = if below_y + popup_h <= screen.bottom() - m.space_xs || above_y < min_y { below_y.clamp_or_lo(min_y, max_y) } else { above_y };
+
+    let mut clicked_palette: Option<PaletteId> = None;
+    let mut focus_targets: Vec<(Id, bool)> = Vec::with_capacity(PaletteId::ALL.len());
+
+    let mut render_rows = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta| {
+        let row_radius = CornerRadius::same(m.radius_sm);
+        for (idx, &pal) in PaletteId::ALL.iter().enumerate() {
+            let wid = format!("toolbar.palette_gallery.card.{pal:?}");
+            let item_id = area_id.with(("palette_row", idx, wid.as_str()));
+            focus_targets.push((item_id, input.enabled));
+
+            let selected = gs.spec.palette == pal;
+            let sense = if input.enabled { egui::Sense::click() } else { egui::Sense::hover() };
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::hover());
+            let mut resp = ui.interact(rect, item_id, sense);
+            if scroll_to_id == Some(item_id) {
+                resp.scroll_to_me(None);
             }
-        },
-    );
+            resp = if input.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
 
-    if let Some(hit) = out.clicked_index
-        && let Some(&pal) = PaletteId::ALL.get(hit)
-    {
+            if input.enabled && resp.is_pointer_button_down_on() {
+                paint_rect_snapped(ui.painter(), rect, row_radius, tokens.pressed_bg, Stroke::NONE, StrokeKind::Inside);
+            } else {
+                crate::egui_shell::widgets::paint_hover_row(ui, rect, row_radius, resp.hovered() && input.enabled, selected, tokens);
+            }
+            if input.enabled && resp.has_focus() {
+                paint_focus_ring_snapped(ui.painter(), rect, row_radius, tokens);
+            }
+
+            let chips_x0 = rect.left() + m.space_md;
+            let chip_y0 = (rect.center().y - CHIP_H * 0.5).round();
+            for s_idx in 0..SWATCH_COUNT {
+                let x0 = chips_x0 + (s_idx as f32) * (CHIP_W + chip_gap);
+                let sw_rect = Rect::from_min_size(Pos2::new(x0, chip_y0), Vec2::new(CHIP_W, CHIP_H));
+                let col = rgba8_to_color32(pal.color_at(s_idx).with_alpha(255));
+                paint_rect_snapped(ui.painter(), sw_rect, CornerRadius::same(2), col, Stroke::NONE, StrokeKind::Inside);
+            }
+
+            let caption = palette_popover_caption(locale, pal);
+            let fg = if !input.enabled {
+                tokens.text_disabled
+            } else if selected || resp.hovered() {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            };
+            let label_left = chips_x0 + strip_w + m.space_md;
+            let label_right = (rect.right() - m.space_md - ICON_TEXT_PT - m.space_xs).max(label_left + m.space_xl);
+            let (galley, ellipsized) = elided_galley(ui.painter(), caption, label_font.clone(), fg, (label_right - label_left).max(m.space_xl), true);
+            let text_clip =
+                Rect::from_min_max(Pos2::new(label_left - 1.0, rect.top()), Pos2::new(label_right + 1.0, rect.bottom())).intersect(ui.clip_rect());
+            ui.painter().with_clip_rect(text_clip).galley(Pos2::new(label_left, centered_singleline_text_y(ui.painter(), rect, &galley)), galley, fg);
+
+            if selected {
+                let check_cx = rect.right() - m.space_md - ICON_TEXT_PT * 0.5;
+                let check_tint = if input.enabled { tokens.accent } else { tokens.text_disabled };
+                paint_icon_at(ui.painter(), Pos2::new(check_cx, rect.center().y), ICON_TEXT_PT, IconId::Check, IconWeight::Regular, check_tint);
+            }
+
+            let ak_label = pal.label().to_owned();
+            let ak_enabled = input.enabled;
+            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, ak_enabled, selected, ak_label.clone()));
+
+            let disabled_reason = (!input.enabled).then_some(modal_reason(input.enabled)).flatten();
+            let resp = show_tooltip_for_control(
+                &resp,
+                tokens,
+                caption,
+                ellipsized,
+                TooltipSpec { title: pal.label(), shortcut: None, summary: None, disabled_reason },
+            );
+
+            record_visible_viewport(
+                ui,
+                meta,
+                &resp,
+                FrameInspectEntryInput {
+                    widget_id: wid.as_str(),
+                    role: "button",
+                    label: pal.label(),
+                    command_id: Some("graph.setSpec"),
+                    value: Some(json!({ "sheet_id": gs.id.as_str(), "palette": pal })),
+                    enabled: input.enabled,
+                    disabled_reason,
+                    z_layer: ZLayer::DropdownMenu,
+                    ellipsized,
+                    full_label: ellipsized.then_some(pal.label()),
+                },
+            );
+
+            let enter_activate = input.enabled
+                && resp.has_focus()
+                && (consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter)
+                    || consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Space));
+            if input.enabled && (resp.clicked() || enter_activate) {
+                clicked_palette = Some(pal);
+            }
+        }
+    };
+
+    let area_resp = egui::Area::new(area_id)
+        .fixed_pos(Pos2::new(desired_x.round(), desired_y.round()))
+        .default_size(Vec2::new(popup_w, popup_h))
+        .order(egui::Order::Foreground)
+        .fade_in(false)
+        .show(ctx, |area_ui| {
+            show_elevated_frame(
+                area_ui,
+                tokens,
+                egui::Margin::same(pad_i8),
+                CornerRadius::same(m.radius_md),
+                float_edge_color(tokens),
+                tokens.elevation_float,
+                |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if needs_scroll {
+                        let saved_scroll = apply_muted_scroll_visuals(ui, tokens);
+                        let scroll_out = egui::ScrollArea::vertical()
+                            .id_salt(area_id.with("scroll"))
+                            .max_height(max_inner_h)
+                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                            .show(ui, |scroll_ui| {
+                                saved_scroll.restore(scroll_ui);
+                                scroll_ui.set_width(row_w);
+                                scroll_ui.set_max_width(row_w);
+                                scroll_ui.spacing_mut().item_spacing.y = 0.0;
+                                render_rows(scroll_ui, meta);
+                            });
+                        saved_scroll.restore(ui);
+                        paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
+                    } else {
+                        render_rows(ui, meta);
+                    }
+                },
+            );
+        });
+
+    if clicked_palette.is_none() {
+        handle_palette_popup_keyboard_nav(ctx, area_id, &focus_targets);
+    }
+
+    let popup_rect = area_resp.response.rect;
+    let ak_lbl = container_label.to_owned();
+    area_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Group, true, ak_lbl.clone()));
+    let clipped_rect = if meta.viewport_rect.is_positive() { meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
+    meta.record(FrameInspectNodeMeta {
+        egui_id: area_resp.response.id,
+        accesskit_id: area_resp.response.id.accesskit_id(),
+        widget_id: String::from("popup.toolbar.palette"),
+        role: String::from("group"),
+        label: container_label.to_owned(),
+        command_id: None,
+        value: Some(json!({ "count": PaletteId::ALL.len() })),
+        enabled: true,
+        disabled_reason: None,
+        unclipped_rect: popup_rect,
+        clipped_rect,
+        z_layer: ZLayer::DropdownMenu,
+        ellipsized: false,
+        full_label: None,
+        action_rank: None,
+    });
+
+    let esc_pressed = consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.any_click()
+            && i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()).is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+    });
+
+    if let Some(pal) = clicked_palette {
         if gs.spec.palette != pal {
             apply_graph_palette_intent(gs, pal, intents);
         }
+        clear_popover_opener(ctx, area_id);
         state.palette_gallery_open = false;
-    } else if !input.enabled || out.dismissed {
+    } else if !input.enabled {
+        clear_popover_opener(ctx, area_id);
+        state.palette_gallery_open = false;
+    } else if esc_pressed {
+        let _ = restore_popover_opener(ctx, area_id);
+        state.palette_gallery_open = false;
+    } else if clicked_outside {
+        clear_popover_opener(ctx, area_id);
         state.palette_gallery_open = false;
     }
 }

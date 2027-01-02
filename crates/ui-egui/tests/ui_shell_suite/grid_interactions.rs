@@ -1201,6 +1201,8 @@ fn manage_variables_modal_master_detail_level_rename_merge_reorder_pin_and_backd
     let before_active = driver.state().app.grid.tool.active;
     driver.click_at(Pos2::new(8.0, 760.0))?;
     assert_eq!(driver.state().app.grid.tool.active, before_active);
+    assert!(!driver.state().app.grid.variables_dialog.open, "clean Manage Variables modal must dismiss on backdrop click");
+    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::from("ds-mv"), column: Some(1) })?;
     driver.click_widget_id("mv_formula.vars.filter.calc")?;
     assert!(has_widget(&driver, "mv_formula.vars.col.3"));
     click_seq(&mut driver, &["mv_formula.vars.filter.all", "mv_formula.vars.col.1"])?;
@@ -1279,7 +1281,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     open_transform_modal(&mut driver, "ds-xy", TransformModalKind::TransformValues)?;
     click_ws(
         &mut driver,
-        "edit.transform.mode.pharmacology edit.transform.mode.standard edit.transform.x_transform.log10 edit.transform.y_transform.divide_k",
+        "edit.transform.mode.pharmacology edit.transform.mode.standard edit.transform.x_transform edit.transform.x_transform.log10 edit.transform.y_transform edit.transform.y_transform.divide_k",
     )?;
     click_seq(&mut driver, &["edit.transform.hook_k", "edit.transform.hook_item.0"])?;
     assert_eq!(driver.state().views.transform_modals.values.constant_k_draft, "12.5");
@@ -1297,7 +1299,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({}));
     let _ = commit_shell_intents(&mut driver);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
-    click_seq(&mut driver, &["edit.transform.y_transform.multiply_k", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.multiply_k", "modal.ok"])?;
     select_sheet(&mut driver, "ds-xy")?;
     open_transform_modal(&mut driver, "ds-xy", TransformModalKind::RemoveBaseline)?;
     click_seq(&mut driver, &["edit.transform.baseline_operation.ratio", "modal.ok"])?;
@@ -3857,7 +3859,6 @@ fn grid_clipboard_shortcut_excludes_raw_control_without_command_modifier() -> Te
 
 #[test]
 fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> TestRes {
-    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
     use curvebook_ui_egui::egui_shell::status_footer::{QuickStatsCache, compute_cached_quick_stats_for_sheet};
 
     let mut app = UiApp::new();
@@ -3902,18 +3903,18 @@ fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> Te
     let stats_b = compute_cached_quick_stats_for_sheet(&app, Some(&id_b), &mut cache).clone();
     assert_eq!((stats_b.n, stats_b.selected_cells), (0, 0));
 
-    // 2. Select row 2 on A, switch to B -> Insert Rows modal must NOT inherit row 2 from A (CB-219).
+    // 2. Select row 2 on A, switch to B -> Insert Rows popover must NOT inherit row 2 from A (CB-219).
     app.grid.select_single_for_sheet(&id_a, GridCellCoord::new(2, 0, 0));
     exec(&mut app, "sheet.select", json!({ "sheet_id": "xs-b" }))?;
     let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.insertColumnOrRows.open", &json!({}))?;
-    match app.egui_views.app_modals.shell_action.as_ref() {
-        Some(ShellActionModal::InsertColumnOrRows { sheet_id, at_row, at_col, insert_rows_at_selection, .. }) => {
-            assert_eq!(sheet_id, &id_b);
-            assert_eq!((*at_row, *at_col, *insert_rows_at_selection), (None, None, false));
+    match app.egui_views.app_modals.insert_col_rows_popover.as_ref() {
+        Some(pop) => {
+            assert_eq!(pop.sheet_id, id_b);
+            assert_eq!((pop.at_row, pop.at_col, pop.insert_rows_at_selection), (None, None, false));
         }
-        other => return Err(format!("expected InsertColumnOrRows modal, got {other:?}")),
+        None => return Err(String::from("expected InsertColRowsPopoverState")),
     }
-    app.egui_views.app_modals.shell_action = None;
+    app.egui_views.app_modals.insert_col_rows_popover = None;
 
     // 3. Select X[1] on B via UiIntent::SelectXCell, switch to A -> Edit -> Clear must NOT erase A's X[1] (CB-214).
     let mut intents = PendingUiIntents::new();

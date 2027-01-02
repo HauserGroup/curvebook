@@ -26,6 +26,8 @@ pub(super) fn render_checkpoints_modal(
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         state.checkpoint_pending_restore_id = None;
+        state.checkpoint_focus_requested = false;
+        state.checkpoint_was_open = false;
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -34,7 +36,7 @@ pub(super) fn render_checkpoints_modal(
     let doc = app.document();
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -60,6 +62,12 @@ pub(super) fn render_checkpoints_modal(
                 let name_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
                     ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut name_draft).desired_width((body_w - 64.0).max(120.0)))
                 });
+                if state.checkpoint_focus_requested {
+                    name_resp.request_focus();
+                    if !ctx.will_discard() {
+                        state.checkpoint_focus_requested = false;
+                    }
+                }
                 FormCtx::modal(ui, tokens, meta).record_input(&name_resp, "checkpoints.name", "Checkpoint Name", &name_draft, true);
                 if name_resp.changed() {
                     intents.push(UiIntent::SetCheckpointsDraft { name: Some(name_draft.clone()), note: None });
@@ -95,6 +103,8 @@ pub(super) fn render_checkpoints_modal(
                 tr(locale, "tooltip.app.checkpoints.create"),
             );
             if create_resp.clicked() && can_create {
+                state.checkpoint_focus_requested = false;
+                state.checkpoint_was_open = false;
                 intents.push(UiIntent::SetCheckpointsDraft { name: Some(name_draft.clone()), note: Some(note_draft.clone()) });
                 intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
             }
@@ -243,6 +253,8 @@ pub(super) fn render_checkpoints_modal(
                 .clicked()
                 {
                     state.checkpoint_pending_restore_id = None;
+                    state.checkpoint_focus_requested = false;
+                    state.checkpoint_was_open = false;
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });
@@ -251,10 +263,17 @@ pub(super) fn render_checkpoints_modal(
 
     if enter_guard.consume_submit_enter(ctx, !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()) {
         state.checkpoint_pending_restore_id = None;
+        state.checkpoint_focus_requested = false;
+        state.checkpoint_was_open = false;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    } else if state.checkpoint_pending_restore_id.is_none()
+        && crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents)
+    {
+        state.checkpoint_focus_requested = false;
+        state.checkpoint_was_open = false;
     }
 
-    capture
+    out.capture
 }
 
 #[cfg(test)]
@@ -307,5 +326,84 @@ mod tests {
             !intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "ok")),
             "pressing Enter inside checkpoints.name must not prematurely submit Checkpoints modal"
         );
+    }
+
+    #[test]
+    fn checkpoints_modal_auto_focuses_name_on_open_and_reopen_without_stealing() {
+        let mut app = UiApp::new();
+        let doc_snap = app.document().clone();
+        app.canvas_dialogs.open_checkpoints(&doc_snap);
+
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        // First render via render_app_modal triggers open transition and focuses checkpoints.name.
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = super::super::render_app_modal(ui.ctx(), &app, &mut state, false, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+        let name_id = meta0.entries.iter().find(|e| e.widget_id == "checkpoints.name").expect("name input").egui_id;
+        let note_id = meta0.entries.iter().find(|e| e.widget_id == "checkpoints.note").expect("note input").egui_id;
+        assert_eq!(ctx.memory(|m| m.focused()), Some(name_id), "checkpoints.name must auto-focus on open");
+        assert!(!state.checkpoint_focus_requested, "focus request flag must clear after non-discarded pass");
+
+        // Moving focus to checkpoints.note must not be stolen back on the next frame.
+        ctx.memory_mut(|m| m.request_focus(note_id));
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = super::super::render_app_modal(
+                ui.ctx(),
+                &app,
+                &mut state,
+                false,
+                &tokens,
+                &mut FrameInspectMeta::default(),
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out1.textures_delta.clear();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(note_id), "checkpoints.name must not steal focus after initial open");
+
+        // Escape clears state; reopening immediately re-focuses checkpoints.name.
+        let mut cancel_intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ =
+                    super::super::render_app_modal(ui.ctx(), &app, &mut state, false, &tokens, &mut FrameInspectMeta::default(), &mut cancel_intents);
+            },
+        );
+        out2.textures_delta.clear();
+        assert!(cancel_intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "cancel")));
+        assert!(!state.checkpoint_focus_requested);
+
+        // Zero-idle-frame reopen still focuses checkpoints.name.
+        app.canvas_dialogs.open_checkpoints(&doc_snap);
+        let mut out3 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = super::super::render_app_modal(
+                ui.ctx(),
+                &app,
+                &mut state,
+                false,
+                &tokens,
+                &mut FrameInspectMeta::default(),
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out3.textures_delta.clear();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(name_id), "checkpoints.name must auto-focus on reopen");
     }
 }

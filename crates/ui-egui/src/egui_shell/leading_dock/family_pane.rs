@@ -313,6 +313,7 @@ fn render_family_scope_line(
         }
         let target_kbd_focused =
             enabled && (target_resp.has_focus() || (ctx_in.family_focused && state.family_focus_cursor == Some(FamilyFocusTarget::ScopeTarget)));
+        let target_show_ring = target_kbd_focused && state.family_focus_ring_visible;
         crate::egui_shell::ui_kit::paint_interactive_chrome(
             ui,
             target_rect,
@@ -320,7 +321,7 @@ fn render_family_scope_line(
             crate::egui_shell::ui_kit::InteractiveChromeSpec {
                 radius: CornerRadius::same(tokens.metrics.radius_md),
                 base_bg: egui::Color32::TRANSPARENT,
-                base_border: target_kbd_focused.then_some(tokens.focus_ring),
+                base_border: target_show_ring.then_some(tokens.focus_ring),
                 hovered: enabled && target_resp.hovered(),
                 selected: false,
                 pressed: enabled && target_resp.is_pointer_button_down_on(),
@@ -360,6 +361,7 @@ fn render_family_scope_line(
         );
         if target_resp.clicked() && enabled {
             state.family_focus_cursor = Some(FamilyFocusTarget::ScopeTarget);
+            state.family_focus_ring_visible = false;
             focus_family_item(ui, &target_resp, state);
             intents.push_engine("sheet.select", json!({ "sheet_id": scoped_id.as_str(), "mode": "family" }));
             intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FamilyStrip });
@@ -379,6 +381,7 @@ fn render_family_scope_line(
         }
         let use_kbd_focused =
             enabled && (use_resp.has_focus() || (ctx_in.family_focused && state.family_focus_cursor == Some(FamilyFocusTarget::UseCurrent)));
+        let use_show_ring = use_kbd_focused && state.family_focus_ring_visible;
         crate::egui_shell::ui_kit::paint_interactive_chrome(
             ui,
             use_btn_rect,
@@ -386,7 +389,7 @@ fn render_family_scope_line(
             crate::egui_shell::ui_kit::InteractiveChromeSpec {
                 radius: CornerRadius::same(tokens.metrics.radius_md),
                 base_bg: egui::Color32::TRANSPARENT,
-                base_border: use_kbd_focused.then_some(tokens.focus_ring),
+                base_border: use_show_ring.then_some(tokens.focus_ring),
                 hovered: enabled && use_resp.hovered(),
                 selected: false,
                 pressed: enabled && use_resp.is_pointer_button_down_on(),
@@ -434,6 +437,7 @@ fn render_family_scope_line(
         );
         if use_resp.clicked() && enabled {
             state.family_focus_cursor = Some(FamilyFocusTarget::UseCurrent);
+            state.family_focus_ring_visible = false;
             focus_family_item(ui, &use_resp, state);
             intents.push_engine("sheet.select", json!({ "sheet_id": active_id.as_str(), "mode": "navigator" }));
             intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FamilyStrip });
@@ -805,17 +809,18 @@ fn render_family_node_row(
     let row_target = FamilyFocusTarget::Row(node.sheet_id.clone());
     sync_family_item_keyboard_focus(ui, &resp, &row_target, enabled, state);
     let kbd_focused = enabled && (resp.has_focus() || (ctx_in.family_focused && state.family_focus_cursor.as_ref() == Some(&row_target)));
+    let show_focus_ring = kbd_focused && state.family_focus_ring_visible;
     let in_chain = node.is_active || active_chain.contains(&node.sheet_id);
 
-    paint_family_row_background(ui, rect, node.is_active, kbd_focused, resp.hovered(), enabled, tokens);
+    paint_family_row_background(ui, rect, node.is_active, show_focus_ring, resp.hovered(), enabled, tokens);
 
     let line1_y = if show_sub { rect.top() + tokens.metrics.space_lg } else { rect.center().y };
     if node.is_active {
         let dot_col = if enabled { tokens.accent } else { tokens.text_disabled };
-        ui.painter().circle_filled(Pos2::new(rect.left() + 3.5, line1_y), 2.0, dot_col);
+        ui.painter().circle_filled(Pos2::new(rect.left() + 5.0, line1_y), 2.0, dot_col);
     }
 
-    let icon_x = rect.left() + tokens.metrics.space_sm + 1.0;
+    let icon_x = rect.left() + tokens.metrics.space_sm + 2.5;
     let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_tone = if node.is_active { NavIconTone::CurrentFocus } else { NavIconTone::Neutral };
     paint_nav_sheet_icon(
@@ -915,6 +920,7 @@ fn render_family_node_row(
     if enabled && resp.secondary_clicked() {
         let anchor = ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
         state.family_focus_cursor = Some(row_target.clone());
+        state.family_focus_ring_visible = false;
         open_family_context_menu(state, node, anchor);
     } else if enabled && kbd_focused && state.context_menu.is_none() && state.renaming_sheet_id.is_none() && consume_shift_f10(ui, true) {
         open_family_context_menu(state, node, rect.center());
@@ -922,6 +928,7 @@ fn render_family_node_row(
 
     if resp.clicked() && enabled {
         state.family_focus_cursor = Some(row_target);
+        state.family_focus_ring_visible = false;
         focus_family_item(ui, &resp, state);
         emit_family_row_click(doc, &node.sheet_id, intents);
         intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FamilyStrip });

@@ -466,9 +466,32 @@ impl UiApp {
         }
     }
 
+    /// Open the Command Palette modal through the single canonical path:
+    /// activates `ActiveDialog::CommandPalette`, syncs shortcut labels, optionally seeds
+    /// `query`, and arms initial query-input focus (`Pitfall #37`).
+    pub(crate) fn open_command_palette(&mut self, query: Option<String>) {
+        self.canvas_dialogs.open_command_palette();
+        self.shell.canvas_dialogs.command_palette.sync_shortcuts(&self.shell.shortcuts);
+        if let Some(q) = query {
+            self.canvas_dialogs.command_palette.query = q;
+        }
+        self.egui_views.command_palette.just_opened = true;
+    }
+
+    /// Close the Command Palette modal if open and clear transient focus/hover state (`Pitfall #34`).
+    pub(crate) fn close_command_palette(&mut self) {
+        if matches!(self.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::CommandPalette) {
+            self.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
+        }
+        self.egui_views.command_palette.just_opened = false;
+        self.egui_views.command_palette.hovered_index = None;
+    }
+
     /// Reset transient editor/modal drafts and reconcile split-pane pin invariants after a
     /// project switch, checkpoint restore, or undo/redo history jump.
     pub(crate) fn reset_ephemeral_project_state(&mut self) {
+        self.egui_views.command_palette.just_opened = false;
+        self.egui_views.command_palette.hovered_index = None;
         self.egui_views.info_view.reset_project_drafts();
         self.egui_views.center_stage.secondary_info_view.reset_project_drafts();
         self.egui_views.column_grid.clear_ephemeral_state();
@@ -507,6 +530,10 @@ impl UiApp {
         self.egui_views.trailing_studio.study_design.discard_draft();
         self.egui_views.trailing_studio.graph_inspector.live_caption = Default::default();
         self.egui_views.trailing_studio.layout.panel_size_draft = None;
+        self.egui_views.app_modals.decimal_format_popover = None;
+        self.egui_views.app_modals.insert_col_rows_popover = None;
+        self.egui_views.top_chrome.preflight_popover_open = false;
+        self.egui_views.top_chrome.preflight_sheet_id = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();
     }

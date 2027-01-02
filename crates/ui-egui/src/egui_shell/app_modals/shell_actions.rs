@@ -1,23 +1,19 @@
-//! Shell action modals for sheet reorder, sheet rename, decimal/P-value format,
-//! categorical level recoding, row/column insertion, and the offline CurveBook User Manual.
+//! Shell action modals for categorical level recoding, fill series, external link
+//! authorization/relinking, and the offline CurveBook User Manual & Help links.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
-use curvebook_math::SafeClamp;
+use curvebook_doc::{ProjectDocument, SheetId, TableArchetype, VariableRole};
 use egui::{Context, Key, Ui, Vec2};
-use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
-use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
+use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::decimal_format::{DecimalFormatModalState, emit_decimal_format_commit, render_decimal_format_body};
 use super::external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, emit_authorize_external_links_commit, emit_relink_external_source_commit,
     render_authorize_external_links_body, render_relink_external_source_body,
@@ -29,74 +25,12 @@ use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, mo
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellActionModal {
-    ReorderSheets {
-        section: SheetSection,
-        items: Vec<(SheetId, String)>,
-        selected_idx: usize,
-        staged_orders: BTreeMap<&'static str, Vec<(SheetId, String)>>,
-    },
-    RenameSheet {
-        sheet_id: SheetId,
-        title: String,
-    },
-    DecimalFormat(DecimalFormatModalState),
-    RecodeLevels {
-        sheet_id: SheetId,
-        columns: Vec<(usize, String)>,
-        selected_col_pos: usize,
-        mappings: Vec<(String, String)>,
-    },
-    InsertColumnOrRows {
-        sheet_id: SheetId,
-        is_mv: bool,
-        insert_column: bool,
-        row_count: usize,
-        at_row: Option<usize>,
-        insert_rows_at_selection: bool,
-        col_title: String,
-        at_col: Option<usize>,
-        insert_col_at_selection: bool,
-        mv_role_idx: usize,
-    },
-    UserManual {
-        section: usize,
-    },
+    RecodeLevels { sheet_id: SheetId, columns: Vec<(usize, String)>, selected_col_pos: usize, mappings: Vec<(String, String)> },
+    UserManual { section: usize },
     HelpLinks,
     AuthorizeExternalLinks(AuthorizeExternalLinksState),
     RelinkExternalSource(RelinkExternalSourceState),
     FillSeries(FillSeriesModalState),
-}
-
-const ALL_SECTIONS: [SheetSection; 5] = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
-
-fn section_api_name(section: SheetSection) -> &'static str {
-    match section {
-        SheetSection::Data => "data",
-        SheetSection::Info => "info",
-        SheetSection::Analyses => "analyses",
-        SheetSection::Graphs => "graphs",
-        SheetSection::Layouts => "layouts",
-    }
-}
-
-fn section_display_name(section: SheetSection) -> &'static str {
-    match section {
-        SheetSection::Data => "Data Tables",
-        SheetSection::Info => "Info Sheets",
-        SheetSection::Analyses => "Results",
-        SheetSection::Graphs => "Graphs",
-        SheetSection::Layouts => "Layouts",
-    }
-}
-
-fn section_items_for_doc(doc: &ProjectDocument, section: SheetSection) -> Vec<(SheetId, String)> {
-    match section {
-        SheetSection::Data => doc.data_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
-        SheetSection::Info => doc.info_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
-        SheetSection::Analyses => doc.result_sheets.iter().map(|s| (s.id.clone(), s.title().to_owned())).collect(),
-        SheetSection::Graphs => doc.graph_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
-        SheetSection::Layouts => doc.layout_sheets.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
-    }
 }
 
 fn record_singleline_input(
@@ -111,33 +45,6 @@ fn record_singleline_input(
     let resp = ui_kit::input_border_scope(ui, tokens, |ui| ui.add(ui_kit::singleline_text_edit(buf).desired_width(width)));
     FormCtx::modal(ui, tokens, meta).record_input(&resp, widget_id, label, buf, true);
     resp
-}
-
-/// Build the initial [`ShellActionModal::ReorderSheets`] state from the document.
-#[must_use]
-pub fn build_reorder_sheets_modal(doc: &ProjectDocument) -> ShellActionModal {
-    let active_sec = doc.active_sheet_id.as_ref().and_then(|id| doc.sheet_section(id)).unwrap_or(SheetSection::Data);
-    let mut section = active_sec;
-    let mut items = section_items_for_doc(doc, section);
-    if items.len() < 2 {
-        for cand in ALL_SECTIONS {
-            let cand_items = section_items_for_doc(doc, cand);
-            if cand_items.len() >= 2 {
-                section = cand;
-                items = cand_items;
-                break;
-            }
-        }
-    }
-    let selected_idx = doc.active_sheet_id.as_ref().and_then(|active| items.iter().position(|(id, _)| id == active)).unwrap_or(0);
-    ShellActionModal::ReorderSheets { section, items, selected_idx, staged_orders: BTreeMap::new() }
-}
-
-/// Build [`ShellActionModal::RenameSheet`] for `sheet_id`.
-#[must_use]
-pub fn build_rename_sheet_modal(doc: &ProjectDocument, sheet_id: &SheetId) -> Option<ShellActionModal> {
-    let title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
-    Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title })
 }
 
 fn distinct_mv_levels(doc: &ProjectDocument, sheet_id: &SheetId, col: usize) -> Vec<(String, String)> {
@@ -189,36 +96,6 @@ pub fn build_recode_levels_modal(doc: &ProjectDocument, sheet_id: &SheetId, pref
     Some(ShellActionModal::RecodeLevels { sheet_id: sheet_id.clone(), columns, selected_col_pos, mappings })
 }
 
-/// Build [`ShellActionModal::InsertColumnOrRows`] for `sheet_id`.
-#[must_use]
-pub fn build_insert_col_or_rows_modal(
-    doc: &ProjectDocument,
-    sheet_id: &SheetId,
-    default_column: bool,
-    at_row: Option<usize>,
-    at_col: Option<usize>,
-) -> Option<ShellActionModal> {
-    let ds = doc.data_sheet(sheet_id)?;
-    let is_mv = matches!(ds.archetype, TableArchetype::MultipleVariables(_));
-    let next_label = if is_mv {
-        format!("Variable {}", curvebook_doc::default_column_label(ds.archetype.column_count()))
-    } else {
-        curvebook_doc::default_column_label(ds.archetype.column_count())
-    };
-    Some(ShellActionModal::InsertColumnOrRows {
-        sheet_id: sheet_id.clone(),
-        is_mv,
-        insert_column: default_column,
-        row_count: 1,
-        at_row,
-        insert_rows_at_selection: at_row.is_some(),
-        col_title: next_label,
-        at_col,
-        insert_col_at_selection: false,
-        mv_role_idx: 0,
-    })
-}
-
 pub(crate) fn render_shell_action_modal(
     ctx: &Context,
     app: &UiApp,
@@ -235,7 +112,6 @@ pub(crate) fn render_shell_action_modal(
     let close_lbl = tr(locale, "btn.close");
     let cancel_lbl = tr(locale, "btn.cancel");
     let commit_lbl = match &dialog {
-        ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
         ShellActionModal::FillSeries(_) => tr(locale, "dialog.fill_series.btn_fill"),
         ShellActionModal::AuthorizeExternalLinks(_) => {
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.btn_authorize_refresh", "Authorize & Refresh")
@@ -245,11 +121,7 @@ pub(crate) fn render_shell_action_modal(
     };
 
     let (widget_id, title_owned, preferred_w) = match &dialog {
-        ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
-        ShellActionModal::RenameSheet { .. } => ("dialog.sheet.rename", String::from("Rename Sheet"), 400.0),
-        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", tr(locale, "dialog.decimal_format.title").to_owned(), 420.0),
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
-        ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 736.0),
         ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 496.0),
         ShellActionModal::AuthorizeExternalLinks(_) => (
@@ -281,7 +153,6 @@ pub(crate) fn render_shell_action_modal(
     let mut keep_open = true;
     let is_manual = matches!(dialog, ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks);
     let mut can_commit = true;
-    let mut enter_submitted = false;
 
     let close_wid = format!("{widget_id}.close");
     let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_app_modal", widget_id)), widget_id, title);
@@ -298,53 +169,17 @@ pub(crate) fn render_shell_action_modal(
         ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: if is_manual { 0.0 } else { (inner_w - body_w).max(0.0) }, always_visible: false };
     spec.scroll_max_height = if is_manual { Some((max_h - 32.0).max(120.0)) } else { Some((max_h - 110.0).max(120.0)) };
 
-    let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);
+    let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, intents);
     let out = show_modal_shell(
         ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},
-        |ui, scroll_w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, enter_ref, intents)| {
+        |ui, scroll_w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, intents)| {
             **can_commit_ref = match &mut **dialog_ref {
-                ShellActionModal::ReorderSheets { section, items, selected_idx, staged_orders } => {
-                    render_reorder_body(ui, doc, tokens, meta, ReorderBodyView { section, items, selected_idx, staged_orders })
-                }
-                ShellActionModal::RenameSheet { title: edit_title, .. } => {
-                    let (valid, submitted) = render_rename_body(ui, tokens, meta, edit_title);
-                    **enter_ref = submitted;
-                    valid
-                }
-                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, locale, df),
                 ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                     render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
                 }
-                ShellActionModal::InsertColumnOrRows {
-                    is_mv,
-                    insert_column,
-                    row_count,
-                    at_row,
-                    insert_rows_at_selection,
-                    col_title,
-                    at_col,
-                    insert_col_at_selection,
-                    mv_role_idx,
-                    ..
-                } => render_insert_body(
-                    ui,
-                    tokens,
-                    meta,
-                    InsertBodyView {
-                        is_mv: *is_mv,
-                        insert_column,
-                        row_count,
-                        at_row: *at_row,
-                        insert_rows_at_selection,
-                        col_title,
-                        at_col: *at_col,
-                        insert_col_at_selection,
-                        mv_role_idx,
-                    },
-                ),
                 ShellActionModal::UserManual { section } => {
                     if render_user_manual_body(ui, close_lbl, tokens, scroll_w, meta, section) {
                         **close_ref = true;
@@ -362,7 +197,7 @@ pub(crate) fn render_shell_action_modal(
                 ShellActionModal::FillSeries(st) => render_fill_series_body(ui, app, tokens, meta, locale, st),
             };
         },
-        |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
+        |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, intents)| {
             if is_manual {
                 return;
             }
@@ -397,16 +232,12 @@ pub(crate) fn render_shell_action_modal(
                         **close_ref = true;
                     }
                     let commit_disabled_reason = (!can_commit_val).then_some(match dlg_ref {
-                        ShellActionModal::ReorderSheets { .. } => "Add at least two sheets in this section to reorder",
-                        ShellActionModal::RenameSheet { .. } => "Enter a non-empty sheet name within the length limit",
                         ShellActionModal::RecodeLevels { .. } => "Edit at least one level name before recoding",
-                        ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
-                        ShellActionModal::DecimalFormat(_)
-                        | ShellActionModal::FillSeries(_)
-                        | ShellActionModal::UserManual { .. }
-                        | ShellActionModal::HelpLinks => "Enter valid values before continuing",
+                        ShellActionModal::FillSeries(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
+                            "Enter valid values before continuing"
+                        }
                     });
                     if app_button(
                         ui,
@@ -430,12 +261,8 @@ pub(crate) fn render_shell_action_modal(
                 },
             );
             if !is_manual && can_commit_val && **keep_ref && !**close_ref {
-                let enter_pressed = if **enter_ref {
-                    let _ = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter);
-                    true
-                } else {
-                    !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-                };
+                let enter_pressed =
+                    !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter);
                 if enter_pressed {
                     emit_shell_action_commit(dialog_ref, doc, intents);
                     **keep_ref = false;
@@ -444,7 +271,7 @@ pub(crate) fn render_shell_action_modal(
         },
     );
 
-    let intents = shared.5;
+    let intents = shared.4;
     if out.backdrop_clicked || out.close_x_clicked || close_now || !keep_open {
         if matches!(dialog, ShellActionModal::HelpLinks) {
             super::help_modals::clear_help_links_ephemeral_state(ctx);
@@ -457,127 +284,6 @@ pub(crate) fn render_shell_action_modal(
     }
 
     out.capture
-}
-
-struct ReorderBodyView<'a> {
-    section: &'a mut SheetSection,
-    items: &'a mut Vec<(SheetId, String)>,
-    selected_idx: &'a mut usize,
-    staged_orders: &'a mut BTreeMap<&'static str, Vec<(SheetId, String)>>,
-}
-
-fn render_reorder_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens, meta: &mut FrameInspectMeta, view: ReorderBodyView<'_>) -> bool {
-    let ReorderBodyView { section, items, selected_idx, staged_orders } = view;
-    let mut fctx = FormCtx::modal(ui, tokens, meta);
-    fctx.section_title("Section");
-    let sec_items = [
-        RadioItem::new("dialog.sheet.reorder.sec.data", section_display_name(SheetSection::Data), SheetSection::Data),
-        RadioItem::new("dialog.sheet.reorder.sec.info", section_display_name(SheetSection::Info), SheetSection::Info),
-        RadioItem::new("dialog.sheet.reorder.sec.analyses", section_display_name(SheetSection::Analyses), SheetSection::Analyses),
-        RadioItem::new("dialog.sheet.reorder.sec.graphs", section_display_name(SheetSection::Graphs), SheetSection::Graphs),
-        RadioItem::new("dialog.sheet.reorder.sec.layouts", section_display_name(SheetSection::Layouts), SheetSection::Layouts),
-    ];
-    if let Some(picked_sec) = fctx.radio_grid(sec_items, |s| s == section)
-        && picked_sec != *section
-    {
-        staged_orders.insert(section_api_name(*section), std::mem::take(items));
-        *section = picked_sec;
-        *items = staged_orders.remove(section_api_name(picked_sec)).unwrap_or_else(|| section_items_for_doc(doc, picked_sec));
-        *selected_idx = 0;
-    }
-    ui.add_space(6.0);
-
-    let has_staged_multi = staged_orders.values().any(|v| v.len() >= 2);
-    if items.is_empty() {
-        ui.label(egui::RichText::new("No sheets in this section.").color(tokens.text_muted));
-        return has_staged_multi;
-    }
-    if *selected_idx >= items.len() {
-        *selected_idx = 0;
-    }
-
-    for (idx, (sid, label)) in items.iter().enumerate() {
-        let selected = idx == *selected_idx;
-        let disp = if label.trim().is_empty() { sid.as_str() } else { label.as_str() };
-        let resp = FormCtx::modal(ui, tokens, meta).modal_button(ui_kit::ModalButtonSpec {
-            widget_id: &format!("dialog.sheet.reorder.row.{idx}"),
-            label: &format!("{}. {}", idx + 1, disp),
-            command_id: None,
-            selected,
-            primary: false,
-            enabled: true,
-            disabled_reason: None,
-            ranked: false,
-        });
-        if resp.clicked() {
-            *selected_idx = idx;
-        }
-    }
-
-    ui.add_space(6.0);
-    let count = items.len();
-    ui.horizontal(|ui| {
-        let can_up = *selected_idx > 0 && count > 1;
-        let can_down = *selected_idx + 1 < count;
-        if app_button(
-            ui,
-            meta,
-            AppBtn {
-                widget_id: "dialog.sheet.reorder.up",
-                label: "Move Up",
-                command_id: None,
-                selected: false,
-                enabled: can_up,
-                disabled_reason: (!can_up).then_some("Selected sheet is already first in this section"),
-                role: AppBtnRole::Ghost,
-            },
-            tokens,
-        )
-        .clicked()
-            && can_up
-        {
-            items.swap(*selected_idx, *selected_idx - 1);
-            *selected_idx -= 1;
-        }
-        if app_button(
-            ui,
-            meta,
-            AppBtn {
-                widget_id: "dialog.sheet.reorder.down",
-                label: "Move Down",
-                command_id: None,
-                selected: false,
-                enabled: can_down,
-                disabled_reason: (!can_down).then_some("Selected sheet is already last in this section"),
-                role: AppBtnRole::Ghost,
-            },
-            tokens,
-        )
-        .clicked()
-            && can_down
-        {
-            items.swap(*selected_idx, *selected_idx + 1);
-            *selected_idx += 1;
-        }
-    });
-    items.len() >= 2 || has_staged_multi
-}
-
-fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, title: &mut String) -> (bool, bool) {
-    ui.label("Sheet name:");
-    let input_resp = record_singleline_input(ui, tokens, meta, "dialog.sheet.rename.input", "Sheet name", title, 280.0);
-    let enter_submitted = input_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    let trimmed = title.trim();
-    let valid = if trimmed.is_empty() {
-        ui.label(egui::RichText::new("Name cannot be empty.").small().color(tokens.error));
-        false
-    } else if trimmed.len() > curvebook_doc::MAX_TITLE_BYTES {
-        ui.label(egui::RichText::new(format!("Name must be <= {} bytes.", curvebook_doc::MAX_TITLE_BYTES)).small().color(tokens.error));
-        false
-    } else {
-        true
-    };
-    (valid, enter_submitted)
 }
 
 struct RecodeLevelsView<'a> {
@@ -639,120 +345,8 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     has_change
 }
 
-struct InsertBodyView<'a> {
-    is_mv: bool,
-    insert_column: &'a mut bool,
-    row_count: &'a mut usize,
-    at_row: Option<usize>,
-    insert_rows_at_selection: &'a mut bool,
-    col_title: &'a mut String,
-    at_col: Option<usize>,
-    insert_col_at_selection: &'a mut bool,
-    mv_role_idx: &'a mut usize,
-}
-
-fn render_insert_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, view: InsertBodyView<'_>) -> bool {
-    let InsertBodyView { is_mv, insert_column, row_count, at_row, insert_rows_at_selection, col_title, at_col, insert_col_at_selection, mv_role_idx } =
-        view;
-    let mut fctx = FormCtx::modal(ui, tokens, meta);
-    fctx.section_title("Insert Type");
-    let kind_items = [
-        RadioItem::new("dialog.table.insert.mode.rows", "Insert Rows", false),
-        RadioItem::new("dialog.table.insert.mode.column", "Insert Column", true),
-    ];
-    if let Some(next_col_mode) = fctx.radio_grid(kind_items, |v| v == insert_column) {
-        *insert_column = next_col_mode;
-    }
-    ui.add_space(6.0);
-
-    if !*insert_column {
-        let count_text = row_count.to_string();
-        let step =
-            FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new("dialog.table.insert.row_count", "Number of blank rows", &count_text));
-        if step < 0 {
-            *row_count = row_count.saturating_sub(1).clamp_or_lo(1, 500);
-        } else if step > 0 {
-            *row_count = row_count.saturating_add(1).clamp_or_lo(1, 500);
-        }
-        if let Some(sel_r) = at_row {
-            let label = format!("Insert above selected row {}", sel_r + 1);
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
-                "dialog.table.insert.at_row",
-                &label,
-                *insert_rows_at_selection,
-                &ControlEnablement::enabled(),
-            ) {
-                *insert_rows_at_selection = !*insert_rows_at_selection;
-            }
-        }
-        true
-    } else {
-        ui.label("Column title (optional):");
-        record_singleline_input(ui, tokens, meta, "dialog.table.insert.col_title", "Column title", col_title, 260.0);
-        if let Some(sel_c) = at_col {
-            let label = format!("Insert before selected column {}", sel_c + 1);
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
-                "dialog.table.insert.at_col",
-                &label,
-                *insert_col_at_selection,
-                &ControlEnablement::enabled(),
-            ) {
-                *insert_col_at_selection = !*insert_col_at_selection;
-            }
-        }
-        if is_mv {
-            ui.add_space(4.0);
-            let mut fctx = FormCtx::modal(ui, tokens, meta);
-            fctx.section_title("Variable Role");
-            let role_items = [
-                RadioItem::new("dialog.table.insert.role.auto", "Auto / Continuous", 0usize),
-                RadioItem::new("dialog.table.insert.role.cat", "Categorical", 1usize),
-                RadioItem::new("dialog.table.insert.role.lbl", "Label", 2usize),
-            ];
-            if let Some(next_role) = fctx.radio_grid(role_items, |v| v == mv_role_idx) {
-                *mv_role_idx = next_role;
-            }
-        }
-        col_title.trim().len() <= curvebook_doc::MAX_TITLE_BYTES
-    }
-}
-
 fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, intents: &mut PendingUiIntents) {
     match dialog {
-        ShellActionModal::ReorderSheets { section, items, staged_orders, .. } => {
-            let mut changed_cmds: Vec<(String, Value)> = Vec::new();
-            for sec in ALL_SECTIONS {
-                let candidate = if sec == *section { Some(items.as_slice()) } else { staged_orders.get(section_api_name(sec)).map(Vec::as_slice) };
-                let Some(sec_items) = candidate else {
-                    continue;
-                };
-                if sec_items.len() < 2 {
-                    continue;
-                }
-                let doc_order = section_items_for_doc(doc, sec);
-                let changed = doc_order.len() != sec_items.len() || doc_order.iter().zip(sec_items.iter()).any(|((a, _), (b, _))| a != b);
-                if changed {
-                    let order: Vec<String> = sec_items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
-                    changed_cmds.push((String::from("sheet.reorder"), json!({ "section": section_api_name(sec), "order": order })));
-                }
-            }
-            if changed_cmds.len() > 1 {
-                intents.push(UiIntent::EngineCommandGroup { commands: changed_cmds });
-            } else if let Some((_, params)) = changed_cmds.pop() {
-                intents.push_engine("sheet.reorder", params);
-            }
-        }
-        ShellActionModal::RenameSheet { sheet_id, title } => {
-            let trimmed = title.trim();
-            let current_title = super::super::doc_sheet_title(doc, sheet_id);
-            if !trimmed.is_empty() && current_title != Some(title.as_str()) && current_title != Some(trimmed) {
-                intents.push_exec(curvebook_engine::EngineCommand::SheetRename(curvebook_engine::cmd::sheet::RenameSheetParams {
-                    sheet_id: sheet_id.as_str().to_owned(),
-                    title: trimmed.to_owned(),
-                }));
-            }
-        }
-        ShellActionModal::DecimalFormat(df) => emit_decimal_format_commit(df, intents),
         ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
             if let Some((col_idx, _)) = columns.get(*selected_col_pos) {
                 let mut map = std::collections::BTreeMap::new();
@@ -772,78 +366,9 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
                 }
             }
         }
-        ShellActionModal::InsertColumnOrRows {
-            sheet_id,
-            is_mv,
-            insert_column,
-            row_count,
-            at_row,
-            insert_rows_at_selection,
-            col_title,
-            at_col,
-            insert_col_at_selection,
-            mv_role_idx,
-        } => {
-            if !*insert_column {
-                intents.push_exec(curvebook_engine::EngineCommand::TableInsertRows(curvebook_engine::cmd::table::InsertRowsParams {
-                    sheet_id: sheet_id.as_str().to_owned(),
-                    at_row: (*insert_rows_at_selection).then_some(*at_row).flatten(),
-                    count: Some((*row_count).max(1)),
-                }));
-            } else {
-                let trimmed = col_title.trim();
-                let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-                let at_col = (*insert_col_at_selection).then_some(*at_col).flatten();
-                let role =
-                    if *is_mv && *mv_role_idx > 0 { Some(String::from(if *mv_role_idx == 1 { "categorical" } else { "label" })) } else { None };
-                intents.push_exec(curvebook_engine::EngineCommand::TableInsertColumn(curvebook_engine::cmd::table::InsertColumnParams {
-                    sheet_id: sheet_id.as_str().to_owned(),
-                    at_col,
-                    title,
-                    role,
-                }));
-            }
-        }
         ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),
         ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, doc, intents),
         ShellActionModal::FillSeries(st) => emit_fill_series_commit(st, intents),
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
-    }
-}
-
-#[cfg(test)]
-mod cb1873_tests {
-    use super::*;
-
-    #[test]
-    fn cb_1873_reorder_sheets_retains_staged_changes_across_multiple_sections() {
-        let mut app = UiApp::new();
-        for (id, title) in [("d1", "Data 1"), ("d2", "Data 2")] {
-            app.execute_command(
-                "sheet.createData",
-                json!({ "sheet_id": id, "title": title, "kind": "column", "rows": 2, "cols": 1, "auto_graph": false }),
-            )
-            .expect("ds");
-        }
-        for (id, title) in [("g1", "Graph 1"), ("g2", "Graph 2")] {
-            app.execute_command("graph.create", json!({ "sheet_id": id, "data_sheet_id": "d1", "title": title })).expect("gs");
-        }
-        let doc = app.document().clone();
-        let mut staged = BTreeMap::new();
-        // Stage reordered Data section [d2, d1], while active section is Graphs [g2, g1].
-        staged.insert("data", vec![(SheetId::new("d2"), String::from("Data 2")), (SheetId::new("d1"), String::from("Data 1"))]);
-        let dlg = ShellActionModal::ReorderSheets {
-            section: SheetSection::Graphs,
-            items: vec![(SheetId::new("g2"), String::from("Graph 2")), (SheetId::new("g1"), String::from("Graph 1"))],
-            selected_idx: 0,
-            staged_orders: staged,
-        };
-        let mut intents = PendingUiIntents::default();
-        emit_shell_action_commit(&dlg, &doc, &mut intents);
-        intents.commit_if_settled(&mut app, false).expect("commit multi-section reorder");
-        let d_ids: Vec<&str> = app.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
-        let g_ids: Vec<&str> = app.document().graph_sheets.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(d_ids, vec!["d2", "d1"], "CB-1873: Data section reorder must not be dropped when switching to Graphs");
-        assert_eq!(g_ids, vec!["g2", "g1"], "CB-1873: Graphs section reorder must also commit");
     }
 }

@@ -128,6 +128,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
             );
         },
     )
+    .capture
 }
 
 // ============================================================================
@@ -225,11 +226,11 @@ pub(super) fn render_csv_export_options_modal(
     let opts = app.canvas_dialogs.csv_export.clone();
     let affected_excluded_cells = count_target_excluded_cells(doc, target);
     let is_data_table_target = !matches!(target, CsvExportTargetKind::ResultSheet { .. });
-    let changed = false;
+    let mut changed = false;
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
     let mut enter_export_opts: Option<crate::dialogs_canvas::CsvExportOptionsState> = None;
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -244,7 +245,7 @@ pub(super) fn render_csv_export_options_modal(
             body_max_h: (max_h - 116.0).max(120.0),
             footer_separator: true,
         },
-        &mut (opts, changed, &mut *intents, &mut enter_export_opts),
+        &mut (opts, &mut changed, &mut *intents, &mut enter_export_opts),
         |_, _, _| {},
         |ui, meta, (opts, changed, _, _)| {
             if let CsvExportTargetKind::ResultSheet { sheet_id } = target
@@ -272,7 +273,7 @@ pub(super) fn render_csv_export_options_modal(
                     .clicked()
                     {
                         opts.tab_id = None;
-                        *changed = true;
+                        **changed = true;
                     }
                     for (idx, tab) in res.tabs.iter().enumerate() {
                         let selected = opts.tab_id.as_deref() == Some(tab.id.as_str());
@@ -294,7 +295,7 @@ pub(super) fn render_csv_export_options_modal(
                         .clicked()
                         {
                             opts.tab_id = Some(tab.id.clone());
-                            *changed = true;
+                            **changed = true;
                         }
                     }
                 });
@@ -316,7 +317,7 @@ pub(super) fn render_csv_export_options_modal(
                     && next_delim != current_delim
                 {
                     opts.delimiter = next_delim;
-                    *changed = true;
+                    **changed = true;
                 }
             }
 
@@ -338,7 +339,7 @@ pub(super) fn render_csv_export_options_modal(
                     if next_dec == ',' && opts.normalized_delimiter() == ',' {
                         opts.delimiter = ';';
                     }
-                    *changed = true;
+                    **changed = true;
                 }
             }
 
@@ -361,7 +362,7 @@ pub(super) fn render_csv_export_options_modal(
                         && next_mode != current_mode
                     {
                         opts.excluded_mode = next_mode;
-                        *changed = true;
+                        **changed = true;
                     }
                 }
                 if opts.excluded_mode.omits_exclusion_flags() && affected_excluded_cells > 0 {
@@ -399,7 +400,7 @@ pub(super) fn render_csv_export_options_modal(
                     "When unchecked, omits the header row so only data rows are exported.",
                 ) {
                     opts.include_column_titles = !opts.include_column_titles;
-                    *changed = true;
+                    **changed = true;
                 }
             }
 
@@ -409,7 +410,7 @@ pub(super) fn render_csv_export_options_modal(
             FormCtx::modal(ui, tokens, meta).record_text(&hint_resp, "csv_export.tsv_hint", hint);
         },
         |ui, meta, (opts, changed, intents, enter_export_opts)| {
-            if *changed {
+            if **changed {
                 intents.push(UiIntent::UpdateCsvExportOptions(Box::new(opts.clone())));
             }
             **enter_export_opts = Some(opts.clone());
@@ -469,9 +470,11 @@ pub(super) fn render_csv_export_options_modal(
         && let Some(final_opts) = enter_export_opts.as_ref()
     {
         emit_csv_export_intent(target, final_opts, intents);
+    } else if !changed {
+        let _ = crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
     }
 
-    capture
+    out.capture
 }
 
 // ============================================================================
@@ -647,4 +650,5 @@ pub(super) fn render_data_only_export_confirm_modal(
             );
         },
     )
+    .capture
 }

@@ -449,7 +449,7 @@ pub fn render_fit_modal(
     let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
 
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, modal_max_h)
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_body_scroll(false)

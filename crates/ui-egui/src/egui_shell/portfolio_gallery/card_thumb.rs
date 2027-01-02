@@ -62,7 +62,9 @@ fn render_gallery_card_label_area(
                 te_state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
                 te_state.store(child.ctx(), edit_resp.id);
             }
-            ren.request_focus = false;
+            if !child.ctx().will_discard() {
+                ren.request_focus = false;
+            }
         }
         meta.record_response(
             &child,
@@ -75,7 +77,7 @@ fn render_gallery_card_label_area(
             views.center_stage.gallery_renaming = None;
         } else if !just_focused && (enter || edit_resp.lost_focus()) {
             let trimmed = ren.draft.trim().to_owned();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && trimmed != card.title {
                 intents.push_engine("sheet.rename", json!({ "sheet_id": card.sheet_id.as_str(), "title": trimmed }));
             }
             views.center_stage.gallery_renaming = None;

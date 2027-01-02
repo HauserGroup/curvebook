@@ -84,6 +84,8 @@ pub(crate) fn close_active_modal(app: &mut UiApp) {
         crate::dialogs_canvas::clear_fit_parameter_inputs(app);
         app.canvas_dialogs.edit_params.clear_session();
     }
+    app.egui_views.command_palette.just_opened = false;
+    app.egui_views.command_palette.hovered_index = None;
     app.canvas_dialogs.close_dialog();
 }
 

@@ -16,6 +16,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
     match intent {
         UiIntent::CloseAllModals => {
             app.import_warnings.panel_open = false;
+            app.close_command_palette();
             app.canvas_dialogs.close_dialog();
             app.grid.variables_dialog.open = false;
             app.grid.import.open = false;
@@ -207,6 +208,9 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
         | UiIntent::CloseShellActionModal
+        | UiIntent::ToggleDecimalFormatPopover { .. }
+        | UiIntent::CloseDecimalFormatPopover
+        | UiIntent::ToggleInsertColRowsPopover { .. }
         | UiIntent::ExecuteFindReplace { .. }
         | UiIntent::CopyImportWarnings
         | UiIntent::UpdateCsvExportOptions(_) => apply_app_modal_intent(app, intent),
@@ -857,6 +861,41 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
         }
         UiIntent::CloseShellActionModal => {
             app.egui_views.app_modals.shell_action = None;
+        }
+        UiIntent::CloseDecimalFormatPopover => {
+            app.egui_views.app_modals.decimal_format_popover = None;
+        }
+        UiIntent::ToggleDecimalFormatPopover { anchor_rect } => {
+            if app.egui_views.app_modals.decimal_format_popover.is_some() {
+                app.egui_views.app_modals.decimal_format_popover = None;
+            } else {
+                let doc = app.session.document();
+                let target_sheet = doc
+                    .active_sheet_id
+                    .clone()
+                    .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen) || doc.result_sheet(id).is_some_and(|rs| !rs.is_imported()));
+                if let Some(sheet_id) = target_sheet {
+                    let preferred_col = app.shell.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col);
+                    app.egui_views.app_modals.decimal_format_popover =
+                        crate::egui_shell::app_modals::build_decimal_format_popover(doc, &sheet_id, preferred_col, anchor_rect);
+                }
+            }
+        }
+        UiIntent::ToggleInsertColRowsPopover { anchor_rect } => {
+            if app.egui_views.app_modals.insert_col_rows_popover.is_some() {
+                app.egui_views.app_modals.insert_col_rows_popover = None;
+            } else if crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+                let popover = {
+                    let doc = app.session.document();
+                    doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen)).and_then(|sheet_id| {
+                        let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
+                        let at_row = active_cell.map(|c| c.row).or_else(|| app.shell.grid.active_x_cell_for_sheet(&sheet_id).map(|(r, _)| r));
+                        let at_col = active_cell.map(|c| c.col);
+                        crate::egui_shell::app_modals::build_insert_col_or_rows_popover(doc, &sheet_id, false, at_row, at_col, anchor_rect)
+                    })
+                };
+                app.egui_views.app_modals.insert_col_rows_popover = popover;
+            }
         }
         UiIntent::ExecuteFindReplace { replace_all, find_query, replace_with, match_case, match_entire_cell } => {
             return find_replace::apply_find_replace_on_active_sheet(app, replace_all, &find_query, &replace_with, match_case, match_entire_cell);

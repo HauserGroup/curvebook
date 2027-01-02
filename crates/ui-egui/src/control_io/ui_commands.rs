@@ -154,7 +154,6 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<(Option<&'st
         "ui.select.column" => Some((Some(&["sheet_id", "sheetId", "col", "column", "subcol"]), table_and_graph::dispatch_ui_select_column)),
         "ui.select.xColumn" => Some((Some(SHEET_ID_KEYS), table_and_graph::dispatch_ui_select_x_column)),
         "ui.select.excludedCells" => Some((Some(SHEET_ID_KEYS), table_and_graph::dispatch_ui_select_excluded_cells)),
-        "ui.sheet.reorder.open" => Some((Some(&[]), |app, _| Ok(sheet_dialogs::dispatch_ui_sheet_reorder_open(app)))),
         "ui.sheet.rename.open" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_sheet_rename_open(app, p)))),
         "ui.table.decimalFormat.open" => {
             Some((Some(&["sheet_id", "sheetId", "col"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_decimal_format_open(app, p))))

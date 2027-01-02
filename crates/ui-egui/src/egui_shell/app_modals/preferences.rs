@@ -61,6 +61,7 @@ pub(super) fn render_preferences_modal(
             state.preferences.shortcut_capture_armed = false;
         } else {
             state.preferences.shortcut_capture_armed = false;
+            state.preferences.shortcut_search_focus_requested = false;
             intents.push(UiIntent::ClosePreferences { save: false });
         }
     }
@@ -84,7 +85,7 @@ pub(super) fn render_preferences_modal(
 
     let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
     let body_max_h = (max_h - 118.0 - footer_h).max(110.0);
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -109,8 +110,16 @@ pub(super) fn render_preferences_modal(
                     let wid = format!("edit.tab.prefs.{}", cat.slug());
                     let selected = state.preferences.active_category == cat;
                     if FormCtx::modal(ui, tokens, meta).modal_tab(&wid, cat_lbl, selected).clicked() {
+                        let switched = state.preferences.active_category != cat;
                         state.preferences.active_category = cat;
                         state.preferences.shortcut_capture_armed = false;
+                        if cat == PreferencesCategory::KeyboardShortcuts {
+                            if switched {
+                                state.preferences.shortcut_search_focus_requested = true;
+                            }
+                        } else {
+                            state.preferences.shortcut_search_focus_requested = false;
+                        }
                     }
                 }
             });
@@ -156,6 +165,7 @@ pub(super) fn render_preferences_modal(
                     .clicked()
                     {
                         state.preferences.shortcut_capture_armed = false;
+                        state.preferences.shortcut_search_focus_requested = false;
                         intents.push(UiIntent::ClosePreferences { save: false });
                     }
                     if app_button(
@@ -175,6 +185,7 @@ pub(super) fn render_preferences_modal(
                     .clicked()
                     {
                         state.preferences.shortcut_capture_armed = false;
+                        state.preferences.shortcut_search_focus_requested = false;
                         intents.push(UiIntent::UpdatePreferencesDraft(Box::new(state.preferences.clone())));
                         intents.push(UiIntent::ClosePreferences { save: true });
                     }
@@ -185,11 +196,30 @@ pub(super) fn render_preferences_modal(
 
     if !captured_this_frame && !state.preferences.shortcut_capture_armed && enter_guard.consume_submit_enter(ctx, true) {
         state.preferences.shortcut_capture_armed = false;
+        state.preferences.shortcut_search_focus_requested = false;
         intents.push(UiIntent::UpdatePreferencesDraft(Box::new(state.preferences.clone())));
         intents.push(UiIntent::ClosePreferences { save: true });
+    } else if out.backdrop_clicked
+        && !state.preferences.shortcut_capture_armed
+        && !egui::Popup::is_any_open(ctx)
+        && state.preferences.shortcut_combo_draft.is_empty()
+        && state.preferences.staged_shortcuts.as_ref().is_none_or(|staged| *staged == app.shortcuts)
+        && state.preferences.initial_snapshot.as_ref().is_some_and(|snap| {
+            snap.locale == app.locale
+                && snap.theme_mode == app.theme.mode
+                && (snap.ui_scale - app.theme.ui_scale).abs() <= 1e-4
+                && snap.nesting_mode == app.nav.nesting_mode
+                && snap.preview_filter == app.preview_filter
+                && snap.compact_toolbar == app.compact_toolbar
+                && snap.alt_selects_menu_bar == app.alt_selects_menu_bar
+        })
+    {
+        state.preferences.shortcut_capture_armed = false;
+        state.preferences.shortcut_search_focus_requested = false;
+        intents.push(UiIntent::ClosePreferences { save: false });
     }
 
-    capture
+    out.capture
 }
 
 fn render_prefs_general(
@@ -713,5 +743,109 @@ mod tests {
             linux_out.textures_delta.clear();
             assert!(linux_meta.entries.is_empty());
         }
+    }
+
+    #[test]
+    fn preferences_shortcuts_search_auto_focuses_on_open_and_tab_switch() {
+        let app = UiApp::new();
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        // 1. Opening directly to KeyboardShortcuts focuses prefs.shortcuts.search.
+        state.open_preferences(&app.shortcuts, Some(PreferencesCategory::KeyboardShortcuts));
+        assert!(state.preferences.shortcut_search_focus_requested);
+        let mut meta0 = FrameInspectMeta::default();
+        let mut intents0 = PendingUiIntents::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut intents0);
+        });
+        out0.textures_delta.clear();
+        let search_id = meta0.entries.iter().find(|e| e.widget_id == "prefs.shortcuts.search").expect("shortcuts search input").egui_id;
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id), "prefs.shortcuts.search must auto-focus on direct open");
+        assert!(!state.preferences.shortcut_search_focus_requested, "focus flag must clear after non-discarded pass");
+        assert!(intents0.intents().is_empty(), "auto-focusing prefs.shortcuts.search must emit zero mutations");
+
+        // 2. Reopening with category=None while remembered category is KeyboardShortcuts also focuses prefs.shortcuts.search.
+        ctx.memory_mut(|m| m.surrender_focus(search_id));
+        state.close_all();
+        assert!(!state.preferences.shortcut_search_focus_requested);
+        state.open_preferences(&app.shortcuts, None);
+        assert_eq!(state.preferences.active_category, PreferencesCategory::KeyboardShortcuts);
+        assert!(state.preferences.shortcut_search_focus_requested);
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out1.textures_delta.clear();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id), "prefs.shortcuts.search must auto-focus on remembered-tab reopen");
+        assert!(!state.preferences.shortcut_search_focus_requested);
+
+        // 3. Opening on General does NOT set shortcut_search_focus_requested, and switching to KeyboardShortcuts tab focuses it.
+        ctx.memory_mut(|m| m.surrender_focus(search_id));
+        state.close_all();
+        state.open_preferences(&app.shortcuts, Some(PreferencesCategory::General));
+        assert!(!state.preferences.shortcut_search_focus_requested);
+        let mut meta2 = FrameInspectMeta::default();
+        let mut out2 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta2, &mut PendingUiIntents::default());
+        });
+        out2.textures_delta.clear();
+        let tab_rect =
+            meta2.entries.iter().find(|e| e.widget_id == "edit.tab.prefs.keyboard_shortcuts").expect("Keyboard Shortcuts tab").clipped_rect;
+        let click_pos = tab_rect.center();
+
+        let mut click_intents = PendingUiIntents::default();
+        let mut out_press = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut click_intents);
+            },
+        );
+        out_press.textures_delta.clear();
+
+        let mut meta3 = FrameInspectMeta::default();
+        let mut out_release = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta3, &mut click_intents);
+            },
+        );
+        out_release.textures_delta.clear();
+        assert_eq!(state.preferences.active_category, PreferencesCategory::KeyboardShortcuts);
+        let search_id_after_tab =
+            meta3.entries.iter().find(|e| e.widget_id == "prefs.shortcuts.search").expect("shortcuts search after tab switch").egui_id;
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(search_id_after_tab),
+            "switching to Keyboard Shortcuts tab must auto-focus prefs.shortcuts.search"
+        );
+        assert!(!state.preferences.shortcut_search_focus_requested);
+        assert!(click_intents.intents().is_empty(), "switching to Keyboard Shortcuts tab must emit zero spec mutations");
     }
 }

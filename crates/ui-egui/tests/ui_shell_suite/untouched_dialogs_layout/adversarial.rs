@@ -906,22 +906,23 @@ fn run_cross_open_workspace_and_partial_checks(
         check_layout_unchanged(doc, driver, "l-b", "CrossOpen FormatImage l-b", failures);
     }
 
-    // 9. DecimalFormat: ds-dec-a (pick Fixed) -> Cancel -> ds-dec-b (mixed) -> OK untouched
+    // 9. DecimalFormat live popover: open on ds-dec-a -> Escape -> open on ds-dec-b (mixed) -> Escape untouched
     {
         let before_a = serde_json::to_value(doc.data_sheet(&SheetId::new("ds-dec-a")).unwrap()).unwrap();
         let before_b = serde_json::to_value(doc.data_sheet(&SheetId::new("ds-dec-b")).unwrap()).unwrap();
         ui_cmd(&mut driver.state_mut().app, "ui.table.decimalFormat.open", json!({ "sheet_id": "ds-dec-a" })).unwrap();
-        let sa = driver.state().app.egui_views.app_modals.shell_action.clone();
-        driver.state_mut().views.app_modals.shell_action = sa;
+        let pop_a = driver.state().app.egui_views.app_modals.decimal_format_popover.clone();
+        driver.state_mut().views.app_modals.decimal_format_popover = pop_a;
         driver.run_settled();
-        collect_err(failures, must_click_modal_widget(driver, "dialog.table.decimal_format.fixed", "CrossOpen DecimalFormat A"));
-        collect_err(failures, click_modal_action(driver, "modal.cancel", "CrossOpen DecimalFormat A Cancel"));
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
 
         ui_cmd(&mut driver.state_mut().app, "ui.table.decimalFormat.open", json!({ "sheet_id": "ds-dec-b" })).unwrap();
-        let sb = driver.state().app.egui_views.app_modals.shell_action.clone();
-        driver.state_mut().views.app_modals.shell_action = sb;
+        let pop_b = driver.state().app.egui_views.app_modals.decimal_format_popover.clone();
+        driver.state_mut().views.app_modals.decimal_format_popover = pop_b;
         driver.run_settled();
-        collect_err(failures, click_modal_action(driver, "modal.ok", "CrossOpen DecimalFormat B OK"));
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
         let after_a = serde_json::to_value(driver.state().app.document().data_sheet(&SheetId::new("ds-dec-a")).unwrap()).unwrap();
         let after_b = serde_json::to_value(driver.state().app.document().data_sheet(&SheetId::new("ds-dec-b")).unwrap()).unwrap();
         collect_err(failures, check_json_identical("CrossOpen DecimalFormat ds-dec-a", &before_a, &after_a));
@@ -1277,4 +1278,58 @@ fn step6_apply_revert_cross_modal_leaks_and_zero_undo_guards() {
     }
 
     assert_zero_failures("step6_apply_revert_cross_modal_leaks_and_zero_undo_guards", &failures);
+}
+
+#[test]
+fn insert_col_rows_popover_toolbar_anchor_toggle_sheet_switch_and_mv_column() {
+    let mut app = UiApp::new();
+    exec_batch(
+        &mut app,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "mv-pop", "kind": "multiple_variables", "cols": 2, "rows": 3, "auto_graph": false })),
+            ("sheet.createData", json!({ "sheet_id": "col-pop", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false })),
+            ("sheet.select", json!({ "sheet_id": "mv-pop" })),
+        ],
+    )
+    .unwrap();
+    app.sync_views();
+    let mut driver = super::make_guard_driver_at(app, 1280.0, 800.0);
+    driver.run_settled();
+
+    // 1. Clicking toolbar Insert button opens popover with captured anchor_rect and NO blocking modal.
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    assert_eq!(driver.state().app.active_modal_kind(), None);
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.as_ref().is_some_and(|p| p.anchor_rect.is_some()));
+
+    // Clicking toolbar Insert button again toggles it closed with zero engine commands.
+    let undo_before = driver.state().app.session().undo_depth();
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before);
+
+    // 2. Active sheet change dismisses the popover automatically.
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_some());
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "col-pop" })).unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+
+    // 3. Switch back to MV table, open popover, switch to Column mode + Categorical role, submit.
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "mv-pop" })).unwrap();
+    driver.run_settled();
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.mode.column").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.role.cat").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.submit").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    let mv = mv_table(&driver.state().app, "mv-pop").unwrap();
+    assert_eq!(mv.variables.len(), 3);
+    assert_eq!(mv.variables[2].role, curvebook_doc::VariableRole::Categorical);
 }

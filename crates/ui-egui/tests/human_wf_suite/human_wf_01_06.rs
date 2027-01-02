@@ -327,7 +327,9 @@ fn wf02_human_normalize_to_result_sheet_chaining_and_log_x() -> TestRes {
     run.select_sheet(&norm_id)?;
     let tx_id = run.run_analyze_entry("transform", "analyze.entry.transform.math")?;
     run.open_cmd_t()?;
+    run.click("edit.transform.x_transform")?;
     run.click("edit.transform.x_transform.log10")?;
+    run.click("edit.transform.y_transform")?;
     run.click("edit.transform.y_transform.none")?;
     run.commit_modal_ok()?;
 

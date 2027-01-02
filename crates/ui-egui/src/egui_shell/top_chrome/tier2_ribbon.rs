@@ -142,6 +142,7 @@ struct RibbonBandFrameCtx<'a> {
     state: &'a mut TopChromeEguiState,
     anchors: &'a mut Tier1Anchors,
     active_dropdown: &'a mut Option<ActiveDropdownState>,
+    insert_popover_open: bool,
     meta: &'a mut FrameInspectMeta,
     intents: &'a mut PendingUiIntents,
 }
@@ -150,12 +151,18 @@ fn render_band_slot(ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>, item: &
     let act = &item.action;
     let normal_dropdown = item.split_trigger.is_none() && !item.dropdown_items.is_empty();
     let indicator = if item.has_dropdown_indicator() { DropdownIndicator::CornerPip } else { DropdownIndicator::None };
+    let is_insert_popover_trigger = act.widget_id == "toolbar.insert_col_or_rows";
+    let is_preflight = act.widget_id == "toolbar.preflight";
     let selected = if item.opens_palette_gallery {
         rcx.state.palette_gallery_open
     } else if item.opens_graph_type_gallery {
         rcx.state.graph_type_gallery_open
     } else if item.opens_split_menu {
         act.active_fill || rcx.state.split_menu_open
+    } else if is_insert_popover_trigger {
+        rcx.insert_popover_open
+    } else if is_preflight {
+        act.active_fill || rcx.state.preflight_popover_open
     } else {
         act.active_fill || (normal_dropdown && rcx.state.open_dropdown_id.as_deref() == Some(act.widget_id.as_str()))
     };
@@ -206,8 +213,32 @@ fn render_band_slot(ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>, item: &
         return;
     }
 
+    if is_insert_popover_trigger {
+        if clicked {
+            rcx.state.close_all_popups();
+            rcx.intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(resp.rect) });
+        }
+        return;
+    }
+
+    if is_preflight {
+        rcx.anchors.preflight = Some(resp.rect);
+        if clicked {
+            let was_open = rcx.state.preflight_popover_open;
+            rcx.state.close_all_popups();
+            if !was_open {
+                emit_tier2_action_intent(act, rcx.intents);
+            }
+        }
+        return;
+    }
+
     if clicked && !normal_dropdown {
         rcx.state.close_all_popups();
+        if act.widget_id == "toolbar.decimal_format" {
+            rcx.intents.push(UiIntent::ToggleDecimalFormatPopover { anchor_rect: Some(resp.rect) });
+            return;
+        }
         emit_tier2_action_intent(act, rcx.intents);
     }
 
@@ -431,7 +462,7 @@ pub(super) fn render_captioned_toolbar(
     let utilities_title = tr(&app.locale, "menu.help");
     let search_shortcut =
         crate::menus::shortcuts::format_shortcut_for_platform_locale(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"), &app.locale);
-    let search_icon_sz = 14.0_f32;
+    let search_icon_sz = 15.0_f32;
     let search_inner_gap = 4.0_f32;
     let search_pill_pad_x = 12.0_f32;
     let search_shortcut_w =
@@ -559,7 +590,15 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             any_left_or_mid = true;
-            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            let mut band_rcx = RibbonBandFrameCtx {
+                tokens,
+                state,
+                anchors,
+                active_dropdown: &mut active_dropdown,
+                insert_popover_open: ctx_in.live.insert_popover_open,
+                meta,
+                intents,
+            };
             render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
@@ -576,7 +615,15 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             any_left_or_mid = true;
-            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            let mut band_rcx = RibbonBandFrameCtx {
+                tokens,
+                state,
+                anchors,
+                active_dropdown: &mut active_dropdown,
+                insert_popover_open: ctx_in.live.insert_popover_open,
+                meta,
+                intents,
+            };
             render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
@@ -658,7 +705,15 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             rendered_right = true;
-            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            let mut band_rcx = RibbonBandFrameCtx {
+                tokens,
+                state,
+                anchors,
+                active_dropdown: &mut active_dropdown,
+                insert_popover_open: ctx_in.live.insert_popover_open,
+                meta,
+                intents,
+            };
             render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
@@ -827,28 +882,73 @@ fn render_trailing_utilities_section(
                 tokens.text_muted
             };
             let icon_sz = search_icon_sz;
-            let shortcut_font_pt = m.font_ui_small_pt;
-            let text_galley = ui.painter().layout_no_wrap(search_shortcut.to_owned(), FontId::proportional(shortcut_font_pt), text_fg);
             let inner_gap = search_inner_gap;
-            let content_w = icon_sz + inner_gap + text_galley.size().x;
-            let start_x = pill_rect.center().x - content_w * 0.5;
+            let search_title = tr(&app.locale, "toolbar.palette");
             let clip = ui.painter().with_clip_rect(pill_rect.shrink2(Vec2::new(3.0, 1.0)));
             let icon_pal = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
-            paint_icon_with_palette_at(
-                &clip,
-                Pos2::new(start_x + icon_sz * 0.5, pill_rect.center().y),
-                icon_sz,
-                IconId::MagnifyingGlass,
-                IconWeight::Toolbar,
-                icon_pal,
-            );
-            let text_pos = Pos2::new(
-                start_x + icon_sz + inner_gap,
-                crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), pill_rect, &text_galley),
-            );
-            clip.galley(text_pos, text_galley, text_fg);
 
-            let search_title = tr(&app.locale, "toolbar.palette");
+            let keycap_galley = ui.painter().layout_no_wrap(search_shortcut.to_owned(), FontId::proportional(m.font_ui_small_pt), text_fg);
+            let keycap_pad_x = 5.0_f32;
+            let keycap_pad_y = 2.0_f32;
+            let keycap_w = keycap_galley.size().x + keycap_pad_x * 2.0;
+            let keycap_h = (keycap_galley.size().y + keycap_pad_y * 2.0).min((pill_rect.height() - 4.0).max(14.0));
+            let label_galley = ui.painter().layout_no_wrap(search_title.to_owned(), FontId::proportional(m.font_ui_body_pt), text_fg);
+            let pad_left = 8.0_f32;
+            let pad_right = 6.0_f32;
+            let min_gap = 6.0_f32;
+
+            if pad_left + icon_sz + inner_gap + label_galley.size().x + min_gap + keycap_w + pad_right <= pill_rect.width() {
+                let start_x = pill_rect.left() + pad_left;
+                paint_icon_with_palette_at(
+                    &clip,
+                    Pos2::new(start_x + icon_sz * 0.5, pill_rect.center().y),
+                    icon_sz,
+                    IconId::MagnifyingGlass,
+                    IconWeight::Toolbar,
+                    icon_pal,
+                );
+                let label_pos = Pos2::new(
+                    start_x + icon_sz + inner_gap,
+                    crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), pill_rect, &label_galley),
+                );
+                clip.galley(label_pos, label_galley, text_fg);
+
+                let keycap_rect = Rect::from_min_size(
+                    Pos2::new(pill_rect.right() - pad_right - keycap_w, pill_rect.center().y - keycap_h * 0.5),
+                    Vec2::new(keycap_w, keycap_h),
+                );
+                paint_rect_snapped(
+                    &clip,
+                    keycap_rect,
+                    CornerRadius::same(m.radius_sm),
+                    tokens.surface_recessed,
+                    Stroke::new(m.stroke_thin_pt, tokens.divider),
+                    StrokeKind::Inside,
+                );
+                let kc_pos = Pos2::new(
+                    keycap_rect.center().x - keycap_galley.size().x * 0.5,
+                    crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), keycap_rect, &keycap_galley),
+                );
+                clip.galley(kc_pos, keycap_galley, text_fg);
+            } else {
+                let text_galley = ui.painter().layout_no_wrap(search_shortcut.to_owned(), FontId::proportional(m.font_ui_body_pt), text_fg);
+                let content_w = icon_sz + inner_gap + text_galley.size().x;
+                let start_x = pill_rect.center().x - content_w * 0.5;
+                paint_icon_with_palette_at(
+                    &clip,
+                    Pos2::new(start_x + icon_sz * 0.5, pill_rect.center().y),
+                    icon_sz,
+                    IconId::MagnifyingGlass,
+                    IconWeight::Toolbar,
+                    icon_pal,
+                );
+                let text_pos = Pos2::new(
+                    start_x + icon_sz + inner_gap,
+                    crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), pill_rect, &text_galley),
+                );
+                clip.galley(text_pos, text_galley, text_fg);
+            }
+
             let ak_lbl = format!("{search_title} ({search_shortcut})");
             pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
             let pill_resp = show_tooltip(

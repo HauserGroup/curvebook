@@ -341,7 +341,6 @@ pub(super) fn render_split_band_button(
     );
     if any_hov && !selected && !trig_open {
         outer_bg = tokens.toolbar_hover_bg().linear_multiply(0.55);
-        outer_stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
     } else {
         outer_bg = toolbar_ghost_bg(tokens, outer_bg);
     }

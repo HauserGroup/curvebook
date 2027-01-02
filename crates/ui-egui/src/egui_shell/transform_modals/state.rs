@@ -103,7 +103,6 @@ pub struct TransformValuesDraft {
     pub pharmacology_seeded_x: bool,
     pub standalone_pharmacology_preset: Option<PharmacologyTransformPreset>,
     pub hook_picker_open: bool,
-    pub y_more_open: bool,
 }
 
 impl Default for TransformValuesDraft {
@@ -121,7 +120,6 @@ impl Default for TransformValuesDraft {
             pharmacology_seeded_x: false,
             standalone_pharmacology_preset: None,
             hook_picker_open: false,
-            y_more_open: false,
         }
     }
 }

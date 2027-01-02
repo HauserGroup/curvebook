@@ -649,6 +649,7 @@ Treated\t10.0\tS8\t100.0\t180.0\t270.0";
     run.select_sheet(&sel_id)?;
     let math_id = run.run_analyze_entry("log", "analyze.entry.transform.math")?;
     run.open_cmd_t()?;
+    run.click("edit.transform.y_transform")?;
     run.click("edit.transform.y_transform.log10")?;
     run.commit_modal_ok()?;
     ensure(

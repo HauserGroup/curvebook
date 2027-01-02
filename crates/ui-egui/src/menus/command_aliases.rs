@@ -234,7 +234,6 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "ui.select.xColumn", aliases: &["select X", "select time column", "X column", "elapsed time"] },
     CommandAliasSpec { command_id: "ui.select.excludedCells", aliases: &["select excluded", "find excluded", "outliers", "masked cells"] },
     CommandAliasSpec { command_id: "ui.sheet.rename.open", aliases: &["rename", "change title"] },
-    CommandAliasSpec { command_id: "ui.sheet.reorder.open", aliases: &["move sheet", "sort sheets", "arrange navigator"] },
     CommandAliasSpec { command_id: "table.paste", aliases: &["paste special", "clipboard import", "paste values"] },
     CommandAliasSpec { command_id: "table.pasteTranspose", aliases: &["transpose paste", "swap rows columns paste"] },
     CommandAliasSpec { command_id: "table.pasteLink", aliases: &["live link", "linked cells", "paste reference"] },

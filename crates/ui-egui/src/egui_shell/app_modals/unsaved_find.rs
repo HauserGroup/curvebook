@@ -34,7 +34,7 @@ pub(super) fn render_unsaved_modal(
     }
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -160,7 +160,7 @@ pub(super) fn render_unsaved_modal(
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
     }
 
-    capture
+    out.capture
 }
 
 // ============================================================================
@@ -190,7 +190,7 @@ pub(super) fn render_write_conflict_modal(
 
     let allow_overwrite = prompt.kind == WriteConflictKind::ExternalModification;
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -306,7 +306,7 @@ pub(super) fn render_write_conflict_modal(
         intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::SaveAs });
     }
 
-    capture
+    out.capture
 }
 
 // ============================================================================
@@ -439,7 +439,7 @@ pub(super) fn render_find_replace_modal(
 
     let mut enter_in_query = false;
     let mut shift_enter_in_query = false;
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -645,7 +645,13 @@ pub(super) fn render_find_replace_modal(
                 match_entire_cell: state.find_replace.match_entire_cell,
             });
         }
+    } else if out.backdrop_clicked
+        && state.find_replace.find_query.is_empty()
+        && state.find_replace.replace_with.is_empty()
+        && !egui::Popup::is_any_open(ctx)
+    {
+        intents.push(UiIntent::CloseFindReplace);
     }
 
-    capture
+    out.capture
 }

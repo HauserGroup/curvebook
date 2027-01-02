@@ -504,7 +504,6 @@ fn expand_known_collapsed_disclosures(driver: &mut EguiHumanPathDriver<'_, Shell
     let target_wids: &[&str] = match active_tab_wid {
         Some("fit.tab.weight") => &["fit.weight.advanced_toggle"],
         Some("fit.tab.output") => &["fit.output.advanced_toggle"],
-        Some("edit.transform.mode.standard") | Some("edit.transform.mode.pharmacology") => &["edit.transform.y_more_toggle"],
         _ => return,
     };
     for &wid in target_wids {

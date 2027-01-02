@@ -694,8 +694,9 @@ fn build_data_structured_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDe
         true,
         false,
     );
-    let decimal_btn =
-        b.ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false);
+    let decimal_btn = b
+        .ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false)
+        .with_active_fill(ctx.live.decimal_format_popover_open);
 
     let convert_btn = b.ui_act(
         "toolbar.convert_archetype",
@@ -733,8 +734,9 @@ fn build_data_mv_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         true,
         false,
     );
-    let decimal_btn =
-        b.ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false);
+    let decimal_btn = b
+        .ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false)
+        .with_active_fill(ctx.live.decimal_format_popover_open);
     let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, tr(locale, "toolbar.points"), "ui.formatPoints.open", true, false);
     let change_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Change,
@@ -844,8 +846,9 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         "sheet.extractResultTab",
         EngActOpts::new(stage_visible && on_result_sheet, json!({ "result_sheet_id": rs_id.as_ref().map_or("", SheetId::as_str) })),
     );
-    let decimal_btn =
-        b.ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false);
+    let decimal_btn = b
+        .ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false)
+        .with_active_fill(ctx.live.decimal_format_popover_open);
     let is_clustering = rs_id
         .as_ref()
         .and_then(|id| doc.result_sheet(id))
