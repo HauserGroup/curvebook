@@ -138,6 +138,12 @@ pub struct CenterStageEguiState {
     pub reopen_rollup_armed: bool,
     /// Whether the user explicitly dismissed the project reopen rollup banner in this session (`R36.10`).
     pub reopen_rollup_dismissed: bool,
+    /// Armed when a `.prism`/`.pzfx` open crosses `external_default_handler_tip_at_open`.
+    pub external_default_handler_tip_armed: bool,
+    /// Persisted count of `.prism`/`.pzfx` files opened in CurveBook (saturating).
+    pub external_scientific_open_count: u32,
+    /// Open count at which the default-handler tip may next appear (`None` = permanently dismissed; default `Some(2)`).
+    pub external_default_handler_tip_at_open: Option<u32>,
     /// Active drag state for a `FloatingNote` header move gesture.
     pub active_floating_note_drag: Option<(SheetId, usize)>,
     /// Most recent resolved [`CenterStageMode`] across settled frames.
@@ -236,6 +242,9 @@ impl Default for CenterStageEguiState {
             dismissed_banner_keys: Vec::new(),
             reopen_rollup_armed: false,
             reopen_rollup_dismissed: false,
+            external_default_handler_tip_armed: false,
+            external_scientific_open_count: 0,
+            external_default_handler_tip_at_open: Some(2),
             active_floating_note_drag: None,
             last_active_mode: CenterStageMode::default(),
             focused_split_pane: SplitPaneSlot::Primary,

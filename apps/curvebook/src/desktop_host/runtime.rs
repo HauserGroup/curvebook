@@ -1131,6 +1131,7 @@ impl DesktopHostRuntime {
         if dst.recent_items() != src.recent_items() {
             dst.set_recent_items(src.recent_items().clone());
         }
+        super::types::sync_external_default_handler_prefs(dst, src);
         for spec in curvebook_ui_egui::BOOL_PREF_SPECS {
             let val = (spec.get)(src);
             if (spec.get)(dst) != val {
