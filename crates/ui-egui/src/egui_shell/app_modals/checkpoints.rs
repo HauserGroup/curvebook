@@ -36,7 +36,7 @@ pub(super) fn render_checkpoints_modal(
     let doc = app.document();
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -266,9 +266,11 @@ pub(super) fn render_checkpoints_modal(
         state.checkpoint_focus_requested = false;
         state.checkpoint_was_open = false;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    } else if state.checkpoint_pending_restore_id.is_none() {
+        let _ = crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
     }
 
-    capture
+    out.capture
 }
 
 #[cfg(test)]

@@ -167,7 +167,7 @@ pub fn render_import_data_preview_modal(
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let mut shared = PreviewModalShared { app, ui_state, st, dirty: false, snapshot, tokens, locale, body_w, intents };
 
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -208,9 +208,16 @@ pub fn render_import_data_preview_modal(
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         shared.intents.push(UiIntent::CommitImportDataPreview);
+    } else if !shared.dirty
+        && shared.ui_state.numeric_errors.is_empty()
+        && crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, shared.intents)
+    {
+        shared.ui_state.initialized_for_open = false;
+        shared.ui_state.cached_snapshot = None;
+        shared.ui_state.numeric_errors.clear();
     }
 
-    capture
+    out.capture
 }
 
 fn render_source_bar(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewModalShared<'_>) {

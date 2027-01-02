@@ -78,6 +78,7 @@ pub fn render_hook_constant_modal(
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.constant_hook_picker", tr(locale, "w6.view.modal.hook_constant"), 640.0, 520.0)
+            .with_auto_height()
             .with_banner(Some(&target_desc), "hook.target_banner")
             .with_footer_reserve(40.0),
         |ui, state, meta, intents| {

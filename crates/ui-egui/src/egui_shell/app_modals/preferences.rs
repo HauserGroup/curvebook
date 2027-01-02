@@ -85,7 +85,7 @@ pub(super) fn render_preferences_modal(
 
     let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
     let body_max_h = (max_h - 118.0 - footer_h).max(110.0);
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -199,9 +199,25 @@ pub(super) fn render_preferences_modal(
         state.preferences.shortcut_search_focus_requested = false;
         intents.push(UiIntent::UpdatePreferencesDraft(Box::new(state.preferences.clone())));
         intents.push(UiIntent::ClosePreferences { save: true });
+    } else if out.backdrop_clicked
+        && !state.preferences.shortcut_capture_armed
+        && !egui::Popup::is_any_open(ctx)
+        && state.preferences.shortcut_combo_draft.is_empty()
+        && state.preferences.staged_shortcuts.as_ref().is_none_or(|staged| *staged == app.shortcuts)
+        && state.preferences.initial_snapshot.as_ref().is_some_and(|snap| {
+            snap.locale == app.locale
+                && snap.theme_mode == app.theme.mode
+                && (snap.ui_scale - app.theme.ui_scale).abs() <= 1e-4
+                && snap.nesting_mode == app.nav.nesting_mode
+                && snap.preview_filter == app.preview_filter
+                && snap.compact_toolbar == app.compact_toolbar
+                && snap.alt_selects_menu_bar == app.alt_selects_menu_bar
+        })
+    {
+        intents.push(UiIntent::ClosePreferences { save: false });
     }
 
-    capture
+    out.capture
 }
 
 fn render_prefs_general(

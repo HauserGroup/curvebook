@@ -798,18 +798,18 @@ pub fn show_scrolled_modal<S, H, B, F>(
     header_extra: H,
     body_fn: B,
     footer_fn: F,
-) -> ModalCaptureReport
+) -> ModalShellOutcome
 where
     H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
     let tokens = cfg.tokens;
-    show_scrolled_modal_inner(ModalFrameCtx { ctx, tokens, meta }, cfg, None, shared, header_extra, body_fn, footer_fn).0
+    show_scrolled_modal_inner(ModalFrameCtx { ctx, tokens, meta }, cfg, None, shared, header_extra, body_fn, footer_fn)
 }
 
 /// Variant of [`show_scrolled_modal`] that renders the standard top-right `×` dismiss icon button
-/// alongside the modal title and returns `(ModalCaptureReport, close_clicked)`.
+/// alongside the modal title and returns [`ModalShellOutcome`] (`capture`, `close_x_clicked`, `backdrop_clicked`).
 pub fn show_scrolled_modal_with_close<S, H, B, F>(
     frame: ModalFrameCtx<'_>,
     cfg: ScrolledModalCfg<'_>,
@@ -818,7 +818,7 @@ pub fn show_scrolled_modal_with_close<S, H, B, F>(
     header_extra: H,
     body_fn: B,
     footer_fn: F,
-) -> (ModalCaptureReport, bool)
+) -> ModalShellOutcome
 where
     H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
@@ -835,7 +835,7 @@ fn show_scrolled_modal_inner<S, H, B, F>(
     header_extra: H,
     body_fn: B,
     footer_fn: F,
-) -> (ModalCaptureReport, bool)
+) -> ModalShellOutcome
 where
     H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
@@ -860,7 +860,7 @@ where
 
     let tokens = frame.tokens;
     let footer_sep = cfg.footer_separator;
-    let out = show_modal_shell(
+    show_modal_shell(
         frame,
         spec,
         shared,
@@ -882,8 +882,7 @@ where
             }
             footer_fn(ui, meta, shared);
         },
-    );
-    (out.capture, out.close_x_clicked)
+    )
 }
 
 /// Configuration for [`link_button`] (canonical borderless clickable text link, `R20.14`).

@@ -65,13 +65,14 @@ struct OfficeExportModalSpec<'a, P: FnOnce() -> Value> {
 /// when there is one, so same-frame edits are not lost (`CB-1057`).
 fn render_office_export_modal(
     ctx: &Context,
-    locale: &str,
+    app: &UiApp,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
     spec: OfficeExportModalSpec<'_, impl FnOnce() -> Value>,
     render_body: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut PendingUiIntents, f32) -> Option<Value>,
 ) -> ModalCaptureReport {
+    let locale = normalize_locale(&app.locale);
     let (inner_w, max_h, body_w) = modal_bounds(ctx, spec.width_pt);
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
@@ -83,7 +84,7 @@ fn render_office_export_modal(
     let mut edited_params: Option<Value> = None;
     let mut export_requested = false;
 
-    let capture = show_scrolled_modal(
+    let out = show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -160,9 +161,11 @@ fn render_office_export_modal(
         let params = edited_params.unwrap_or_else(spec.current_params);
         intents.push_engine(spec.export_command_id, params);
         intents.push(UiIntent::CloseAllModals);
+    } else if edited_params.is_none() {
+        let _ = crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
     }
 
-    capture
+    out.capture
 }
 
 // ============================================================================
@@ -182,7 +185,7 @@ pub(super) fn render_export_pptx_modal(
 
     render_office_export_modal(
         ctx,
-        locale,
+        app,
         tokens,
         meta,
         intents,
@@ -285,7 +288,7 @@ pub(super) fn render_export_docx_modal(
 
     let capture = render_office_export_modal(
         ctx,
-        locale,
+        app,
         tokens,
         meta,
         intents,

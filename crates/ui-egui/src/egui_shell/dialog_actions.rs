@@ -66,6 +66,9 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
         if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) {
             super::import_wizard::reset_import_reshape_session(&mut app.egui_views.import_wizard);
         }
+        if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview) {
+            app.grid.import.column_roles.clear();
+        }
         reset_analysis_modal_drafts(app);
         close_active_modal(app);
         return Ok(json!({ "action": "cancel", "closed": true, "previous_dialog": prev }));
