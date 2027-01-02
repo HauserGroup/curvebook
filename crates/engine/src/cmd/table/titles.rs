@@ -895,10 +895,12 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             for gs in &mut doc.graph_sheets {
                 if let Some(caption) = &mut gs.spec.caption {
                     for (col, new_title) in &col_renames {
-                        let plotted_idx =
-                            if gs.spec.series.is_empty() { Some(*col) } else { gs.spec.series.iter().position(|s| s.data_set_index == *col) };
-                        if let Some(g_idx) = plotted_idx {
-                            caption.rename_group_label(id, g_idx, new_title);
+                        // Captions number the plotted columns in table order, whatever the series order.
+                        let plotted: BTreeSet<usize> = gs.spec.series.iter().map(|s| s.data_set_index).collect();
+                        if plotted.is_empty() {
+                            caption.rename_group_label(id, *col, new_title);
+                        } else if plotted.contains(col) {
+                            caption.rename_group_label(id, plotted.range(..*col).count(), new_title);
                         }
                     }
                 }

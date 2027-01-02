@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use curvebook_doc::{
     AnalysisKind, AxisScale, BaselineKind, BaselineOperation, Cell, CountingUnit, DataSheet, GraphSheet, MembershipResultState, MultiplicityMethod,
-    NormalizeAnchor, ProjectDocument, ResolvedMembership, ResultSheet, SheetId, TableArchetype, TransformAnalysisSpec, table_is_summary_only,
+    NormalizeAnchor, ProjectDocument, ResolvedMembership, ResultSheet, SheetId, SubcolumnMode, TableArchetype, TransformAnalysisSpec,
 };
 use curvebook_math::format_exact_float;
 
@@ -25,8 +25,44 @@ pub struct GroupSampleCount {
     pub count: usize,
     /// Counting unit for `count`.
     pub counting_unit: CountingUnit,
-    /// `true` when the underlying table stores pre-summarized entries rather than raw replicates.
+    /// `true` when `count` is a number of pre-summarized entries because the table records no
+    /// sample size for them.
     pub summary_only: bool,
+}
+
+impl GroupSampleCount {
+    /// Count the observations behind one data set, never the cells that store its summary.
+    ///
+    /// `[mean, SD, N]` rows contribute their recorded `N`. When any row lacks a usable `N`, only the
+    /// number of entries is known.
+    fn from_rows<'a>(label: String, mode: SubcolumnMode, raw_unit: CountingUnit, rows: impl Iterator<Item = &'a [Cell]>) -> Self {
+        if !mode.is_pre_summarized() {
+            let count = rows.flatten().filter(|c| c.active_number().is_some()).count();
+            return Self { label, count, counting_unit: raw_unit, summary_only: false };
+        }
+        let mut entries = 0_usize;
+        let mut recorded_n = mode.supports_parametric_moments().then_some(0_usize);
+        for row in rows.filter(|row| row.first().and_then(Cell::active_number).is_some()) {
+            entries += 1;
+            let n = row.get(2).and_then(Cell::active_number).filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n <= f64::from(u32::MAX));
+            recorded_n = recorded_n.zip(n).map(|(sum, n)| sum.saturating_add(n as usize));
+        }
+        match recorded_n {
+            Some(count) if entries > 0 => Self { label, count, counting_unit: raw_unit, summary_only: false },
+            _ => Self { label, count: entries, counting_unit: CountingUnit::SummaryValues, summary_only: true },
+        }
+    }
+
+    /// Group label with its count, as shown in captions.
+    #[must_use]
+    pub fn render_english(&self) -> String {
+        if self.summary_only {
+            let noun = if self.count == 1 { "entry" } else { "entries" };
+            format!("{} ({} summary {noun}, n not recorded)", self.label, self.count)
+        } else {
+            format!("{} (n = {})", self.label, self.count)
+        }
+    }
 }
 
 /// Provenance describing whether values were normalised before analysis, for display only, or not
@@ -121,7 +157,75 @@ pub struct FigureCaptionFacts {
     pub clauses: Vec<CaptionClause>,
 }
 
+/// One factual clause under the stable key that saved captions, the caption editor and exports use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyedCaptionClause<'a> {
+    /// Key unique within the figure.
+    pub key: String,
+    /// The clause the key addresses.
+    pub clause: &'a CaptionClause,
+    /// Position and count of the one group addressed inside [`CaptionClause::GroupCounts`].
+    pub group: Option<(usize, &'a GroupSampleCount)>,
+    /// Current English wording.
+    pub rendered_english: String,
+    /// `true` when a caption must keep the clause.
+    pub required_qualification: bool,
+}
+
 impl FigureCaptionFacts {
+    /// List the clauses of `graph` by key, splitting group counts into one entry per group.
+    ///
+    /// A repeated key, as from series that share a title, ends in ` (2)`, ` (3)` and so on, because
+    /// saved captions need unique keys.
+    #[must_use]
+    pub fn keyed_clauses(&self, graph: &GraphSheet) -> Vec<KeyedCaptionClause<'_>> {
+        let primary_id = &graph.spec.primary_source_sheet_id;
+        let mut keyed = Vec::with_capacity(self.clauses.len());
+        let mut used = HashSet::new();
+        for clause in &self.clauses {
+            let (key, required_qualification) = match clause {
+                CaptionClause::GroupCounts { groups, .. } => {
+                    keyed.extend(groups.iter().enumerate().map(|(idx, g)| KeyedCaptionClause {
+                        key: format!("group_count:{idx}"),
+                        clause,
+                        group: Some((idx, g)),
+                        rendered_english: g.render_english(),
+                        required_qualification: false,
+                    }));
+                    continue;
+                }
+                CaptionClause::Normalization(NormalizationProvenance::None) => continue,
+                CaptionClause::FigureTitle { .. } => (String::from("figure_title"), false),
+                CaptionClause::AxisScaleNotice { axis, scale, .. } => (format!("axis_scale:{axis}"), *scale != AxisScale::Linear),
+                CaptionClause::UnitUnknown { axis } => (format!("unit_unknown:{axis}"), false),
+                CaptionClause::SelectionRule { .. } => (format!("selection_rule:{primary_id}"), false),
+                CaptionClause::ExecutedAdjustment { .. } => (format!("adjustment:{primary_id}"), true),
+                CaptionClause::Normalization(_) => (format!("normalization:{primary_id}"), true),
+                CaptionClause::FitMembership { result_sheet_id, .. } => (format!("fit_membership:{result_sheet_id}"), false),
+                CaptionClause::StaleResultNotice { result_sheet_id, .. } => (format!("stale_notice:{result_sheet_id}"), true),
+                CaptionClause::DisplayAccounting { series_label, layer, .. } => {
+                    let layer = match layer {
+                        DisplayLayerKind::ActivePoints => "active",
+                        DisplayLayerKind::ExcludedPoints => "excluded",
+                    };
+                    (format!("display_accounting:{series_label}:{layer}"), false)
+                }
+                CaptionClause::DispersionRule { .. } => (format!("dispersion_rule:{primary_id}"), true),
+                CaptionClause::OmissionReconciliation { .. } => (format!("reconciliation:{primary_id}"), false),
+                CaptionClause::NestedSummary { .. } => (format!("nested_summary:{primary_id}"), true),
+            };
+            let base = key;
+            let mut key = base.clone();
+            let mut copy = 2_usize;
+            while !used.insert(key.clone()) {
+                key = format!("{base} ({copy})");
+                copy = copy.saturating_add(1);
+            }
+            keyed.push(KeyedCaptionClause { key, clause, group: None, rendered_english: render_clause_english(clause), required_qualification });
+        }
+        keyed
+    }
+
     /// Resolve factual caption clauses from `graph`, its compiled `scene`, and `doc`.
     ///
     /// Both `scene` and `doc` must come from the same revision so display accounting and fit
@@ -363,17 +467,7 @@ pub fn render_clause_english(clause: &CaptionClause) -> String {
         }
         CaptionClause::UnitUnknown { axis } => format!("{axis}-axis units are not recorded."),
         CaptionClause::GroupCounts { groups, unequal } => {
-            let parts: Vec<String> =
-                groups
-                    .iter()
-                    .map(|g| {
-                        if g.summary_only {
-                            format!("{} (n = {} summary entries)", g.label, g.count)
-                        } else {
-                            format!("{} (n = {})", g.label, g.count)
-                        }
-                    })
-                    .collect();
+            let parts: Vec<String> = groups.iter().map(GroupSampleCount::render_english).collect();
             if *unequal { format!("Group sizes (unequal): {}.", parts.join(", ")) } else { format!("Group sizes: {}.", parts.join(", ")) }
         }
         CaptionClause::SelectionRule { label } => format!("Selection rule: {label}."),
@@ -575,26 +669,15 @@ fn axis_title_has_unit(title: &str) -> bool {
 fn collect_group_sample_counts(ds: &DataSheet, graph: &GraphSheet) -> Vec<GroupSampleCount> {
     let plotted_indices: HashSet<usize> = graph.spec.series.iter().map(|s| s.data_set_index).collect();
     let include_idx = |idx: usize| plotted_indices.is_empty() || plotted_indices.contains(&idx);
-    let summary_only = table_is_summary_only(ds);
-    let counting_unit = if summary_only { CountingUnit::SummaryValues } else { CountingUnit::Observations };
-    let count_row = |row: &[Cell]| -> usize {
-        if summary_only {
-            usize::from(row.first().and_then(Cell::active_number).is_some())
-        } else {
-            row.iter().filter(|c| c.active_number().is_some()).count()
-        }
-    };
     match &ds.archetype {
         TableArchetype::Column(t) => t
             .data_sets
             .iter()
             .enumerate()
             .filter(|(idx, _)| include_idx(*idx))
-            .map(|(idx, col)| GroupSampleCount {
-                label: if col.title.trim().is_empty() { format!("Column {}", idx + 1) } else { col.title.trim().to_owned() },
-                count: col.cells.iter().map(|r| count_row(r)).sum(),
-                counting_unit,
-                summary_only,
+            .map(|(idx, col)| {
+                let label = if col.title.trim().is_empty() { format!("Column {}", idx + 1) } else { col.title.trim().to_owned() };
+                GroupSampleCount::from_rows(label, t.subcolumn_mode, CountingUnit::Observations, col.cells.iter().map(|r| &r[..]))
             })
             .collect(),
         TableArchetype::Grouped(t) => t
@@ -602,11 +685,9 @@ fn collect_group_sample_counts(ds: &DataSheet, graph: &GraphSheet) -> Vec<GroupS
             .iter()
             .enumerate()
             .filter(|(idx, _)| include_idx(*idx))
-            .map(|(idx, col)| GroupSampleCount {
-                label: if col.title.trim().is_empty() { format!("Group {}", idx + 1) } else { col.title.trim().to_owned() },
-                count: col.cells.iter().map(|r| count_row(r)).sum(),
-                counting_unit,
-                summary_only,
+            .map(|(idx, col)| {
+                let label = if col.title.trim().is_empty() { format!("Group {}", idx + 1) } else { col.title.trim().to_owned() };
+                GroupSampleCount::from_rows(label, t.subcolumn_mode, CountingUnit::Observations, col.cells.iter().map(|r| &r[..]))
             })
             .collect(),
         TableArchetype::Xy(t) => t
@@ -614,11 +695,10 @@ fn collect_group_sample_counts(ds: &DataSheet, graph: &GraphSheet) -> Vec<GroupS
             .iter()
             .enumerate()
             .filter(|(idx, _)| include_idx(*idx))
-            .map(|(idx, col)| GroupSampleCount {
-                label: if col.title.trim().is_empty() { format!("Series {}", idx + 1) } else { col.title.trim().to_owned() },
-                count: col.cells.iter().enumerate().filter(|(r, _)| t.x_value_at(*r).is_some()).map(|(_, row)| count_row(row)).sum(),
-                counting_unit: if summary_only { CountingUnit::SummaryValues } else { CountingUnit::FittedObservations },
-                summary_only,
+            .map(|(idx, col)| {
+                let label = if col.title.trim().is_empty() { format!("Series {}", idx + 1) } else { col.title.trim().to_owned() };
+                let rows = col.cells.iter().enumerate().filter(|(r, _)| t.x_value_at(*r).is_some()).map(|(_, row)| &row[..]);
+                GroupSampleCount::from_rows(label, t.y_subcolumn_mode, CountingUnit::FittedObservations, rows)
             })
             .collect(),
         TableArchetype::Survival(t) => t
@@ -875,6 +955,17 @@ mod tests {
         assert!(!text.contains("Y-axis units are not recorded"), "unit in axis title must suppress UnitUnknown: {text}");
         assert!(text.contains("G2 (n = 3)") && text.contains("G4 (n = 3)"), "must include plotted columns: {text}");
         assert!(!text.contains("G1") && !text.contains("G3") && !text.contains("G5"), "must omit unplotted columns: {text}");
+
+        // CB-2122: summary rows report their recorded N, or say that it is not recorded.
+        let counted = |mode: SubcolumnMode, rows: &[&[f64]]| {
+            let cells: Vec<Vec<Cell>> = rows.iter().map(|r| r.iter().copied().map(Cell::number).collect()).collect();
+            GroupSampleCount::from_rows(String::from("Ctrl"), mode, CountingUnit::Observations, cells.iter().map(|r| &r[..])).render_english()
+        };
+        assert_eq!(counted(SubcolumnMode::MeanSdN, &[&[10.0, 2.0, 12.0]]), "Ctrl (n = 12)");
+        assert_eq!(counted(SubcolumnMode::MeanSemN, &[&[10.0, 2.0, 12.0], &[9.0, 2.0, 5.0]]), "Ctrl (n = 17)");
+        assert_eq!(counted(SubcolumnMode::MeanSdN, &[&[10.0, 2.0, 12.0], &[9.0, 2.0]]), "Ctrl (2 summary entries, n not recorded)");
+        assert_eq!(counted(SubcolumnMode::MeanSd, &[&[10.0, 2.0]]), "Ctrl (1 summary entry, n not recorded)");
+        assert_eq!(counted(SubcolumnMode::RawReplicates(3), &[&[10.0, 2.0, 12.0]]), "Ctrl (n = 3)");
 
         // Excluded 0 omitted on log axis must not say "shown as separate marks".
         let rec_text = render_clause_english(&CaptionClause::OmissionReconciliation {

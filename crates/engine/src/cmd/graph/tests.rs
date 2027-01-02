@@ -679,3 +679,68 @@ fn live_caption_withholds_lost_facts_restores_missing_required_guards_prose_and_
         "missing required qualification must be restored: {restored_req:?}"
     );
 }
+
+fn session_with_captioned_graph(archetype: &str, csv: &str) -> Session {
+    let mut session = Session::new();
+    for (cmd, params) in [
+        ("table.importCsv", json!({ "sheet_id": "d", "archetype": archetype, "csv": csv })),
+        ("graph.create", json!({ "data_sheet_id": "d", "sheet_id": "g" })),
+        ("graph.editCaption", json!({ "sheet_id": "g", "action": "init_auto" })),
+    ] {
+        session.execute(cmd, params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+    }
+    session
+}
+
+fn caption_span_json(session: &Session, graph: &str, span_id: &str) -> String {
+    let caption = session.document().graph_sheet(&SheetId::new(graph)).unwrap().spec.caption.as_ref().unwrap();
+    serde_json::to_string(caption.spans.iter().find(|s| s.id == span_id).unwrap()).unwrap()
+}
+
+/// `CB-2127`: two series with the same title must not make the caption impossible to edit.
+#[test]
+fn live_caption_stays_editable_when_series_share_a_title() {
+    let mut session = session_with_captioned_graph("xy", "X,Control,Control\n1,2,3\n4,5,6\n7,8,9");
+    session.execute("graph.editCaption", json!({ "sheet_id": "g", "action": "insert_prose", "text": "Measured twice." })).unwrap();
+    for id in ["display_accounting:Control:active", "display_accounting:Control:active (2)"] {
+        assert!(caption_span_json(&session, "g", id).contains("3 visible"), "{id}");
+    }
+}
+
+/// `CB-2128`: a copied figure owns its caption facts and loses none of them.
+#[test]
+fn live_caption_of_a_duplicated_figure_refers_to_the_copy() {
+    let mut session = session_with_captioned_graph("column", "Control,Drug\n1,3\n4,6\n7,9");
+    session.execute("sheet.duplicate", json!({ "sheet_id": "g", "new_sheet_id": "g2" })).unwrap();
+    let title = caption_span_json(&session, "g2", "figure_title");
+    assert!(title.contains("\"sheet_id\":\"g2\""), "{title}");
+}
+
+/// `CB-2129`: renaming a column keeps its caption entry linked when the series are in another order.
+#[test]
+fn live_caption_follows_a_renamed_column_when_series_are_reordered() {
+    let mut session = session_with_captioned_graph("column", "Control,Low,High\n1,2,3\n4,5,6\n7,8,");
+    session.doc.graph_sheet_mut(&SheetId::new("g")).unwrap().spec.series.reverse();
+    session.execute("table.setTitles", json!({ "sheet_id": "d", "col": 2, "title": "Top" })).unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g", "action": "sync" })).unwrap();
+    for (id, text) in [("group_count:0", "Control (n = 3)"), ("group_count:1", "Low (n = 3)"), ("group_count:2", "Top (n = 2)")] {
+        assert!(caption_span_json(&session, "g", id).contains(text), "{id}: {}", caption_span_json(&session, "g", id));
+    }
+}
+
+/// `CB-2130`: overriding or restoring the entry of a deleted group never records another group's count.
+#[test]
+fn live_caption_entry_of_a_lost_group_takes_no_other_groups_count() {
+    let mut session = session_with_captioned_graph("column", "Control,Low,High\n1,2,3\n4,5,6\n7,8,");
+    session.execute("graph.editCaption", json!({ "sheet_id": "g", "action": "remove_placeholder", "span_id": "group_count:1" })).unwrap();
+    session.execute("table.deleteColumns", json!({ "sheet_id": "d", "cols": [0] })).unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g", "action": "sync" })).unwrap();
+    session
+        .execute("graph.editCaption", json!({ "sheet_id": "g", "action": "override_fact", "span_id": "group_count:0", "text": "all controls" }))
+        .unwrap();
+    let overridden = caption_span_json(&session, "g", "group_count:0");
+    assert!(overridden.contains("Control (n = 3)"), "the last known value stays: {overridden}");
+    session.execute("graph.editCaption", json!({ "sheet_id": "g", "action": "restore_placeholder", "span_id": "group_count:1" })).unwrap();
+    let restored = caption_span_json(&session, "g", "group_count:1");
+    assert!(restored.contains("\"last_value\":\"Low (n = 3)\""), "{restored}");
+}

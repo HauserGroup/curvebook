@@ -15,8 +15,8 @@ pub mod figure_description;
 pub mod multivariate_layout;
 
 pub use caption::{
-    CaptionClause, FigureCaptionFacts, GroupSampleCount, NormalizationProvenance, multiplicity_method_label, omission_reason_label,
-    render_clause_english,
+    CaptionClause, FigureCaptionFacts, GroupSampleCount, KeyedCaptionClause, NormalizationProvenance, multiplicity_method_label,
+    omission_reason_label, render_clause_english,
 };
 pub use crop::{
     CROP_MARGIN_PRESETS_PT, DEFAULT_CROP_MARGIN_PT, MAX_CROP_MARGIN_PT, crop_scene_to_content, crop_scene_to_content_with_typography,

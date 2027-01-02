@@ -638,7 +638,7 @@ pub(super) fn export_docx_artifact_with_typography(
                         .map(|v| {
                             vec![
                                 v.series_label.clone(),
-                                v.row_index.to_string(),
+                                (v.row_index + 1).to_string(),
                                 v.x.map(format_exact_float).unwrap_or_default(),
                                 v.y.map(format_exact_float).unwrap_or_default(),
                                 if v.excluded { String::from("yes") } else { String::from("no") },

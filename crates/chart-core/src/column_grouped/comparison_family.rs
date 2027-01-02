@@ -105,6 +105,7 @@ pub(super) fn emit_bracket_family_disclosure(
             .or_else(|| graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only"));
         let disclosure = describe_comparison_family_disclosure(shown_live, primary_res, filter_rule);
         if let Some(lbl) = disclosure.label {
+            scene.comparison_disclosure = Some(lbl.clone());
             if !graph.spec.dismissed_advisories.iter().any(|c| c == "comparison_subset_shown") {
                 scene.warnings.push(ChartWarning::advisory(
                     "comparison_subset_shown",

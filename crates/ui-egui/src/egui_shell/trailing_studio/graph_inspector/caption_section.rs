@@ -4,7 +4,7 @@
 //! `Removed placeholder`) and review status (`Needs review`, `Dismissed`, `Source missing`) with
 //! explicit AccessKit labels so screen readers announce provenance on focus.
 
-use curvebook_chart::{CaptionClause, FigureCaptionFacts, compile_graph, render_clause_english};
+use curvebook_chart::{FigureCaptionFacts, compile_graph};
 use curvebook_doc::{CaptionBindingTarget, CaptionSpan, CaptionSpanKind, CaptionSpanReviewState, GraphSheet, ProjectDocument};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -60,6 +60,13 @@ fn humanize_clause_key(clause_key: &str, binding: Option<&CaptionBindingTarget>)
         if let Some(label) = rest.strip_suffix(":excluded") {
             return format!("Excluded marks for {label}");
         }
+        // Series that share a title carry a trailing ` (2)` after the layer.
+        if let Some((label, copy)) = rest.rsplit_once(":active ") {
+            return format!("Visible points for {label} {copy}");
+        }
+        if let Some((label, copy)) = rest.rsplit_once(":excluded ") {
+            return format!("Excluded marks for {label} {copy}");
+        }
         return format!("Visible points for {rest}");
     }
     if clause_key.starts_with("reconciliation:") {
@@ -77,60 +84,7 @@ fn humanize_clause_key(clause_key: &str, binding: Option<&CaptionBindingTarget>)
 fn live_linked_clause_values(doc: &ProjectDocument, gs: &GraphSheet) -> Option<BTreeMap<String, String>> {
     let scene = compile_graph(gs, doc).ok()?;
     let facts = FigureCaptionFacts::resolve(gs, &scene, doc);
-    let primary_id = gs.spec.primary_source_sheet_id.as_str();
-    let mut map = BTreeMap::new();
-    for clause in &facts.clauses {
-        match clause {
-            CaptionClause::FigureTitle { .. } => {
-                map.insert(String::from("figure_title"), render_clause_english(clause));
-            }
-            CaptionClause::AxisScaleNotice { axis, .. } => {
-                map.insert(format!("axis_scale:{axis}"), render_clause_english(clause));
-            }
-            CaptionClause::UnitUnknown { axis } => {
-                map.insert(format!("unit_unknown:{axis}"), render_clause_english(clause));
-            }
-            CaptionClause::GroupCounts { groups, .. } => {
-                for (idx, g) in groups.iter().enumerate() {
-                    map.insert(format!("group_count:{idx}"), format!("{} (n = {})", g.label, g.count));
-                }
-            }
-            CaptionClause::SelectionRule { .. } => {
-                map.insert(format!("selection_rule:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::ExecutedAdjustment { .. } => {
-                map.insert(format!("adjustment:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::Normalization(prov) => {
-                if !matches!(prov, curvebook_chart::NormalizationProvenance::None) {
-                    map.insert(format!("normalization:{primary_id}"), render_clause_english(clause));
-                }
-            }
-            CaptionClause::FitMembership { result_sheet_id, .. } => {
-                map.insert(format!("fit_membership:{result_sheet_id}"), render_clause_english(clause));
-            }
-            CaptionClause::StaleResultNotice { result_sheet_id, .. } => {
-                map.insert(format!("stale_notice:{result_sheet_id}"), render_clause_english(clause));
-            }
-            CaptionClause::DisplayAccounting { series_label, layer, .. } => {
-                let lk = match layer {
-                    curvebook_chart::DisplayLayerKind::ActivePoints => "active",
-                    curvebook_chart::DisplayLayerKind::ExcludedPoints => "excluded",
-                };
-                map.insert(format!("display_accounting:{series_label}:{lk}"), render_clause_english(clause));
-            }
-            CaptionClause::OmissionReconciliation { .. } => {
-                map.insert(format!("reconciliation:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::DispersionRule { .. } => {
-                map.insert(format!("dispersion_rule:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::NestedSummary { .. } => {
-                map.insert(format!("nested_summary:{primary_id}"), render_clause_english(clause));
-            }
-        }
-    }
-    Some(map)
+    Some(facts.keyed_clauses(gs).into_iter().map(|keyed| (keyed.key, keyed.rendered_english)).collect())
 }
 
 /// Localize a generated `LinkedClause` via the `caption.*` catalog templates without ever

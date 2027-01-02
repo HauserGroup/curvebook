@@ -383,9 +383,33 @@ impl FigureCaptionSpec {
         if remap.is_empty() {
             return;
         }
+        // Clause keys (and the span ids seeded from them) end in the sheet they describe.
+        let remap_key = |key: &mut String| {
+            if let Some((prefix, rest)) = key.split_once(':')
+                && !matches!(prefix, "display_accounting" | "group_count" | "axis_scale" | "unit_unknown" | "prose")
+            {
+                let whole = remap.get(&SheetId::new(rest)).map(|next| (next, ""));
+                let numbered = || {
+                    let (sheet_id, copy) = rest.split_at(rest.rfind(" (")?);
+                    remap.get(&SheetId::new(sheet_id)).map(|next| (next, copy))
+                };
+                if let Some((next, copy)) = whole.or_else(numbered) {
+                    *key = format!("{prefix}:{next}{copy}");
+                }
+            }
+        };
         for span in &mut self.spans {
-            if let Some(binding) = span.binding_mut() {
-                binding.remap_sheet_ids(remap);
+            match &mut span.kind {
+                CaptionSpanKind::LinkedClause { clause_key, binding, .. }
+                | CaptionSpanKind::OverriddenFact { clause_key, binding, .. }
+                | CaptionSpanKind::RemovedOptionalPlaceholder { clause_key, binding, .. } => {
+                    if span.id == *clause_key {
+                        remap_key(&mut span.id);
+                    }
+                    remap_key(clause_key);
+                    binding.remap_sheet_ids(remap);
+                }
+                CaptionSpanKind::AuthorProse { .. } => {}
             }
         }
     }
