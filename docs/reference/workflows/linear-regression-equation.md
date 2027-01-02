@@ -47,9 +47,9 @@ Synthetic BCA protein calibration standards (duplicate absorbance readings at 56
 <!-- Verified GUI path (step 2): human_wf_13_18::wf16_human_linear_deming_pb_ancova_and_r8_r9 -->
 
 1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Linear Regression**, and click **OK**.
-2. Keep **Ordinary least squares (OLS)**, tick **Plot 95% confidence bands**, and click **OK**.
+2. Keep **Ordinary least squares (OLS)**, tick **Plot 95% confidence bands** (which show uncertainty in the mean calibration line; use **95% prediction bands** instead if you want to show where individual new assay readings are expected to fall), and click **OK**.
 
-**You should see:** **Slope** ≈ 0.00076, **Y-intercept** ≈ 0.0507, and *R*² ≈ 0.9997.
+**You should see:** (*n* = 14 readings across 7 duplicate concentrations) **Slope** ≈ 0.000762 AU/(µg/mL) (95% CI: 0.000754 to 0.000770), **Y-intercept** ≈ 0.0507 AU (95% CI: 0.0446 to 0.0568), residual standard deviation $s_{y\cdot x}$ ≈ 0.0067 AU, and *R*² ≈ 0.9997.
 
 ### 3. Insert a live best-fit equation box {#lin-eq}
 
@@ -67,7 +67,7 @@ Unlike a manually typed text box, a fitted model equation stays linked to your r
 
 <!-- Verified GUI path (step 4): human_wf_44_50::wf49_human_live_tex_model_equation_annotations -->
 
-1. Return to **BSA Protein Standard Curve**, click 1.202 in the 1500 µg/mL row, and press `Cmd/Ctrl+E` to exclude it.
+1. Return to **BSA Protein Standard Curve**, click 1.202 in the 1500 µg/mL row, and press `Cmd/Ctrl+E` to exclude it (in real experiments, exclude a point only for a documented experimental error and record the reason in your notes and methods report).
 2. Switch back to **BSA Calibration Curve**. **You should see:** the slope, intercept, line, and equation box refresh automatically.
 3. Press `Cmd/Ctrl+Z` to include the standard again.
 
@@ -77,8 +77,8 @@ Unlike a manually typed text box, a fitted model equation stays linked to your r
 
 ## Reading the results & exporting {#reading-results}
 
-- **Best-fit line:** Report **Slope**, **Y-intercept**, their 95% confidence intervals, and *R*².
-- **Linearity checks:** Review the residual plot and runs test to verify the assay stays linear across the full concentration range.
+- **Best-fit line:** Report **Slope**, **Y-intercept**, their 95% confidence intervals, *n*, residual standard deviation ($s_{y\cdot x}$), and *R*². Name whether the graph displays **95% confidence bands** (uncertainty of the mean line) or **95% prediction bands** (range of individual future observations).
+- **Linearity checks:** Review the residual plot and runs test to check for systematic departures from linearity across the full concentration range.
 - **Exporting:** From the results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the graph, choose **File › Export › Figure…**.
 
 ---

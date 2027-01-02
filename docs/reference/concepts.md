@@ -4,7 +4,7 @@
 
 This page explains how a CurveBook project is structured, how its dependency graph keeps results reproducible, and why exclusions, checkpoints, formatting, and saved settings behave the way they do. For a hands-on start, try [Your first curve fit](desktop-gui.md) or [Install CurveBook](get-started.md).
 
-A CurveBook project holds an entire statistical and graphing study, and identical inputs always produce identical results. Its five workspace sections connect through a directed acyclic graph (DAG) of dependencies that determines what recalculates after any edit. Non-destructive exclusions, bounded undo/redo, and explicit schema versions protect your study at every step.
+A CurveBook project holds an entire statistical and graphing study: identical inputs and recorded seeds produce identical results on the same platform within a release (and agree within documented numerical tolerances across platforms; random allocation and row sampling draw and record a fresh seed unless you supply one). Its five workspace sections connect through a directed acyclic graph (DAG) of dependencies that determines what recalculates after any edit. Non-destructive exclusions, bounded undo/redo, and explicit schema versions protect your study at every step.
 
 ---
 
@@ -104,12 +104,12 @@ Every checkpoint records a name, optional note, UTC timestamp, and validated pro
 ## Number formatting and *P*-value conventions {#number-and-pvalue-formatting}
 
 - **Data and tick formatting:** Tables and graphs keep stored IEEE-754 double-precision numbers separate from display formatting. Locale settings control decimal separators (`.` or `,`) and thousands grouping, and axis ticks support decimal, power-of-ten superscript, scientific E, antilog, engineering SI, or categorical formats—none of which round stored values.
-- ***P*-value display:** CurveBook reports exact *P* values without significance asterisks or bold highlighting by default. Each analysis offers four display formats:
+- ***P*-value display:** CurveBook reports numeric *P* values without significance asterisks or bold highlighting by default. Each analysis offers four display formats:
   - **Four decimals** (default): smallest displayed value `< 0.0001`.
   - **APA:** `.123` style; smallest displayed value `< .001`.
   - **NEJM:** `0.123` style; smallest displayed value `< 0.001`.
   - **Custom:** 1 to 15 decimal places with an optional scientific-notation cutoff.
-- **Opt-in significance stars:** Off by default. Enabling **Show significance stars (* / ns)** in **Analyze › Change Analysis Parameters…** appends `*`/`ns` annotations to *P*-value cells (scaled to the analysis $\alpha$) and adds the nominal $\alpha$ and star legend to generated methods reports. For guidance on reading effect sizes, confidence intervals, exact *P* values, and hover S-values, see [Interpreting P values, confidence intervals, and S-values](interpreting-results.md).
+- **Opt-in significance stars:** Off by default. Enabling **Show significance stars (* / ns)** in **Analyze › Change Analysis Parameters…** appends `*`/`ns` annotations to *P*-value cells (scaled to the analysis $\alpha$) and adds the nominal $\alpha$ and star legend to generated methods reports. For guidance on reading effect sizes, confidence intervals, numeric *P* values, and hover S-values, see [Interpreting P values, confidence intervals, and S-values](interpreting-results.md).
 - **Full-precision math:** Display formatting never rounds numbers used in computation; multiplicity procedures and hypothesis decisions always use full IEEE-754 probabilities.
 
 ---

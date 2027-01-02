@@ -189,7 +189,7 @@ Registered commands: 155
 
 ### `sheet.applyPipeline` — Apply Pipeline From
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Analyze/Apply Pipeline From`
 - **Summary:** Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.
 - **Beginner note:** Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.
@@ -205,7 +205,7 @@ Registered commands: 155
 
 ### `sheet.clonePipeline` — Clone Pipeline
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Insert/Clone Pipeline`
 - **Summary:** Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.
 - **Beginner note:** Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.
