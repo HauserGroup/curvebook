@@ -146,6 +146,12 @@ fn fresh_recalc_freezing_failed_result_preserves_failure() {
                 "frozen failed result must remain Failed after upstream edit, got {:?}",
                 rs(&s, "res-t").status
             );
+            // F7: duplicating a frozen Failed result after upstream data was repaired must
+            // unfreeze and recompute live to UpToDate (matching fresh recalc).
+            ok_cmd(&mut s, "sheet.duplicate", json!({ "sheet_id": "res-t", "new_sheet_id": "res-t-dup" }));
+            assert!(!rs(&s, "res-t-dup").frozen, "F7: duplicate of frozen Failed result inherited frozen=true");
+            assert_eq!(rs(&s, "res-t-dup").status, ResultStatus::UpToDate, "F7: duplicate of frozen Failed result must recompute live");
+            assert_matches_fresh_recalc(&s, "F7 after duplicating frozen Failed result");
         }
         Err(_) => {
             assert!(matches!(rs(&s, "res-t").status, ResultStatus::Failed { .. }));
@@ -189,11 +195,7 @@ fn fresh_recalc_monte_carlo_never_reuses_frozen_snapshot() {
         let mc = rs(&s, "res-mc");
         assert_eq!(mc.status, ResultStatus::UpToDate);
         // MC must compute fresh per iteration, not reuse the frozen snapshot (SD must be > 0).
-        let sd = mc
-            .scalars
-            .iter()
-            .find(|e| e.key.to_lowercase().contains("sd") || e.key.to_lowercase().contains("std"))
-            .map(|e| e.value);
+        let sd = mc.scalars.iter().find(|e| e.key.to_lowercase().contains("sd") || e.key.to_lowercase().contains("std")).map(|e| e.value);
         if let Some(sd_val) = sd {
             assert!(sd_val > 0.0, "Monte Carlo reused frozen snapshot (SD == 0.0)!");
         }
@@ -201,11 +203,7 @@ fn fresh_recalc_monte_carlo_never_reuses_frozen_snapshot() {
         let mut s_unfrozen = Session::from_document(s.document().clone());
         ok_cmd(&mut s_unfrozen, "sheet.unfreeze", json!({ "sheet_id": "res-t" }));
         ok_cmd(&mut s_unfrozen, "project.recalculate", json!({}));
-        assert_eq!(
-            mc.tabs,
-            rs(&s_unfrozen, "res-mc").tabs,
-            "Monte Carlo against frozen target must match fresh unfrozen Monte Carlo"
-        );
+        assert_eq!(mc.tabs, rs(&s_unfrozen, "res-mc").tabs, "Monte Carlo against frozen target must match fresh unfrozen Monte Carlo");
     }
 }
 

@@ -1011,8 +1011,11 @@ pub(super) fn refresh_data_sheet_links(
                 continue;
             };
             let is_legacy = legacy_ids.contains(&region_ref.id);
+            let predicate_info_dirty = region_ref.spec.filter.exclude_row_predicate.is_some()
+                && paired_info_id.as_ref().is_some_and(|iid| dirty_closure.is_some_and(|dirty| dirty.contains(iid)));
             if let Some(dirty) = dirty_closure
                 && !is_legacy
+                && !predicate_info_dirty
                 && !region_has_non_clean_status(region_ref)
                 && let LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region_ref.spec.source
                 && working.sheet_section(src_id).is_some()

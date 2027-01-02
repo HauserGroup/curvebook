@@ -104,11 +104,8 @@ fn fresh_recalc_xlsx_headerless_table_and_header_rows_zero_noop() {
         let path = ws.workdir.join("book.xlsx");
         fs::write(&path, build_xlsx_bytes(&[("S", &plain[1..])], None)).unwrap();
         let mut s = Session::new().with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
-        let out = ok_cmd(
-            &mut s,
-            "table.importXlsx",
-            json!({ "path": path.display().to_string(), "link": true, "archetype": "Column", "header_rows": 0 }),
-        );
+        let out =
+            ok_cmd(&mut s, "table.importXlsx", json!({ "path": path.display().to_string(), "link": true, "archetype": "Column", "header_rows": 0 }));
         let sid = SheetId::new(out.payload["imported_sheet_ids"][0].as_str().unwrap());
         let before = s.document().data_sheet(&sid).unwrap().archetype.clone();
         ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
@@ -159,11 +156,8 @@ fn fresh_recalc_xlsx_and_csv_link_mutation_propagates_and_isolates_unreadable() 
     let mut s = Session::new().with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
     let g_out = ok_cmd(&mut s, "table.importXlsx", json!({ "path": xlsx_good.display().to_string(), "link": true, "archetype": "Column" }));
     let good_xlsx_id = SheetId::new(g_out.payload["imported_sheet_ids"][0].as_str().unwrap());
-    let b_out = ok_cmd(
-        &mut s,
-        "table.importXlsx",
-        json!({ "path": xlsx_bad.display().to_string(), "link": true, "archetype": "Column", "merge": true }),
-    );
+    let b_out =
+        ok_cmd(&mut s, "table.importXlsx", json!({ "path": xlsx_bad.display().to_string(), "link": true, "archetype": "Column", "merge": true }));
     let bad_xlsx_id = SheetId::new(b_out.payload["imported_sheet_ids"][0].as_str().unwrap());
 
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-csv-good", "kind": "Column", "rows": 3, "cols": 1 }));
@@ -271,4 +265,81 @@ fn fresh_recalc_file_and_info_hooks_resolve_and_update() {
     assert_matches_fresh_recalc(&s, "HookSource::FileConstant after sheet.createData");
     ok_cmd(&mut s, "sheet.delete", json!({ "sheet_id": "ds-3" }));
     assert_matches_fresh_recalc(&s, "HookSource::FileConstant after sheet.delete (A->B->A)");
+
+    // F6: Frozen FileConstant ResultSheet transitions to FrozenStale when sheet count changes.
+    let snap_fc = rs(&s, "res-file-hook").clone();
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "res-file-hook" }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-4", "kind": "Column", "rows": 2, "cols": 1 }));
+    let after_fc = rs(&s, "res-file-hook");
+    assert_eq!(after_fc.status, ResultStatus::FrozenStale, "F6: frozen FileConstant result must become FrozenStale on sheet.createData");
+    assert_eq!(after_fc.scalars, snap_fc.scalars, "F6: frozen FileConstant scalars must stay untouched");
+
+    // F6 (template edge case): instantiating a template containing a FileConstant ResultSheet leaves it Dirty.
+    let ws = TempWorkspace::new("fr-fc-tmpl");
+    let tmpl_path = ws.workdir.join("fc.cbtemplate");
+    let mut s_io = Session::from_document(s.document().clone()).with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
+    ok_cmd(&mut s_io, "project.saveTemplate", json!({ "path": tmpl_path.display().to_string() }));
+    let mut s_inst = Session::new().with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
+    ok_cmd(&mut s_inst, "project.instantiateTemplate", json!({ "path": tmpl_path.display().to_string() }));
+    assert_eq!(
+        rs(&s_inst, "res-file-hook").status,
+        ResultStatus::Dirty,
+        "F6: template instantiation must leave FileConstant result Dirty, not prematurely Failed"
+    );
+}
+
+#[test]
+fn fresh_recalc_internal_link_exclude_predicate_updates_on_info_constant_edit() {
+    // F12: internal LinkedDataRegion with `exclude_row_predicate` referencing a paired InfoSheet
+    // constant must refresh when that InfoSheet constant changes even though source DataSheet is clean.
+    let mut s = session_with_info("info-pred", "Pred");
+    ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-pred", "name": "Cutoff", "value": 15.0 }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-src", "kind": "Column", "rows": 3, "cols": 1 }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-src", "titles": ["Val"] }));
+    for (r, v) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-src", "row": r, "col": 0, "value": v }));
+    }
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-dst", "kind": "Column", "rows": 3, "cols": 1 }));
+    link_info_to_sheet(&mut s, "info-pred", "ds-dst");
+    ok_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "ds-dst",
+            "source_sheet_id": "ds-src",
+            "source_kind": "data",
+            "filter": { "exclude_row_predicate": "col(0) > [Cutoff]" }
+        }),
+    );
+    assert_matches_fresh_recalc(&s, "F12 initial predicate");
+    ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-pred", "name": "Cutoff", "value": 25.0 }));
+    assert_matches_fresh_recalc(&s, "F12 after info.setConstant Cutoff=25");
+}
+
+#[test]
+#[should_panic(expected = "F14")]
+fn fresh_recalc_f14_unchanged_external_link_refresh_is_noop() {
+    // F14 (strict expected failure — left for maintainer decision):
+    // Refreshing an unchanged external link via `project.recalculate { include_external_links: true }`
+    // currently re-imports the file, reports `refreshed_links: 1`, and marks the command mutated
+    // (pushing an undo step). Changing this requires updating `dag_and_links::sparse_large_link_refresh_remains_linear_and_catches_unowned_collision`
+    // which explicitly asserts `refreshed_links == 1` on an unchanged CSV refresh.
+    let ws = TempDir::new("fresh-recalc-f14-noop");
+    let csv_path = ws.child("data.csv");
+    fs::write(&csv_path, "A,B\n10,20\n30,40\n").unwrap();
+
+    let mut s = Session::new().with_path_policy(ExternalPathPolicy::workdir(&ws.path).unwrap());
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-csv", "kind": "Column", "rows": 2, "cols": 2 }));
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({ "sheet_id": "ds-csv", "path": csv_path.display().to_string(), "archetype": "column", "link": true, "replace": true }),
+    );
+    let out = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    let refreshed = out.payload.get("refreshed_links").and_then(Value::as_u64).unwrap_or(0);
+    assert!(
+        refreshed == 0 && !out.mutated,
+        "F14: unchanged external link refresh should be a no-op (got refreshed_links={refreshed}, mutated={})",
+        out.mutated
+    );
 }

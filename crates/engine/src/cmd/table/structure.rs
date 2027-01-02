@@ -528,6 +528,11 @@ pub(super) fn reconcile_terminal_result_links_after_recalc(
                 report.updated_result_sheets.push(id);
             }
         }
+        for id in extra_report.failed_result_sheets {
+            if !report.failed_result_sheets.contains(&id) {
+                report.failed_result_sheets.push(id);
+            }
+        }
         report.link_warnings.extend(extra_report.link_warnings);
         report.link_deltas.extend(extra_report.link_deltas);
     }

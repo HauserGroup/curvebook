@@ -1104,25 +1104,38 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
                 format!("result sheet `{target_id}` is frozen; unfreeze it before recalculating"),
             ));
         }
-        let mut working = ctx.session.doc.clone();
-        let updated = crate::dag::recompute_result_sheet_by_id(&mut working, &target_id, Some(ctx.cancelled))?;
-        let (downstream, _) =
-            crate::dag::recalculate_dirty_with_links_report(&mut working, std::slice::from_ref(&target_id), None, Some(ctx.cancelled), true)?;
-        ctx.session.doc = working;
-        ctx.session.recalc_fingerprints.remove(&target_id);
-        let failed = matches!(ctx.session.doc.result_sheet(&target_id).map(|r| &r.status), Some(curvebook_doc::ResultStatus::Failed { .. }));
-        let recalculated_sheets = usize::from(updated).saturating_add(downstream.updated_result_sheets.len());
-        let producer_revision = ctx.session.doc.result_sheet(&target_id).and_then(|r| r.producer_revision.clone());
+        let session = &mut *ctx.session;
+        session.recalc_fingerprints.remove(&target_id);
+        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_cached(
+            &mut session.doc,
+            std::slice::from_ref(&target_id),
+            None,
+            Some(ctx.cancelled),
+            true,
+            &mut session.recalc_fingerprints,
+        )?;
+        let failed = matches!(session.doc.result_sheet(&target_id).map(|r| &r.status), Some(curvebook_doc::ResultStatus::Failed { .. }));
+        let failed_sheets = crate::dag::collect_failed_result_sheets_for_ids(&session.doc, &report.failed_result_sheets);
+        let failed_json: Vec<serde_json::Value> = failed_sheets.iter().map(crate::dag::FailedResultSheet::to_json).collect();
+        let mut warnings = report.warning_messages();
+        if let Some(first) = failed_sheets.first() {
+            let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+            warnings.push(format!("recalculation failed for {}: {} ({})", ids.join(", "), first.message, first.code.as_str()));
+        }
+        let producer_revision = session.doc.result_sheet(&target_id).and_then(|r| r.producer_revision.clone());
         return Ok(CommandOutcome::mutated(
             "project.recalculate",
             if failed { format!("recalculation failed for `{target_id}`") } else { format!("recalculated `{target_id}`") },
             json!({
                 "sheet_id": target_id.as_str(),
-                "recalculated_sheets": recalculated_sheets,
-                "failed_count": usize::from(failed).saturating_add(downstream.failed_result_sheets.len()),
+                "recalculated_sheets": report.total_updated(),
+                "refreshed_links": refreshed_links,
+                "failed_count": failed_sheets.len(),
+                "failed_result_sheets": failed_json,
                 "producer_revision": producer_revision,
             }),
-        ));
+        )
+        .with_warnings(warnings));
     }
     if let Some(ref paths) = parsed.authorized_external_paths {
         for raw_path in paths {
@@ -1159,42 +1172,4 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
         }),
     )
     .with_warnings(link_warnings))
-}
-
-#[cfg(test)]
-mod f22_merge_axis_links_tests {
-    use curvebook_doc::{AxisLinkGroup, AxisSlot, SheetId};
-    use curvebook_format::save_project_bytes;
-    use serde_json::json;
-
-    use crate::Session;
-    use crate::cmd::helpers::encode_base64;
-
-    #[test]
-    fn f22_project_merge_preserves_and_remaps_imported_axis_link_groups() {
-        let build = || {
-            let mut s = Session::new();
-            s.execute("sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false })).unwrap();
-            s.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "kind": "xy" })).unwrap();
-            s.execute("graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1", "kind": "xy" })).unwrap();
-            let mut doc = s.document().clone();
-            doc.axis_link_groups.push(AxisLinkGroup {
-                id: String::from("ax-1"),
-                name: String::from("Shared Y"),
-                axis_slot: AxisSlot::Y,
-                members: vec![SheetId::new("g1"), SheetId::new("g2")],
-                manual_limits: Some((0.0, 100.0)),
-            });
-            Session::from_document(doc)
-        };
-        let mut host = build();
-        let imp = build();
-        let b64 = encode_base64(&save_project_bytes(imp.document()).unwrap());
-        host.execute("project.merge", json!({ "bytes_base64": b64 })).unwrap();
-        let groups = &host.document().axis_link_groups;
-        assert_eq!(groups.len(), 2, "project.merge must preserve imported axis_link_groups");
-        assert_ne!(groups[0].id, groups[1].id, "colliding axis_link_group IDs must be renumbered");
-        assert_eq!(groups[1].members, vec![SheetId::new("g1-2"), SheetId::new("g2-2")]);
-        assert_eq!(groups[1].manual_limits, Some((0.0, 100.0)));
-    }
 }

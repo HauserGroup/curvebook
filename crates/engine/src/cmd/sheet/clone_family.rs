@@ -137,8 +137,10 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.analysis.effective_title())));
             validate_title(&title)?;
             copy.analysis.custom_title = Some(title);
+            let was_frozen = copy.frozen;
             copy.frozen = false;
-            let needs_recalc = !copy.is_imported() && copy.status == ResultStatus::FrozenStale;
+            let needs_recalc = !copy.is_imported()
+                && (copy.status == ResultStatus::FrozenStale || (was_frozen && matches!(copy.status, ResultStatus::Failed { .. })));
             if needs_recalc {
                 copy.status = ResultStatus::Dirty;
             }

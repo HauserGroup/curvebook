@@ -19,11 +19,7 @@ fn build_multi_hop_session() -> Session {
     // 1. Column table (3 groups) -> Descriptive, TwoGroup (w/ bootstrap), OneWayAnova, BlandAltman, Graph w/ brackets.
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-col", "title": "Cohort", "kind": "Column", "rows": 5, "cols": 3 }));
     ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-col", "titles": ["Ctrl", "DrugA", "DrugB"] }));
-    let col_vals = [
-        [10.0, 11.0, 12.0, 13.0, 14.0],
-        [20.0, 22.0, 24.0, 26.0, 28.0],
-        [30.0, 31.0, 32.0, 33.0, 34.0],
-    ];
+    let col_vals = [[10.0, 11.0, 12.0, 13.0, 14.0], [20.0, 22.0, 24.0, 26.0, 28.0], [30.0, 31.0, 32.0, 33.0, 34.0]];
     for (c, vals) in col_vals.iter().enumerate() {
         for (r, &v) in vals.iter().enumerate() {
             ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-col", "row": r, "col": c, "value": v }));
@@ -65,16 +61,8 @@ fn build_multi_hop_session() -> Session {
         }),
     );
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-col", "data_sheet_id": "ds-col" }));
-    ok_cmd(
-        &mut s,
-        "graph.addComparisonBrackets",
-        json!({ "sheet_id": "g-col", "result_sheet_id": "res-anova", "group_a": 0, "group_b": 1 }),
-    );
-    ok_cmd(
-        &mut s,
-        "graph.addComparisonBrackets",
-        json!({ "sheet_id": "g-col", "result_sheet_id": "res-anova", "group_a": 0, "group_b": 2 }),
-    );
+    ok_cmd(&mut s, "graph.addComparisonBrackets", json!({ "sheet_id": "g-col", "result_sheet_id": "res-anova", "group_a": 0, "group_b": 1 }));
+    ok_cmd(&mut s, "graph.addComparisonBrackets", json!({ "sheet_id": "g-col", "result_sheet_id": "res-anova", "group_a": 0, "group_b": 2 }));
     ok_cmd(
         &mut s,
         "graph.addAnnotation",
@@ -105,19 +93,11 @@ fn build_multi_hop_session() -> Session {
     );
     ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "res-lin", "source_sheet_id": "res-norm", "kind": "linear_regression" }));
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "res-norm" }));
-    ok_cmd(
-        &mut s,
-        "graph.setRegressionOverlay",
-        json!({ "sheet_id": "g-xy", "series_index": 0, "result_sheet_id": "res-lin" }),
-    );
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "g-xy", "series_index": 0, "result_sheet_id": "res-lin" }));
 
     // 3. Internal LinkedDataRegion (ds-col -> ds-linked) -> DescriptiveStats.
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-linked", "title": "Linked", "kind": "Column", "rows": 5, "cols": 3 }));
-    ok_cmd(
-        &mut s,
-        "table.pasteLink",
-        json!({ "target_sheet_id": "ds-linked", "source_sheet_id": "ds-col", "source_kind": "data" }),
-    );
+    ok_cmd(&mut s, "table.pasteLink", json!({ "target_sheet_id": "ds-linked", "source_sheet_id": "ds-col", "source_kind": "data" }));
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-linked-desc", "source_sheet_id": "ds-linked", "kind": "descriptive" }));
 
     // 4. MultipleVariables table with calculated variable -> SelectAndTransform (row filter) -> LinearRegression.
@@ -395,11 +375,7 @@ fn fresh_recalc_monte_carlo_target_deletion_does_not_retarget() {
             );
         }
     }
-    assert!(
-        matches!(mc_after.status, ResultStatus::Failed { .. }),
-        "MC referencing deleted res-a must fail cleanly, got {:?}",
-        mc_after.status
-    );
+    assert!(matches!(mc_after.status, ResultStatus::Failed { .. }), "MC referencing deleted res-a must fail cleanly, got {:?}", mc_after.status);
     // Also test a second MC whose tracked_scalar has explicit result_sheet_id pointing to `res-a`
     // while `downstream_result_sheet_id` is `res-b` (deleting `res-a` must NOT retarget scalar to `res-b`!).
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-c", "source_sheet_id": "ds-1", "kind": "unpaired_t" }));
@@ -436,6 +412,34 @@ fn fresh_recalc_monte_carlo_target_deletion_does_not_retarget() {
         mc_cross.status
     );
     assert_matches_fresh_recalc(&s, "MC cross-sheet after deleting res-c");
+
+    // F8: Auto-discover Monte Carlo (`tracked_scalars: []`, `downstream_result_sheet_id: Some("res-d")`):
+    // deleting `res-d` must fail cleanly instead of silently falling back to BuiltinSimSummary.
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-d", "source_sheet_id": "ds-1", "kind": "unpaired_t" }));
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-mc-auto",
+            "source_sheet_id": "ds-1",
+            "kind": {
+                "MonteCarloSimulation": {
+                    "iterations": 20,
+                    "seed": 125,
+                    "downstream_result_sheet_id": "res-d",
+                    "tracked_scalars": []
+                }
+            }
+        }),
+    );
+    assert_eq!(rs(&s, "res-mc-auto").status, ResultStatus::UpToDate);
+    ok_cmd(&mut s, "sheet.delete", json!({ "sheet_id": "res-d" }));
+    assert!(
+        matches!(rs(&s, "res-mc-auto").status, ResultStatus::Failed { .. }),
+        "F8: auto-discover MC whose downstream sheet was deleted must fail, got {:?}",
+        rs(&s, "res-mc-auto").status
+    );
+    assert_matches_fresh_recalc(&s, "F8 MC auto-discover after deleting res-d");
 }
 
 #[test]
@@ -481,11 +485,23 @@ fn fresh_recalc_all_archetypes_and_analysis_families_aba_sweep() {
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-km", "source_sheet_id": "ds-surv", "kind": "kaplan_meier" }));
 
     // 4. Nested (2 groups, 2 subcolumns, 3 rows) -> Nested t test.
-    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-nest", "kind": "Nested", "rows": 3, "cols": 2, "subcolumn_mode": { "RawReplicates": 2 } }));
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "ds-nest", "kind": "Nested", "rows": 3, "cols": 2, "subcolumn_mode": { "RawReplicates": 2 } }),
+    );
     for r in 0..3 {
         for sub in 0..2 {
-            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-nest", "row": r, "col": 0, "subcol": sub, "value": 10.0 + r as f64 + sub as f64 * 0.5 }));
-            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-nest", "row": r, "col": 1, "subcol": sub, "value": 25.0 + r as f64 + sub as f64 * 0.5 }));
+            ok_cmd(
+                &mut s,
+                "table.setCell",
+                json!({ "sheet_id": "ds-nest", "row": r, "col": 0, "subcol": sub, "value": 10.0 + r as f64 + sub as f64 * 0.5 }),
+            );
+            ok_cmd(
+                &mut s,
+                "table.setCell",
+                json!({ "sheet_id": "ds-nest", "row": r, "col": 1, "subcol": sub, "value": 25.0 + r as f64 + sub as f64 * 0.5 }),
+            );
         }
     }
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-nest", "source_sheet_id": "ds-nest", "kind": "nested_t" }));
@@ -509,8 +525,16 @@ fn fresh_recalc_all_archetypes_and_analysis_families_aba_sweep() {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-xy2", "row": r, "col": 0, "value": 2.0 + 3.0 * x }));
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-xy2", "row": r, "col": 1, "value": 5.0 + 6.0 * x }));
     }
-    ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "res-math", "source_sheet_id": "ds-xy2", "kind": "math", "y_transform": { "LinearScale": { "slope": 2.0, "intercept": 1.0 } } }));
-    ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "res-base", "source_sheet_id": "ds-xy2", "kind": "remove_baseline", "baseline_columns": [0], "operation": "Difference" }));
+    ok_cmd(
+        &mut s,
+        "transform.run",
+        json!({ "sheet_id": "res-math", "source_sheet_id": "ds-xy2", "kind": "math", "y_transform": { "LinearScale": { "slope": 2.0, "intercept": 1.0 } } }),
+    );
+    ok_cmd(
+        &mut s,
+        "transform.run",
+        json!({ "sheet_id": "res-base", "source_sheet_id": "ds-xy2", "kind": "remove_baseline", "baseline_columns": [0], "operation": "Difference" }),
+    );
     ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "res-prune", "source_sheet_id": "ds-xy2", "kind": "prune_rows", "every_k_rows": 2 }));
     ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "res-tr", "source_sheet_id": "ds-xy2", "kind": "transpose" }));
     ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "res-nl", "source_sheet_id": "res-math", "equation_id": "straight_line" }));
@@ -519,12 +543,42 @@ fn fresh_recalc_all_archetypes_and_analysis_families_aba_sweep() {
 
     // Perform A -> B -> A edits across EVERY archetype and verify incremental == fresh!
     let aba_edits: &[(&str, &str, Value, Value)] = &[
-        ("grouped", "table.setCell", json!({ "sheet_id": "ds-grp", "row": 0, "col": 0, "subcol": 0, "value": 45.0 }), json!({ "sheet_id": "ds-grp", "row": 0, "col": 0, "subcol": 0, "value": 10.0 })),
-        ("contingency", "table.setCell", json!({ "sheet_id": "ds-cont", "row": 0, "col": 0, "value": 40.0 }), json!({ "sheet_id": "ds-cont", "row": 0, "col": 0, "value": 12.0 })),
-        ("survival", "table.setXCells", json!({ "sheet_id": "ds-surv", "row": 1, "value": 9.0 }), json!({ "sheet_id": "ds-surv", "row": 1, "value": 5.0 })),
-        ("nested", "table.setCell", json!({ "sheet_id": "ds-nest", "row": 0, "col": 0, "subcol": 0, "value": 50.0 }), json!({ "sheet_id": "ds-nest", "row": 0, "col": 0, "subcol": 0, "value": 10.0 })),
-        ("column2", "table.setCell", json!({ "sheet_id": "ds-col2", "row": 0, "col": 0, "value": 99.0 }), json!({ "sheet_id": "ds-col2", "row": 0, "col": 0, "value": 10.0 })),
-        ("xy2", "table.setCell", json!({ "sheet_id": "ds-xy2", "row": 2, "col": 1, "value": 88.0 }), json!({ "sheet_id": "ds-xy2", "row": 2, "col": 1, "value": 23.0 })),
+        (
+            "grouped",
+            "table.setCell",
+            json!({ "sheet_id": "ds-grp", "row": 0, "col": 0, "subcol": 0, "value": 45.0 }),
+            json!({ "sheet_id": "ds-grp", "row": 0, "col": 0, "subcol": 0, "value": 10.0 }),
+        ),
+        (
+            "contingency",
+            "table.setCell",
+            json!({ "sheet_id": "ds-cont", "row": 0, "col": 0, "value": 40.0 }),
+            json!({ "sheet_id": "ds-cont", "row": 0, "col": 0, "value": 12.0 }),
+        ),
+        (
+            "survival",
+            "table.setXCells",
+            json!({ "sheet_id": "ds-surv", "row": 1, "value": 9.0 }),
+            json!({ "sheet_id": "ds-surv", "row": 1, "value": 5.0 }),
+        ),
+        (
+            "nested",
+            "table.setCell",
+            json!({ "sheet_id": "ds-nest", "row": 0, "col": 0, "subcol": 0, "value": 50.0 }),
+            json!({ "sheet_id": "ds-nest", "row": 0, "col": 0, "subcol": 0, "value": 10.0 }),
+        ),
+        (
+            "column2",
+            "table.setCell",
+            json!({ "sheet_id": "ds-col2", "row": 0, "col": 0, "value": 99.0 }),
+            json!({ "sheet_id": "ds-col2", "row": 0, "col": 0, "value": 10.0 }),
+        ),
+        (
+            "xy2",
+            "table.setCell",
+            json!({ "sheet_id": "ds-xy2", "row": 2, "col": 1, "value": 88.0 }),
+            json!({ "sheet_id": "ds-xy2", "row": 2, "col": 1, "value": 23.0 }),
+        ),
     ];
     for (tag, cmd, edit_b, restore_a) in aba_edits {
         ok_cmd(&mut s, cmd, edit_b.clone());
@@ -543,14 +597,7 @@ fn fresh_recalc_fingerprint_covers_explicit_spec_columns_outside_selected_data_s
     let mut s = Session::new();
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-pcr", "kind": "Column", "rows": 6, "cols": 3 }));
     ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-pcr", "titles": ["X1", "X2", "Y_out"] }));
-    let rows = [
-        (1.0, 2.0, 5.0),
-        (2.0, 3.5, 9.0),
-        (3.0, 5.0, 14.0),
-        (4.0, 6.0, 17.5),
-        (5.0, 8.5, 23.0),
-        (6.0, 9.0, 26.0),
-    ];
+    let rows = [(1.0, 2.0, 5.0), (2.0, 3.5, 9.0), (3.0, 5.0, 14.0), (4.0, 6.0, 17.5), (5.0, 8.5, 23.0), (6.0, 9.0, 26.0)];
     for (r, (x1, x2, y)) in rows.into_iter().enumerate() {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": r, "col": 0, "value": x1 }));
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": r, "col": 1, "value": x2 }));
@@ -580,4 +627,61 @@ fn fresh_recalc_fingerprint_covers_explicit_spec_columns_outside_selected_data_s
     // Edit column 2 (`pcr_outcome_column`, outside `selected_data_sets: [0, 1]`)!
     ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": 0, "col": 2, "value": 500.0 }));
     assert_matches_fresh_recalc(&s, "PCR after editing pcr_outcome_column outside selected_data_sets");
+}
+
+#[test]
+fn fresh_recalc_single_sheet_recalculate_keeps_downstream_fingerprints_synced() {
+    // F9: `project.recalculate { sheet_id }` must keep `RecalcFingerprintCache` synchronized for
+    // downstream sheets so a subsequent A -> B -> A revert never hits a stale fingerprint.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "kind": "Column", "rows": 3, "cols": 1 }));
+    for (r, v) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": r, "col": 0, "value": v }));
+    }
+    ok_cmd(
+        &mut s,
+        "transform.run",
+        json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "math", "y_transform": { "LinearScale": { "slope": 2.0, "intercept": 0.0 } } }),
+    );
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "r2", "source_sheet_id": "r1", "kind": "descriptive" }));
+    // Warm fingerprint cache at state A (mean = 40).
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }));
+    assert!((rs(&s, "r2").lookup_scalar("Mean", Some(0)).unwrap() - 40.0).abs() < 1e-9);
+
+    // Mutate to B (mean = 100), then call `project.recalculate { sheet_id: "r1" }`.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 100.0 }));
+    ok_cmd(&mut s, "project.recalculate", json!({ "sheet_id": "r1" }));
+    assert_matches_fresh_recalc(&s, "F9 after project.recalculate { sheet_id: r1 }");
+
+    // Revert to A (mean = 40): r2 must NOT hit stale cache!
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }));
+    assert_matches_fresh_recalc(&s, "F9 after A->B->A revert");
+}
+
+#[test]
+fn fresh_recalc_formula_transform_invalidates_across_frozen_upstream_on_info_edit() {
+    // F11: SelectAndTransform with derived_columns referencing `[Scale]` must invalidate on
+    // `info.setConstant` even when its upstream DataSheet is frozen.
+    let mut s = session_with_info("info-f11", "F11");
+    ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-f11", "name": "Scale", "value": 2.0 }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-f11", "kind": "MultipleVariables", "rows": 3, "cols": 1 }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-f11", "titles": ["X"] }));
+    link_info_to_sheet(&mut s, "info-f11", "ds-f11");
+    for r in 0..3 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-f11", "row": r, "col": 0, "value": (r + 1) as f64 }));
+    }
+    ok_cmd(
+        &mut s,
+        "transform.run",
+        json!({
+            "sheet_id": "res-f11",
+            "source_sheet_id": "ds-f11",
+            "kind": "select_and_transform",
+            "target_archetype": "MultipleVariables",
+            "derived_columns": [{ "title": "Scaled", "formula": "=X * [Scale]" }]
+        }),
+    );
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "ds-f11" }));
+    ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-f11", "name": "Scale", "value": 10.0 }));
+    assert_matches_fresh_recalc(&s, "F11 after info.setConstant across frozen ds-f11");
 }

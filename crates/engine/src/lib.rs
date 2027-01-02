@@ -1394,61 +1394,10 @@ impl Session {
                         .with_details(json!({ "command_id": spec.id })));
                 }
                 if res.mutated {
-                    let data_count_changed = self.doc.data_sheets.len() != before.data_sheets.len();
-                    let graph_count_changed = self.doc.graph_sheets.len() != before.graph_sheets.len();
-                    if data_count_changed || graph_count_changed {
-                        let file_const_seeds: Vec<SheetId> = self
-                            .doc
-                            .result_sheets
-                            .iter()
-                            .filter(|rs| {
-                                !rs.frozen
-                                    && rs.analysis.kind.hooked_sources().iter().any(|h| {
-                                        matches!(
-                                            h,
-                                            curvebook_doc::HookSource::FileConstant(curvebook_doc::FileConstantKind::DataSheetCount)
-                                                if data_count_changed
-                                        ) || matches!(
-                                            h,
-                                            curvebook_doc::HookSource::FileConstant(curvebook_doc::FileConstantKind::GraphSheetCount)
-                                                if graph_count_changed
-                                        )
-                                    })
-                            })
-                            .map(|rs| rs.id.clone())
-                            .collect();
-                        if !file_const_seeds.is_empty() {
-                            let (fc_report, _) = match dag::recalculate_dirty_with_links_report_cached(
-                                &mut self.doc,
-                                &file_const_seeds,
-                                None,
-                                Some(cancelled),
-                                true,
-                                &mut self.recalc_fingerprints,
-                            ) {
-                                Ok(pair) => pair,
-                                Err(err) => {
-                                    restore_before(self, before, before_path, before_fingerprint);
-                                    return Err(err);
-                                }
-                            };
-                            let failed = dag::collect_failed_result_sheets_for_ids(&self.doc, &fc_report.failed_result_sheets);
-                            if !failed.is_empty() {
-                                let ids: Vec<&str> = failed.iter().map(|f| f.sheet_id.as_str()).collect();
-                                res.warnings.push(format!("dependent analysis failed after sheet count change: {}", ids.join(", ")));
-                                if let Some(obj) = res.payload.as_object_mut() {
-                                    let entry = obj.entry(String::from("failed_result_sheets")).or_insert_with(|| json!([]));
-                                    if let Some(arr) = entry.as_array_mut() {
-                                        for f in &failed {
-                                            let fjson = f.to_json();
-                                            if !arr.iter().any(|e| e.get("sheet_id") == fjson.get("sheet_id")) {
-                                                arr.push(fjson);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    let is_doc_replacement = clears_file_path_on_mutate || opens_project_path;
+                    if !is_doc_replacement && let Err(err) = self.recalculate_file_constant_hooks_if_needed(&before, &mut res, cancelled) {
+                        restore_before(self, before, before_path, before_fingerprint);
+                        return Err(err);
                     }
                     let cp_len_changed = self.doc.checkpoints.len() != before_cp_len;
                     let assets_len_changed = self.doc.image_assets.len() != before_assets_len;
@@ -1587,6 +1536,65 @@ impl Session {
         curvebook_chart::scales::with_file_hook_path(self.file_path.as_deref(), || {
             curvebook_chart::scales::with_file_hook_save_date(self.save_date.as_deref(), f)
         })
+    }
+
+    fn recalculate_file_constant_hooks_if_needed(
+        &mut self,
+        before: &ProjectDocument,
+        res: &mut CommandOutcome,
+        cancelled: &AtomicBool,
+    ) -> Result<(), EngineError> {
+        let data_count_changed = self.doc.data_sheets.len() != before.data_sheets.len();
+        let graph_count_changed = self.doc.graph_sheets.len() != before.graph_sheets.len();
+        if !data_count_changed && !graph_count_changed {
+            return Ok(());
+        }
+        let mut file_const_seeds: Vec<SheetId> = Vec::new();
+        for rs in &mut self.doc.result_sheets {
+            let hooks_changed_count = rs.analysis.kind.hooked_sources().iter().any(|h| {
+                matches!(h, curvebook_doc::HookSource::FileConstant(curvebook_doc::FileConstantKind::DataSheetCount) if data_count_changed)
+                    || matches!(h, curvebook_doc::HookSource::FileConstant(curvebook_doc::FileConstantKind::GraphSheetCount) if graph_count_changed)
+            });
+            if !hooks_changed_count {
+                continue;
+            }
+            if rs.frozen {
+                if rs.status == curvebook_doc::ResultStatus::UpToDate {
+                    rs.status = curvebook_doc::ResultStatus::FrozenStale;
+                    self.recalc_fingerprints.remove(&rs.id);
+                }
+            } else {
+                file_const_seeds.push(rs.id.clone());
+            }
+        }
+        if file_const_seeds.is_empty() {
+            return Ok(());
+        }
+        let (fc_report, _) = dag::recalculate_dirty_with_links_report_cached(
+            &mut self.doc,
+            &file_const_seeds,
+            None,
+            Some(cancelled),
+            true,
+            &mut self.recalc_fingerprints,
+        )?;
+        let failed = dag::collect_failed_result_sheets_for_ids(&self.doc, &fc_report.failed_result_sheets);
+        if !failed.is_empty() {
+            let ids: Vec<&str> = failed.iter().map(|f| f.sheet_id.as_str()).collect();
+            res.warnings.push(format!("dependent analysis failed after sheet count change: {}", ids.join(", ")));
+            if let Some(obj) = res.payload.as_object_mut() {
+                let entry = obj.entry(String::from("failed_result_sheets")).or_insert_with(|| json!([]));
+                if let Some(arr) = entry.as_array_mut() {
+                    for f in &failed {
+                        let fjson = f.to_json();
+                        if !arr.iter().any(|e| e.get("sheet_id") == fjson.get("sheet_id")) {
+                            arr.push(fjson);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
