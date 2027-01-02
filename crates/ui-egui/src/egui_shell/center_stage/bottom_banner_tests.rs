@@ -307,3 +307,82 @@ fn nl_warning_banner_wraps_stacks_on_narrow_widths_and_renders_bordered_24pt_act
         }
     }
 }
+
+#[test]
+fn external_default_handler_tip_trigger_snooze_and_permanent_dismiss_flow() {
+    use super::{bottom_banner_summary_text, detect_bottom_banner};
+    use crate::egui_shell::{LayoutMetrics, ShellLayoutInput, UiIntent};
+
+    let mut app = UiApp::new();
+    let _ = app.execute_command(
+        "sheet.createData",
+        serde_json::json!({ "sheet_id": "ds-tip", "title": "Imported", "kind": "column", "cols": 1, "rows": 2 }),
+    );
+    let sid = SheetId::new("ds-tip");
+    let ctx = egui::Context::default();
+    let layout = LayoutMetrics::CANONICAL.solve_shell_layout(ShellLayoutInput {
+        viewport_w_pt: 1280.0,
+        viewport_h_pt: 800.0,
+        empty_workspace: false,
+        navigator_open: true,
+        inspector_open: true,
+        leading_user_collapsed: false,
+        trailing_user_collapsed: false,
+        leading_width_override_pt: None,
+        trailing_width_override_pt: None,
+        family_open: false,
+        host_draws_menu_bar: false,
+        is_rtl: false,
+    });
+
+    let simulate_open = |app: &mut UiApp| {
+        let cs = &mut app.egui_views.center_stage;
+        cs.external_scientific_open_count = cs.external_scientific_open_count.saturating_add(1);
+        let count = cs.external_scientific_open_count;
+        if cs.external_default_handler_tip_at_open.is_some_and(|n| count >= n) {
+            cs.external_default_handler_tip_armed = true;
+        }
+    };
+
+    // 1st open stays silent (default threshold is 2).
+    simulate_open(&mut app);
+    assert_eq!(app.egui_views.center_stage.external_scientific_open_count, 1);
+    assert!(detect_bottom_banner(&ctx, &app, &app.egui_views, layout, Some(&sid)).is_none());
+
+    // 2nd open arms the banner.
+    simulate_open(&mut app);
+    assert_eq!(app.egui_views.center_stage.external_scientific_open_count, 2);
+    let detected = detect_bottom_banner(&ctx, &app, &app.egui_views, layout, Some(&sid));
+    assert!(matches!(detected, Some(BottomBannerKind::ExternalDefaultHandlerTip { ref sheet_id }) if sheet_id == &sid));
+    let summary = bottom_banner_summary_text(&app, detected.as_ref().expect("banner"));
+    assert!(summary.contains(".prism") && summary.contains(".pzfx"), "summary={summary}");
+
+    // "Remind me later" snoozes by +5 opens (2 + 5 = 7): opens 3..=6 stay silent.
+    let mut snooze = PendingUiIntents::default();
+    snooze.push(UiIntent::SnoozeExternalDefaultHandlerTip);
+    let _ = snooze.commit_all_if_settled(&mut app, false);
+    assert_eq!(app.egui_views.center_stage.external_default_handler_tip_at_open, Some(7));
+    for expected_count in 3..=6 {
+        simulate_open(&mut app);
+        assert_eq!(app.egui_views.center_stage.external_scientific_open_count, expected_count);
+        assert!(detect_bottom_banner(&ctx, &app, &app.egui_views, layout, Some(&sid)).is_none(), "open {expected_count} must stay silent");
+    }
+
+    // Open 7 re-arms the banner.
+    simulate_open(&mut app);
+    assert_eq!(app.egui_views.center_stage.external_scientific_open_count, 7);
+    assert!(matches!(
+        detect_bottom_banner(&ctx, &app, &app.egui_views, layout, Some(&sid)),
+        Some(BottomBannerKind::ExternalDefaultHandlerTip { .. })
+    ));
+
+    // "Don't ask again" permanently sets threshold to None and never re-arms.
+    let mut dismiss = PendingUiIntents::default();
+    dismiss.push(UiIntent::DismissExternalDefaultHandlerTip);
+    let _ = dismiss.commit_all_if_settled(&mut app, false);
+    assert_eq!(app.egui_views.center_stage.external_default_handler_tip_at_open, None);
+    for _ in 0..10 {
+        simulate_open(&mut app);
+        assert!(detect_bottom_banner(&ctx, &app, &app.egui_views, layout, Some(&sid)).is_none());
+    }
+}

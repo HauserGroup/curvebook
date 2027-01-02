@@ -17,6 +17,9 @@ pub const RELEASES_WEBSITE_URL: &str = "https://curvebook.org/releases.html";
 /// Canonical CurveBook help email link opened from the About dialog.
 pub const HELP_MAILTO_URL: &str = "mailto:jakob@curvebook.org";
 
+/// Windows Settings URI for opening the OS Default Apps panel (`ms-settings:defaultapps`).
+pub const WINDOWS_DEFAULT_APPS_URL: &str = "ms-settings:defaultapps";
+
 /// Validate that `url` matches [`GITHUB_FEEDBACK_URL`] exactly.
 ///
 /// Rejects arbitrary origins, query strings, fragments, non-HTTPS schemes, whitespace,
@@ -44,6 +47,7 @@ pub(crate) fn validate_external_url_with_doi(url: &str, concept_doi: Option<&str
         || url == RELEASES_WEBSITE_URL
         || url == CURVEBOOK_CITATION.repository_url
         || url == HELP_MAILTO_URL
+        || url == WINDOWS_DEFAULT_APPS_URL
     {
         return Ok(());
     }
