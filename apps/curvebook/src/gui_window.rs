@@ -831,9 +831,7 @@ impl CurveBookNativeApp {
                 }
                 Err(err) => {
                     self.cancel_orphaned_background_tasks();
-                    self.lifecycle.quit_in_progress = false;
-                    let active_id = self.active_window_id();
-                    self.set_window_notice(active_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("app.quit"))));
+                    self.report_close_failure(self.active_window_id(), &err);
                 }
             }
         }
@@ -891,18 +889,8 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
-                    if let Ok(win) = self.runtime.window_mut(window_id) {
-                        win.app_mut().egui_views.app_modals.recovery_lock_lost_detail = Some(err.to_string());
-                        win.app_mut().egui_views.app_modals.unsaved_changes_context =
-                            curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext::RecoveryLockLost;
-                        win.app_mut().egui_views.app_modals.unsaved_changes_open = true;
-                    }
-                    self.lifecycle.close_dialog_open = true;
-                } else {
-                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
-                    self.lifecycle.close_dialog_open = true;
-                }
+                self.report_close_failure(window_id, &err);
+                self.lifecycle.close_dialog_open = true;
             }
         }
     }

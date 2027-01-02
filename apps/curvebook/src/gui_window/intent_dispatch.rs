@@ -689,6 +689,15 @@ impl CurveBookNativeApp {
                 }
                 true
             }
+            Err(err) if matches!(command_id, "window.close" | "file.close") => {
+                self.report_close_failure(window_id, &err);
+                false
+            }
+            Err(err) if matches!(command_id, "app.quit" | "file.quit") => {
+                self.report_close_failure(self.active_window_id(), &err);
+                self.on_active_window_switched();
+                false
+            }
             Err(err) => {
                 self.lifecycle.quit_in_progress = false;
                 self.set_window_host_error(window_id, &err, Some(notice_key_for_command(command_id)));

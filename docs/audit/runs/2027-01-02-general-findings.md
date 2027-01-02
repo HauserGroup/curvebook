@@ -1,7 +1,7 @@
 # 2027-01-02 · general-findings
 
-**Now:** step 4 of 6, fixing and a second search · updated 16:07 · deadline 19:03
-**So far:** 31 confirmed (CB-2119 to CB-2149), 27 fixed, 4 open
+**Now:** step 4 of 6, fixing and a second search · updated 16:12 · deadline 19:03
+**So far:** 33 confirmed (CB-2119 to CB-2151), 29 fixed, 4 open
 **Decisions for you:** CB-2146 (LogTau), CB-2147 (near-exact rule), CB-2149 (bulk discard)
 
 Special class, set by the maintainer: general findings of bugs, hardening, performance and simplification (the four passes in [ledger.md](../ledger.md)), with priority on code added or changed in `v0.5.0..HEAD`. Findings get `CB-` numbers and full entries in the ledger, as the maintainer asked, instead of `F` numbers here.
@@ -27,6 +27,7 @@ This class has no single rule, so it has no single guard and no old commit to pr
 - 15:47 CB-2132 to CB-2135 fixed. Suites: desktop 156, ui-egui 718 + 951 (6 ignored), curvebook lib 208, 0 failed. All four tests fail on the old code.
 - 15:53 CB-2136 to CB-2140 fixed. All five tests fail on the old code. Suites of doc, chart, fit, stats, stats-survival and methods-report: 0 failed.
 - 16:05 CB-2141 to CB-2145 fixed; CB-2146 to CB-2149 recorded as open. The tests for 2141, 2142, 2143 and 2145 fail on the old code; 2144 has a new test that needs the new cache. Suites: engine 237 + 904, math 213 + 114 + 9, ui-egui 720 + 952 (6 ignored), 0 failed. One existing test built an imported result with a native version stamp, which only the old bug removed; its setup is corrected and its checks are unchanged.
+- 16:12 CB-2150 and CB-2151 fixed. The test for 2150 fails on the old code ("closing after a save"). curvebook lib 209, desktop_suite 156, 0 failed. Three read-only searchers started 16:07 on exports and files, statistics tables, and figures.
 
 ## Candidates not yet reproduced
 

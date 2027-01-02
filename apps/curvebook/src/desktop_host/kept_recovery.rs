@@ -37,9 +37,7 @@ const PRIMARY_ITEM_ID: &str = "primary";
 const SNAPSHOT_META_FILE_NAME: &str = "snapshot.meta.json";
 const SNAPSHOT_PENDING_META_FILE_NAME: &str = "snapshot.pending.meta.json";
 
-/// Maximum number of kept-recovery child workspaces retained automatically across launches.
-pub const MAX_KEPT_RECOVERY_ENTRIES: usize = 32;
-/// Maximum age (30 days) before an abandoned kept-recovery child workspace expires automatically.
+/// Age (30 days) from which *Discard items older than 30 days* removes a kept-recovery workspace.
 pub const MAX_KEPT_RECOVERY_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,26 +357,11 @@ fn kept_entry_timestamp_ms(dir: &Path) -> u64 {
     std::fs::symlink_metadata(dir.join(SNAPSHOT_FILE_NAME)).ok().and_then(|meta| file_mtime_epoch_ms(&meta)).unwrap_or(0)
 }
 
-/// Prune expired (`age >= MAX_KEPT_RECOVERY_AGE_MS`) or excess (oldest beyond
-/// `MAX_KEPT_RECOVERY_ENTRIES`) closed kept-recovery child directories under `recovery_root`.
+/// Prune closed kept-recovery child directories under `recovery_root` that are older than
+/// `max_age_ms` or beyond the newest `max_entries`.
 ///
 /// Never touches `recovery_root` itself (`primary`), open directories, live peers, active leases,
 /// unrecovered crashes, or snapshots created by newer CurveBook schema versions.
-#[must_use]
-pub fn prune_kept_recovery_work(recovery_root: &Path, open_dirs: &[PathBuf], now_epoch_ms: u64) -> usize {
-    prune_kept_recovery_work_with(
-        recovery_root,
-        open_dirs,
-        now_epoch_ms,
-        std::process::id(),
-        &curvebook_platform::fs::is_pid_alive,
-        MAX_KEPT_RECOVERY_ENTRIES,
-        MAX_KEPT_RECOVERY_AGE_MS,
-    )
-}
-
-/// Like [`prune_kept_recovery_work`], with explicit `current_pid`, `pid_alive` probe, count cap,
-/// and age ceiling for deterministic unit testing.
 #[must_use]
 pub fn prune_kept_recovery_work_with(
     recovery_root: &Path,

@@ -165,19 +165,7 @@ impl CurveBookNativeApp {
             },
             UnsavedCloseAction::DontSave => match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: true }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => {
-                    self.lifecycle.quit_in_progress = false;
-                    if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
-                        if let Ok(win) = self.runtime.window_mut(window_id) {
-                            win.app_mut().egui_views.app_modals.recovery_lock_lost_detail = Some(err.to_string());
-                            win.app_mut().egui_views.app_modals.unsaved_changes_context = UnsavedChangesPromptContext::RecoveryLockLost;
-                            win.app_mut().egui_views.app_modals.unsaved_changes_open = true;
-                        }
-                        self.lifecycle.close_dialog_open = true;
-                    } else {
-                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
-                    }
-                }
+                Err(err) => self.report_close_failure(window_id, &err),
             },
             UnsavedCloseAction::Cancel => {
                 self.lifecycle.close_dialog_open = false;
@@ -297,10 +285,24 @@ impl CurveBookNativeApp {
     pub(super) fn resume_window_close_after_save(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
         match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
             Ok(outcome) => self.apply_close_outcome(ctx, &outcome),
-            Err(err) => {
-                self.lifecycle.quit_in_progress = false;
-                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+            Err(err) => self.report_close_failure(window_id, &err),
+        }
+    }
+
+    /// Report a close that failed. A lost recovery lock opens the dialog with its *Close Anyway*
+    /// button, which the error text names; anything else is a notice.
+    pub(super) fn report_close_failure(&mut self, window_id: DesktopWindowId, err: &crate::desktop_host::DesktopHostError) {
+        self.lifecycle.quit_in_progress = false;
+        if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
+            if let Ok(win) = self.runtime.window_mut(window_id) {
+                let modals = &mut win.app_mut().egui_views.app_modals;
+                modals.recovery_lock_lost_detail = Some(err.to_string());
+                modals.unsaved_changes_context = curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext::RecoveryLockLost;
+                modals.unsaved_changes_open = true;
             }
+            self.lifecycle.close_dialog_open = true;
+        } else {
+            self.set_window_notice(window_id, NoticeSeverity::Error, err.to_string(), None, Some(NoticeKey::Operation(String::from("window.close"))));
         }
     }
 

@@ -272,6 +272,20 @@ Each fix carries a test that failed on the old code. See [the run file](runs/202
 - **Trigger / Impact:** One click permanently removes every older unsaved project.
 - **Suggested Fix:** Ask the same question once for the group. This changes the dialog, so the maintainer has to decide.
 
+### CB-2150 — A lost recovery lock names a *Close Anyway* button that is not there (fixed)
+- **Severity:** `P2` · Pass 2
+- **Location:** `apps/curvebook/src/gui_window/{file_dialog_adapter,intent_dispatch,window_switcher}.rs`, `apps/curvebook/src/gui_window.rs`, `apps/curvebook/src/desktop_host/runtime.rs`
+- **Evidence:** Only two of six close paths opened the dialog. The others showed its text as a notice.
+- **Trigger / Impact:** Closing from the menu, from the window list, after a save or by quitting cannot be completed, and the advice cannot be followed. A failed quit also showed its message on the wrong window.
+- **Suggested Fix:** One helper for every path, and a failed quit brings the affected window to the front. Test: `every_close_path_offers_close_anyway_when_the_recovery_lock_is_lost`.
+
+### CB-2151 — Unused automatic pruning of recovery folders (fixed)
+- **Severity:** `P3` · Pass 4
+- **Location:** `apps/curvebook/src/desktop_host/kept_recovery.rs`
+- **Evidence:** `prune_kept_recovery_work` and its limit of 32 folders had no caller, and the comments said that CurveBook prunes on its own.
+- **Trigger / Impact:** None for users. The next reader is misled about what is deleted.
+- **Suggested Fix:** Removed. Only the button in the recovery prompt deletes old items.
+
 ### Unsettled leads
 
 Questions reviewers raised but did not confirm. They are not findings: reproduce one before giving it an ID, and delete it once settled.
