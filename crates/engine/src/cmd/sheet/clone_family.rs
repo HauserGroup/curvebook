@@ -941,27 +941,13 @@ pub(super) fn graph_references_family(gs: &GraphSheet, id_map: &BTreeMap<SheetId
         })
         || spec.inline_hooks().iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id)))
         || spec.caption.as_ref().is_some_and(|caption| {
-            caption.spans.iter().any(|span| {
-                let binding = match &span.kind {
-                    curvebook_doc::CaptionSpanKind::LinkedClause { binding, .. }
-                    | curvebook_doc::CaptionSpanKind::OverriddenFact { binding, .. } => Some(binding),
-                    curvebook_doc::CaptionSpanKind::AuthorProse { .. }
-                    | curvebook_doc::CaptionSpanKind::RemovedOptionalPlaceholder { .. } => None,
-                };
-                binding.is_some_and(|b| match b {
-                    curvebook_doc::CaptionBindingTarget::Graph { sheet_id } => id_map.contains_key(sheet_id),
-                    curvebook_doc::CaptionBindingTarget::Result { result_sheet_id }
-                    | curvebook_doc::CaptionBindingTarget::Comparison { result_sheet_id, .. } => id_map.contains_key(result_sheet_id),
-                    curvebook_doc::CaptionBindingTarget::Group { source_sheet_id, .. } => id_map.contains_key(source_sheet_id),
-                    curvebook_doc::CaptionBindingTarget::CountingUnit { result_sheet_id, source_sheet_id, .. } => {
-                        result_sheet_id.as_ref().is_some_and(|rid| id_map.contains_key(rid)) || id_map.contains_key(source_sheet_id)
-                    }
-                    curvebook_doc::CaptionBindingTarget::Broken { former_sheet_id: Some(fid), .. } => id_map.contains_key(fid),
-                    curvebook_doc::CaptionBindingTarget::Broken { former_sheet_id: None, .. }
-                    | curvebook_doc::CaptionBindingTarget::AxisUnit { .. }
-                    | curvebook_doc::CaptionBindingTarget::Panel { .. } => false,
-                })
-            })
+            let mut found = false;
+            caption.visit_referenced_sheet_ids(|id| {
+                if id_map.contains_key(id) {
+                    found = true;
+                }
+            });
+            found
         })
         || text_hooks_any_sheet(&spec.title, id_map)
         || text_hooks_any_sheet(&spec.x_axis.title, id_map)

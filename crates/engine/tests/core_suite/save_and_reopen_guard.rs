@@ -52,9 +52,7 @@ fn guard_engine_v050_save_reopen_zip_unpacked_template_and_svg_parity() {
         .unwrap();
 
     // Run two-group analysis (populates `producer_revision`, `residual_definition`, scalars, tabs)
-    session
-        .execute("stats.run", json!({ "sheet_id": "res-t", "source_sheet_id": "d-col", "kind": "unpaired_t" }))
-        .unwrap();
+    session.execute("stats.run", json!({ "sheet_id": "res-t", "source_sheet_id": "d-col", "kind": "unpaired_t" })).unwrap();
 
     // Run deterministic seeded transform with explicit seed
     session
@@ -74,20 +72,10 @@ fn guard_engine_v050_save_reopen_zip_unpacked_template_and_svg_parity() {
     session
         .execute("graph.create", json!({ "sheet_id": "g-col", "data_sheet_id": "d-col", "kind": "column", "title": "Assay {{file:sheet_name}}" }))
         .unwrap();
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": "g-col", "action": "sync" }))
-        .unwrap();
-    session
-        .execute("graph.editCaption", json!({ "sheet_id": "g-col", "action": "insert_prose", "text": "Author caption note." }))
-        .unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-col", "action": "sync" })).unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-col", "action": "insert_prose", "text": "Author caption note." })).unwrap();
 
-    let svg_before = session
-        .execute("graph.exportSvg", json!({ "sheet_id": "g-col" }))
-        .unwrap()
-        .payload["svg"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let svg_before = session.execute("graph.exportSvg", json!({ "sheet_id": "g-col" })).unwrap().payload["svg"].as_str().unwrap().to_owned();
     let rev_before = session.document().result_sheet(&SheetId::new("res-t")).unwrap().producer_revision.clone();
     assert!(rev_before.is_some(), "native calculation must populate producer_revision");
 
@@ -99,22 +87,13 @@ fn guard_engine_v050_save_reopen_zip_unpacked_template_and_svg_parity() {
     session.execute("project.save", json!({ "path": "study.curvebook.d", "unpacked": true })).unwrap();
     assert!(!session.is_dirty(), "session must be clean after unpacked project.save");
 
-    for (label, params) in [
-        ("zip", json!({ "path": "study.curvebook" })),
-        ("unpacked", json!({ "path": "study.curvebook.d", "unpacked": true })),
-    ] {
+    for (label, params) in [("zip", json!({ "path": "study.curvebook" })), ("unpacked", json!({ "path": "study.curvebook.d", "unpacked": true }))] {
         let mut reopened = Session::new().with_path_policy(ExternalPathPolicy::workdir(dir.path()).expect("workdir policy"));
         let out = reopened.execute("project.open", params).unwrap_or_else(|e| panic!("{label} open failed: {e}"));
         assert!(out.warnings.is_empty(), "{label} reopen emitted unexpected warnings: {:?}", out.warnings);
         assert_eq!(reopened.document(), &doc_before, "{label}: reopened document must equal saved document");
 
-        let svg_after = reopened
-            .execute("graph.exportSvg", json!({ "sheet_id": "g-col" }))
-            .unwrap()
-            .payload["svg"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let svg_after = reopened.execute("graph.exportSvg", json!({ "sheet_id": "g-col" })).unwrap().payload["svg"].as_str().unwrap().to_owned();
         assert_eq!(svg_after, svg_before, "{label}: reopened figure SVG must match pre-save SVG");
 
         // Deterministic `project.recalculate` must preserve Simulate output verbatim.
@@ -153,17 +132,12 @@ fn guard_save_as_relative_and_distant_folder_link_portability() {
     session
         .execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Linked", "kind": "column", "cols": 2, "rows": 4, "auto_graph": false }))
         .unwrap();
-    session
-        .execute("table.importCsv", json!({ "sheet_id": "d1", "path": csv_path.to_string_lossy(), "link": true, "has_header": true }))
-        .unwrap();
+    session.execute("table.importCsv", json!({ "sheet_id": "d1", "path": csv_path.to_string_lossy(), "link": true, "has_header": true })).unwrap();
 
     let abs_proj = data_dir.join("proj.curvebook");
     session.execute("project.save", json!({ "path": abs_proj.to_string_lossy() })).unwrap();
-    let rel_after_abs = session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
-        .spec
-        .source
-        .external_relative_path()
-        .map(str::to_owned);
+    let rel_after_abs =
+        session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
     assert_eq!(rel_after_abs.as_deref(), Some("measurements.csv"), "absolute save in same dir must record portable relative_path");
 
     // Save again via a relative path from current working directory (computed relative to cwd if possible,
@@ -171,22 +145,15 @@ fn guard_save_as_relative_and_distant_folder_link_portability() {
     let cwd = std::env::current_dir().unwrap();
     if let Ok(rel_proj) = abs_proj.strip_prefix(&cwd) {
         session.execute("project.save", json!({ "path": rel_proj.to_string_lossy() })).unwrap();
-        let rel_after = session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
-            .spec
-            .source
-            .external_relative_path()
-            .map(str::to_owned);
+        let rel_after =
+            session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
         assert_eq!(rel_after.as_deref(), Some("measurements.csv"), "CB-1662: relative save path must preserve portable relative_path");
     } else {
         // Fallback: save to a workdir-relative path via ExternalPathPolicy::workdir
-        let mut s2 = Session::from_document(session.document().clone())
-            .with_path_policy(ExternalPathPolicy::workdir(&data_dir).expect("workdir"));
+        let mut s2 = Session::from_document(session.document().clone()).with_path_policy(ExternalPathPolicy::workdir(&data_dir).expect("workdir"));
         s2.execute("project.save", json!({ "path": "proj-rel.curvebook" })).unwrap();
-        let rel_after = s2.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
-            .spec
-            .source
-            .external_relative_path()
-            .map(str::to_owned);
+        let rel_after =
+            s2.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
         assert_eq!(rel_after.as_deref(), Some("measurements.csv"), "CB-1662: relative save path must preserve portable relative_path");
     }
 
@@ -199,11 +166,8 @@ fn guard_save_as_relative_and_distant_folder_link_portability() {
     let distant_proj = distant_dir.join("distant.curvebook");
 
     session.execute("project.save", json!({ "path": distant_proj.to_string_lossy() })).unwrap();
-    let rel_after_distant = session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
-        .spec
-        .source
-        .external_relative_path()
-        .map(str::to_owned);
+    let rel_after_distant =
+        session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
     assert!(
         rel_after_distant.is_none(),
         "CB-1441: Save As to distant folder (>3 parent hops) must clear stale relative_path, got {rel_after_distant:?}"
@@ -214,10 +178,7 @@ fn guard_save_as_relative_and_distant_folder_link_portability() {
     let mut reopened = Session::new();
     reopened.execute("project.open", json!({ "path": distant_proj.to_string_lossy() })).unwrap();
     reopened
-        .execute(
-            "project.recalculate",
-            json!({ "include_external_links": true, "authorized_external_paths": [csv_path.to_string_lossy()] }),
-        )
+        .execute("project.recalculate", json!({ "include_external_links": true, "authorized_external_paths": [csv_path.to_string_lossy()] }))
         .unwrap();
     let ds = reopened.document().data_sheet(&SheetId::new("d1")).unwrap();
     assert_eq!(
@@ -274,8 +235,11 @@ fn guard_wal_recovery_v050_commands_and_clean_discard() {
 #[test]
 fn guard_project_merge_isolates_dangling_caption_sheet_references() {
     let mut host = Session::new();
-    host.execute("sheet.createData", json!({ "sheet_id": "d-host", "title": "Host Data", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }))
-        .unwrap();
+    host.execute(
+        "sheet.createData",
+        json!({ "sheet_id": "d-host", "title": "Host Data", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }),
+    )
+    .unwrap();
 
     let mut donor_doc = ProjectDocument::new("Donor").unwrap();
     let ds = DataSheet::new("d-donor", "Donor Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap()))
@@ -317,16 +281,12 @@ fn guard_project_merge_isolates_dangling_caption_sheet_references() {
     let merged_graph = host.document().graph_sheet(&SheetId::new("g-donor")).unwrap();
     let caption = merged_graph.spec.caption.as_ref().unwrap();
     let bound_id = match &caption.spans[0].kind {
-        curvebook_doc::CaptionSpanKind::LinkedClause {
-            binding: curvebook_doc::CaptionBindingTarget::Group { source_sheet_id, .. },
-            ..
-        } => source_sheet_id.as_str(),
+        curvebook_doc::CaptionSpanKind::LinkedClause { binding: curvebook_doc::CaptionBindingTarget::Group { source_sheet_id, .. }, .. } => {
+            source_sheet_id.as_str()
+        }
         other => panic!("unexpected caption span: {other:?}"),
     };
-    assert_ne!(
-        bound_id, "d-host",
-        "project.merge must isolate dangling caption sheet reference so it never silently binds to host sheet `d-host`"
-    );
+    assert_ne!(bound_id, "d-host", "project.merge must isolate dangling caption sheet reference so it never silently binds to host sheet `d-host`");
 }
 
 #[test]
@@ -342,7 +302,8 @@ fn guard_moved_project_folder_save_preserves_portable_relative_link() {
     fs::write(&old_csv, "Ctrl,Drug\n10,20\n12,22\n").unwrap();
 
     let mut s1 = Session::new();
-    s1.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "cols": 2, "rows": 4, "auto_graph": false })).unwrap();
+    s1.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "cols": 2, "rows": 4, "auto_graph": false }))
+        .unwrap();
     s1.execute("table.importCsv", json!({ "sheet_id": "d1", "path": old_csv.to_string_lossy(), "link": true, "has_header": true })).unwrap();
     let old_proj = old_dir.join("proj.curvebook");
     s1.execute("project.save", json!({ "path": old_proj.to_string_lossy() })).unwrap();
@@ -358,11 +319,8 @@ fn guard_moved_project_folder_save_preserves_portable_relative_link() {
     s2.execute("project.open", json!({ "path": moved_proj.to_string_lossy() })).unwrap();
     s2.execute("project.save", json!({ "path": saved_v2.to_string_lossy() })).unwrap();
 
-    let rel_after_save = s2.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
-        .spec
-        .source
-        .external_relative_path()
-        .map(str::to_owned);
+    let rel_after_save =
+        s2.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
     assert_eq!(
         rel_after_save.as_deref(),
         Some("data.csv"),
@@ -373,11 +331,7 @@ fn guard_moved_project_folder_save_preserves_portable_relative_link() {
     fs::write(&moved_csv, "Ctrl,Drug\n77,88\n79,90\n").unwrap();
     let mut s3 = Session::new();
     s3.execute("project.open", json!({ "path": saved_v2.to_string_lossy() })).unwrap();
-    s3.execute(
-        "project.recalculate",
-        json!({ "include_external_links": true, "authorized_external_paths": [moved_csv.to_string_lossy()] }),
-    )
-    .unwrap();
+    s3.execute("project.recalculate", json!({ "include_external_links": true, "authorized_external_paths": [moved_csv.to_string_lossy()] })).unwrap();
     assert_eq!(
         s3.document().data_sheet(&SheetId::new("d1")).unwrap().cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()),
         Some(77.0),

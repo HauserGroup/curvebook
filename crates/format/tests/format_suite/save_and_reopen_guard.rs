@@ -17,14 +17,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisLinkGroup, AxisSlot, CURRENT_SCHEMA_VERSION, CaptionAxisSlot, CaptionBindingTarget, CaptionSpan,
-    CaptionSpanKind, CaptionSpanReviewState, Cell, CellCoord, ColumnDesignHint, ColumnTable, ContingencySpec, DataSheet, DatasetFitPrecision,
-    ExpectedInputMode, ExtrapolatedMidpoint, FigureCaptionSpec, FitBandKind, FitPrecisionClass, FittedCurveSupport, GraphSheet, GraphSpec,
-    ImageMimeKind, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, LinkSource,
-    LinkedDataRegion, MAX_TITLE_BYTES, MultipleVariablesTable, NamedCheckpoint, OneWayAnovaSpec, PlacementMode, ProducerRevision, ProjectDocument,
-    ProjectImageAsset, ProtrusionGridSpec, ResidualDefinition, ResidualKind, ResultCell, ResultProvenance, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, RocAbnormalDirection, RocEvaluationScope, RocSpec, SheetCellRange, SheetId, SheetOrigin,
-    StudyDeclaration, StudyNormalizationBasis, StudySourceRef, SurvivalAnalysisSpec, SurvivalStatusCode, TableArchetype, TwoGroupSpec, XyTable,
+    AnalysisKind, AnalysisSpec, AxisLinkGroup, AxisSlot, CURRENT_SCHEMA_VERSION, CaptionAxisSlot, CaptionBindingTarget, CaptionSpan, CaptionSpanKind,
+    CaptionSpanReviewState, Cell, CellCoord, ColumnDesignHint, ColumnTable, ContingencySpec, DataSheet, DatasetFitPrecision, ExpectedInputMode,
+    ExtrapolatedMidpoint, FigureCaptionSpec, FitBandKind, FitPrecisionClass, FittedCurveSupport, GraphSheet, GraphSpec, ImageMimeKind,
+    ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, LinkSource, LinkedDataRegion,
+    MAX_TITLE_BYTES, MultipleVariablesTable, NamedCheckpoint, OneWayAnovaSpec, PlacementMode, ProducerRevision, ProjectDocument, ProjectImageAsset,
+    ProtrusionGridSpec, ResidualDefinition, ResidualKind, ResultCell, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
+    ResultTabKind, RocAbnormalDirection, RocEvaluationScope, RocSpec, SheetCellRange, SheetId, SheetOrigin, StudyDeclaration,
+    StudyNormalizationBasis, StudySourceRef, SurvivalAnalysisSpec, SurvivalStatusCode, TableArchetype, TwoGroupSpec, XyTable,
 };
 use curvebook_format::{
     ArchiveManifest, FormatError, TemplateMetadata, ZipArchive, ZipWriter, ensure_existing_archive_not_newer_bytes,
@@ -69,7 +69,15 @@ fn minimal_progressive_jpeg(width: u16, height: u16) -> Vec<u8> {
     out
 }
 
-fn make_external_csv_link(id: &str, path: &str, rel: Option<&str>, rows: usize, cols: usize, filter: ImportFilterSpec, owned: Option<Vec<CellCoord>>) -> LinkedDataRegion {
+fn make_external_csv_link(
+    id: &str,
+    path: &str,
+    rel: Option<&str>,
+    rows: usize,
+    cols: usize,
+    filter: ImportFilterSpec,
+    owned: Option<Vec<CellCoord>>,
+) -> LinkedDataRegion {
     let spec = ImportLinkSpec {
         source: LinkSource::ExternalDelimitedFile {
             path: path.to_owned(),
@@ -168,8 +176,7 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
     doc.add_info_sheet(info).unwrap();
 
     // 4. Computed ResultSheet carrying EVERY v0.5.0..HEAD result metadata field.
-    let mut two_group = TwoGroupSpec::default();
-    two_group.difference_direction = Some(curvebook_doc::DifferenceDirection::SecondMinusFirst);
+    let two_group = TwoGroupSpec { difference_direction: Some(curvebook_doc::DifferenceDirection::SecondMinusFirst), ..TwoGroupSpec::default() };
     let mut res_computed = ResultSheet::new(AnalysisSpec::new("res-comp", "d-col", AnalysisKind::TwoGroupComparison(two_group)).unwrap()).unwrap();
     res_computed.status = ResultStatus::UpToDate;
     res_computed.tabs.push(ResultTab {
@@ -200,17 +207,18 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
     doc.add_result_sheet(res_computed).unwrap();
 
     // 5. FrozenStale result sheet + v0.5.0 ROC / Contingency / Survival analysis specs.
-    let mut roc_spec = RocSpec::default();
-    roc_spec.abnormal_direction = RocAbnormalDirection::LowerIsPositive;
-    roc_spec.evaluation_scope = Some(RocEvaluationScope::ExternalValidation);
+    let roc_spec = RocSpec {
+        abnormal_direction: RocAbnormalDirection::LowerIsPositive,
+        evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+        ..RocSpec::default()
+    };
     let mut res_frozen = ResultSheet::new(AnalysisSpec::new("res-roc", "d-col", AnalysisKind::RocCurve(roc_spec)).unwrap()).unwrap();
     res_frozen.frozen = true;
     res_frozen.status = ResultStatus::FrozenStale;
     res_frozen.producer_revision = Some(ProducerRevision::new("0.4.9", 17, None));
     doc.add_result_sheet(res_frozen).unwrap();
 
-    let mut cont = ContingencySpec::default();
-    cont.expected_input_mode = Some(ExpectedInputMode::Counts);
+    let cont = ContingencySpec { expected_input_mode: Some(ExpectedInputMode::Counts), ..ContingencySpec::default() };
     let res_cont = ResultSheet::new(AnalysisSpec::new("res-cont", "d-col", AnalysisKind::Contingency(cont)).unwrap()).unwrap();
     doc.add_result_sheet(res_cont).unwrap();
 
@@ -242,7 +250,8 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
     doc.add_result_sheet(res_surv).unwrap();
 
     // 6. Imported result sheet (must stay Imported on save/reopen and be stripped from `.cbtemplate`).
-    let mut res_imp = ResultSheet::new(AnalysisSpec::new("res-imp", "d-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+    let mut res_imp =
+        ResultSheet::new(AnalysisSpec::new("res-imp", "d-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
     res_imp.status = ResultStatus::Imported;
     res_imp.provenance = ResultProvenance::Imported {
         source_format: String::from("pzfx"),
@@ -278,10 +287,7 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
                     required_qualification: false,
                 },
             },
-            CaptionSpan {
-                id: String::from("sp-prose"),
-                kind: CaptionSpanKind::AuthorProse { text: String::from(" Mean ± SD across replicates.") },
-            },
+            CaptionSpan { id: String::from("sp-prose"), kind: CaptionSpanKind::AuthorProse { text: String::from(" Mean ± SD across replicates.") } },
             CaptionSpan {
                 id: String::from("sp-override"),
                 kind: CaptionSpanKind::OverriddenFact {
@@ -511,7 +517,8 @@ fn save_reopen_v050_to_head_zip_unpacked_and_template_matrix() {
 
 fn make_v13_base_doc() -> ProjectDocument {
     let mut v13_base = ProjectDocument::new("V13 Migration Guard").unwrap();
-    let ds = DataSheet::new("d1", "Scatter", TableArchetype::Xy(XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).unwrap())).unwrap();
+    let ds =
+        DataSheet::new("d1", "Scatter", TableArchetype::Xy(XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).unwrap())).unwrap();
     let gs = GraphSheet {
         id: SheetId::new("g1"),
         title: String::from("Dense Scatter"),
@@ -521,11 +528,14 @@ fn make_v13_base_doc() -> ProjectDocument {
         color_tag: None,
         origin: None,
     };
-    let mut lspec = LayoutSpec::default();
-    lspec.col_gutter_pt = 24.0;
-    lspec.row_gutter_pt = 24.0;
-    lspec.protrusion_grid = ProtrusionGridSpec { enabled: true, col_gap_pt: Some(12.0), row_gap_pt: Some(18.0), ..ProtrusionGridSpec::default() };
-    let ls = LayoutSheet { id: SheetId::new("l1"), title: String::from("Layout"), spec: lspec, floating_notes: Vec::new(), color_tag: None, origin: None };
+    let lspec = LayoutSpec {
+        col_gutter_pt: 24.0,
+        row_gutter_pt: 24.0,
+        protrusion_grid: ProtrusionGridSpec { enabled: true, col_gap_pt: Some(12.0), row_gap_pt: Some(18.0), ..ProtrusionGridSpec::default() },
+        ..LayoutSpec::default()
+    };
+    let ls =
+        LayoutSheet { id: SheetId::new("l1"), title: String::from("Layout"), spec: lspec, floating_notes: Vec::new(), color_tag: None, origin: None };
     v13_base.add_data_sheet(ds).unwrap();
     v13_base.add_graph_sheet(gs).unwrap();
     v13_base.add_layout_sheet(ls).unwrap();
@@ -548,8 +558,7 @@ fn guard_v13_protrusion_gutter_sentinel_migrates_to_inherit() {
     );
     let migrated_v13 = open_project_bytes(&v13_bytes).expect("v13 archive must migrate cleanly");
     assert_eq!(
-        migrated_v13.layout_sheets[0].spec.protrusion_grid.col_gap_pt,
-        None,
+        migrated_v13.layout_sheets[0].spec.protrusion_grid.col_gap_pt, None,
         "CB-1408: v13 default 12.0 pt protrusion gutter sentinel must migrate to None (inherit)"
     );
     assert_eq!(
@@ -624,7 +633,8 @@ fn guard_v020_legacy_axis_and_color_values_normalize_on_open() {
         "strict GraphSheet deserialization must still reject invalid legacy axis/color values"
     );
 
-    let (opened_v020, v020_warnings) = open_project_bytes_with_warnings(&v020_bytes).expect("CB-1553: v0.2.0 legacy axis values must normalize on load");
+    let (opened_v020, v020_warnings) =
+        open_project_bytes_with_warnings(&v020_bytes).expect("CB-1553: v0.2.0 legacy axis values must normalize on load");
     assert!(!v020_warnings.is_empty(), "CB-1553: normalizing legacy axis values must emit load warnings");
     assert!(opened_v020.graph_sheets[0].spec.x_axis.segments[0].major_tick_interval.is_none());
     assert!(opened_v020.graph_sheets[0].spec.y_axis.gap_width_pt >= 0.0);
@@ -641,18 +651,16 @@ fn guard_v020_legacy_axis_and_color_values_normalize_on_open() {
 fn guard_v030_progressive_jpeg_reopens_cleanly() {
     let mut jpeg_doc = ProjectDocument::new("Progressive JPEG Guard").unwrap();
     jpeg_doc
-        .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap())
+        .add_data_sheet(
+            DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap(),
+        )
         .unwrap();
     let prog_jpeg = minimal_progressive_jpeg(4000, 3000);
     let asset_id = curvebook_doc::image::content_addressed_asset_id(&prog_jpeg);
-    jpeg_doc.image_assets.push(ProjectImageAsset {
-        asset_id,
-        media_type: ImageMimeKind::Jpeg,
-        pixel_size: (4000, 3000),
-        bytes: prog_jpeg,
-    });
+    jpeg_doc.image_assets.push(ProjectImageAsset { asset_id, media_type: ImageMimeKind::Jpeg, pixel_size: (4000, 3000), bytes: prog_jpeg });
     let jpeg_bytes = save_project_bytes(&jpeg_doc).expect("save project with 4000x3000 progressive JPEG");
-    let (reopened_jpeg, _jpeg_warnings) = open_project_bytes_with_warnings(&jpeg_bytes).expect("CB-1444: progressive 4000x3000 JPEG must reopen cleanly");
+    let (reopened_jpeg, _jpeg_warnings) =
+        open_project_bytes_with_warnings(&jpeg_bytes).expect("CB-1444: progressive 4000x3000 JPEG must reopen cleanly");
     assert_eq!(reopened_jpeg.image_assets.len(), 1);
 }
 
@@ -660,7 +668,8 @@ fn guard_v030_progressive_jpeg_reopens_cleanly() {
 fn guard_large_uneven_linked_csv_reopens_identically() {
     let mut linked_doc = ProjectDocument::new("Large Linked CSV").unwrap();
     let mut ds_big =
-        DataSheet::new("d-big", "Big Link", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6_000).unwrap())).unwrap();
+        DataSheet::new("d-big", "Big Link", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6_000).unwrap()))
+            .unwrap();
     let mut owned = Vec::with_capacity(12_000);
     for r in 0..6_000 {
         owned.push(CellCoord::new(r, 0, 0));
@@ -685,7 +694,9 @@ fn guard_large_uneven_linked_csv_reopens_identically() {
 fn guard_large_v030_checkpoints_upgrade_cleanly() {
     let mut cp_doc = ProjectDocument::new("Large Checkpoints").unwrap();
     cp_doc
-        .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap())
+        .add_data_sheet(
+            DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap(),
+        )
         .unwrap();
     let base_snap = serde_json::to_string(&cp_doc).unwrap();
     // 5 x 14 MiB exceeds the old 64 MiB JSON DOM cap while staying under checkpoint limits (`CB-1592`).
@@ -739,7 +750,9 @@ fn guard_oversized_manifest_refused_on_save_not_reopen() {
 fn guard_v17_migration_never_fabricates_producer_revision() {
     let mut v17_res_doc = ProjectDocument::new("V17 Provenance").unwrap();
     v17_res_doc
-        .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap())).unwrap())
+        .add_data_sheet(
+            DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap())).unwrap(),
+        )
         .unwrap();
     let mut rs = ResultSheet::new(AnalysisSpec::new("r1", "d1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap()).unwrap();
     rs.status = ResultStatus::UpToDate;
