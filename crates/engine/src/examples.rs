@@ -918,7 +918,7 @@ fn complete_qpcr_tidy_calculated(session: &mut Session) -> Result<(), EngineErro
                 "scale": "log2",
                 "min": 0.5,
                 "max": 8.0,
-                "additional_ticks": [{ "value": 1.0, "label": "1", "draw_gridline": true }],
+                "additional_ticks": [{ "value": 1.0, "label": "", "draw_gridline": true }],
             },
         }),
     )?;
