@@ -610,10 +610,7 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
                 }
             }
             AnalysisKind::OneWayAnova(ow) => {
-                if matches!(
-                    ow.method,
-                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
-                ) {
+                if matches!(ow.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman) {
                     column_paired = true;
                 }
             }

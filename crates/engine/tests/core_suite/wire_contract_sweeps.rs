@@ -1046,10 +1046,13 @@ fn analysis_spec_option_effectivity_sweep() -> Result<(), String> {
             AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { baseline: AucBaseline::Fixed { value: 10.0 }, ..Default::default() }),
         ),
         (
-            "AreaUnderCurveSpec::independent_time_points",
+            "AreaUnderCurveSpec::replicate_mode",
             "xy-rep",
-            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: false, ..Default::default() }),
-            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: true, ..Default::default() }),
+            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { replicate_mode: curvebook_doc::AucReplicateMode::RowMeanOnly, ..Default::default() }),
+            AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec {
+                replicate_mode: curvebook_doc::AucReplicateMode::IndependentCohortsBailer,
+                ..Default::default()
+            }),
         ),
         // LeveneTestSpec
         (

@@ -131,8 +131,7 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         baseline: AucBaseline::FirstPoint,
         x_min: Some(0.0),
         x_max: Some(60.0),
-        independent_time_points: false,
-        replicate_mode: None,
+        replicate_mode: curvebook_doc::AucReplicateMode::RowMeanOnly,
         min_peak_height: 0.25,
         min_area_fraction: 0.05,
     };
@@ -1063,8 +1062,6 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,

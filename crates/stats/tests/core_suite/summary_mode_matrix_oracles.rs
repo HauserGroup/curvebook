@@ -128,7 +128,8 @@ fn representative_stats_kinds(proc_id: SummaryModeProcedure) -> Vec<AnalysisKind
         ],
         SummaryModeProcedure::OneWayAnovaRawOnly => vec![
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
                 ..OneWayAnovaSpec::default()
             }),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..OneWayAnovaSpec::default() }),
@@ -136,7 +137,8 @@ fn representative_stats_kinds(proc_id: SummaryModeProcedure) -> Vec<AnalysisKind
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::LognormalOrdinary, ..OneWayAnovaSpec::default() }),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::LognormalWelchBf, ..OneWayAnovaSpec::default() }),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
+                method: OneWayMethod::LognormalRepeatedMeasures,
+                sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
                 ..OneWayAnovaSpec::default()
             }),
         ],
@@ -161,7 +163,7 @@ fn representative_stats_kinds(proc_id: SummaryModeProcedure) -> Vec<AnalysisKind
                 retention_rule: Default::default(),
                 emit_extra_matrices: false,
             }),
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
             AnalysisKind::Multivariate(MultivariateSpec::Clustering {
                 k_means_k: Some(2),
                 distance: ClusterDistance::Euclidean,

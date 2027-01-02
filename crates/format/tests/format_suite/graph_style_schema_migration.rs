@@ -41,7 +41,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
 
 #[test]
 fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
     // A v13 project carries none of the v14 fields; migration must open it with their defaults.
     let mut v13_doc = styled_project()?;
@@ -316,7 +316,7 @@ fn schema_v11_to_v12_migration_stamps_unified_v1_materializes_defaults_and_refus
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles, SizePt, SmallNErrorBars};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = super::schema_and_migrations::base_image_project();
@@ -400,5 +400,134 @@ fn schema_v11_to_v12_migration_stamps_unified_v1_materializes_defaults_and_refus
     let err = open_project_bytes(&super::common::build_archive_zip_from_value(&future_val, future_ver)).unwrap_err();
     assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future_ver, max_supported: CURRENT_SCHEMA_VERSION });
 
+    Ok(())
+}
+
+#[test]
+fn schema_v19_to_v20_migrates_all_six_legacy_fields() -> TestResult {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AucReplicateMode, CorrelationMethod, GroupedTable, ModelComparisonMethod,
+        ModelComparisonQuestion, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ResultSheet, RmSphericityCorrection,
+        SubcolumnMode, SurvivalAnalysisSpec, SurvivalStatusCode, SurvivalStatusCodes, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("V19 Legacy Hygiene")?;
+    let xy = DataSheet::new("ds-xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4)?))?;
+    let col = DataSheet::new("ds-col", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4)?))?;
+    let grp = DataSheet::new("ds-grp", "Grp", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3)?))?;
+    doc.add_data_sheet(xy)?;
+    doc.add_data_sheet(col)?;
+    doc.add_data_sheet(grp)?;
+
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("r-auc", "ds-xy", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default()))?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-corr",
+        "ds-col",
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-rm",
+        "ds-col",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-km",
+        "ds-col",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: Default::default(),
+            mv_time_column: Some(0),
+            mv_status_column: Some(1),
+            mv_group_column: None,
+            status_codes: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group: None,
+            display_metric: None,
+        }),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        "r-nl",
+        "ds-xy",
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("four_pl"))),
+    )?)?)?;
+
+    // Synthesize a schema-v19 JSON document carrying all 6 legacy fields.
+    let mut v19 = serde_json::to_value(&doc)?;
+    v19["schema_version"] = json!(19);
+    // 5. GroupedTable::replicate_stacking
+    v19["data_sheets"][2]["archetype"]["Grouped"]["replicate_stacking"] = json!("Stacked");
+    // 1. AreaUnderCurveSpec::independent_time_points
+    let auc_obj = v19["result_sheets"][0]["analysis"]["kind"]["AreaUnderCurve"].as_object_mut().ok_or("auc")?;
+    auc_obj.remove("replicate_mode");
+    auc_obj.insert(String::from("independent_time_points"), json!(true));
+    // 2. CorrelationMatrix::spearman_rank
+    let corr_obj = v19["result_sheets"][1]["analysis"]["kind"]["Multivariate"]["CorrelationMatrix"].as_object_mut().ok_or("corr")?;
+    corr_obj.remove("method");
+    corr_obj.insert(String::from("spearman_rank"), json!(true));
+    // 3. OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }
+    let rm_obj = v19["result_sheets"][2]["analysis"]["kind"]["OneWayAnova"].as_object_mut().ok_or("rm")?;
+    rm_obj.insert(String::from("method"), json!({ "RepeatedMeasures": { "geisser_greenhouse": true } }));
+    rm_obj.insert(String::from("sphericity_correction"), json!(null));
+    // 4. SurvivalAnalysisSpec::KaplanMeier::{event_code, censored_code}
+    let km_obj = v19["result_sheets"][3]["analysis"]["kind"]["Survival"]["KaplanMeier"].as_object_mut().ok_or("km")?;
+    km_obj.remove("status_codes");
+    km_obj.insert(String::from("event_code"), json!(2.0));
+    km_obj.insert(String::from("censored_code"), json!(9.0));
+    // 6. NonlinearFitSpec::comparison
+    let nl_obj = v19["result_sheets"][4]["analysis"]["kind"]["NonlinearRegression"].as_object_mut().ok_or("nl")?;
+    nl_obj.insert(String::from("comparison"), json!({ "Aicc": { "alternative_equation_id": "three_pl" } }));
+
+    let v19_zip = super::common::build_archive_zip_from_value(&v19, 19);
+    let migrated = open_project_bytes(&v19_zip)?;
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+
+    match &migrated.result_sheets[0].analysis.kind {
+        AnalysisKind::AreaUnderCurve(a) => assert_eq!(a.replicate_mode, AucReplicateMode::IndependentCohortsBailer),
+        other => return Err(format!("expected AreaUnderCurve, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[1].analysis.kind {
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) => assert_eq!(*method, CorrelationMethod::Spearman),
+        other => return Err(format!("expected CorrelationMatrix, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[2].analysis.kind {
+        AnalysisKind::OneWayAnova(ow) => {
+            assert_eq!(ow.method, OneWayMethod::RepeatedMeasures);
+            assert_eq!(ow.sphericity_correction, RmSphericityCorrection::GreenhouseGeisser);
+        }
+        other => return Err(format!("expected OneWayAnova, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[3].analysis.kind {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { status_codes, .. }) => {
+            assert_eq!(
+                *status_codes,
+                Some(SurvivalStatusCodes { event: Some(SurvivalStatusCode::Number(2.0)), censored: Some(SurvivalStatusCode::Number(9.0)) })
+            );
+        }
+        other => return Err(format!("expected KaplanMeier, got {other:?}").into()),
+    }
+    match &migrated.result_sheets[4].analysis.kind {
+        AnalysisKind::NonlinearRegression(nl) => {
+            assert_eq!(
+                nl.effective_comparison(),
+                Some((
+                    ModelComparisonMethod::Aicc,
+                    ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("three_pl") }
+                ))
+            );
+        }
+        other => return Err(format!("expected NonlinearRegression, got {other:?}").into()),
+    }
+
+    // Round-trip save + reopen at v20 preserves everything cleanly.
+    let reopened = open_project_bytes(&save_project_bytes(&migrated)?)?;
+    assert_eq!(reopened, migrated);
     Ok(())
 }

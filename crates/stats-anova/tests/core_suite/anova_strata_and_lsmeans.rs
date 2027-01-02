@@ -879,7 +879,12 @@ fn run_ow_rm(sh: &DataSheet, gg: bool, mult: MultiplicityMethod, cov: ResidualCo
     run_kind(
         sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: if gg {
+                curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
+            } else {
+                curvebook_doc::RmSphericityCorrection::None
+            },
             residual_covariance: cov,
             multiplicity: MultiplicitySpec {
                 method: mult,

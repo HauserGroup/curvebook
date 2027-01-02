@@ -88,9 +88,10 @@ fn make_nonlinear_spec(
     eq_id: &str,
     method: FitMethod,
     rules: Vec<ParameterRule>,
-    comparison: Option<ModelComparisonSpec>,
+    comparison: Option<(curvebook_doc::ModelComparisonMethod, curvebook_doc::ModelComparisonQuestion)>,
     interpolate_unknowns: bool,
 ) -> AnalysisSpec {
+    let (comparison_method, comparison_question) = comparison.map_or((None, None), |(m, q)| (Some(m), Some(q)));
     AnalysisSpec::new(
         result_id,
         source_id,
@@ -98,7 +99,8 @@ fn make_nonlinear_spec(
             equation_id: eq_id.to_owned(),
             method,
             parameter_rules: rules,
-            comparison,
+            comparison_method,
+            comparison_question,
             confidence_bands: true,
             interpolate_unknowns,
             ..NonlinearFitSpec::new(eq_id)
@@ -585,7 +587,10 @@ fn core_workflow_rout_shared_global_4pl_aicc_extra_ss_f_and_ci_ribbons() {
         "log_agonist_vs_response_4pl",
         FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
         shared_rules.clone(),
-        Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("log_agonist_vs_response_3pl") }),
+        Some((
+            curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF,
+            curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") },
+        )),
         false,
     );
     let spec_aicc = make_nonlinear_spec(
@@ -594,7 +599,10 @@ fn core_workflow_rout_shared_global_4pl_aicc_extra_ss_f_and_ci_ribbons() {
         "log_agonist_vs_response_4pl",
         FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
         shared_rules,
-        Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("log_agonist_vs_response_3pl") }),
+        Some((
+            curvebook_doc::ModelComparisonMethod::Aicc,
+            curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") },
+        )),
         false,
     );
 

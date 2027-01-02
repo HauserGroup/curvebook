@@ -536,9 +536,10 @@ fn pre10_storage_contract_sort_copy_and_memory_footprint() {
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: Some(2.0),
-        censored_code: Some(9.0),
-        status_codes: None,
+        status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+            event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+            censored: Some(curvebook_doc::SurvivalStatusCode::Number(9.0)),
+        }),
         treat_other_as: SurvivalOtherValuePolicy::Exclude,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),

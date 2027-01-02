@@ -839,10 +839,9 @@ fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
 fn quick_anova_button_follows_the_matched_design_of_the_table() {
     use curvebook_doc::OneWayMethod;
 
-    for (hint, expected) in [
-        (ColumnDesignHint::PairedRepeatedMeasures, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
-        (ColumnDesignHint::UnpairedReplicates, OneWayMethod::WelchAnova),
-    ] {
+    for (hint, expected) in
+        [(ColumnDesignHint::PairedRepeatedMeasures, OneWayMethod::RepeatedMeasures), (ColumnDesignHint::UnpairedReplicates, OneWayMethod::WelchAnova)]
+    {
         let mut col = ColumnTable::new(hint, 3, 5).unwrap();
         for (c, values) in [[10.0, 20.0, 30.0, 40.0, 50.0], [11.0, 21.0, 32.0, 41.0, 51.0], [13.0, 22.0, 33.0, 44.0, 52.0]].iter().enumerate() {
             for (r, v) in values.iter().enumerate() {

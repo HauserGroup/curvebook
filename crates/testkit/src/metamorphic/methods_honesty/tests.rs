@@ -451,9 +451,9 @@ fn alpha_confidence_sidedness_sphericity_and_pairing_mismatches_caught() {
     let mut rm = make_sheet(
         "r-rm-hf",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-            sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: RmSphericityCorrection::HuynhFeldt,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     );
     rm.scalars.push(ResultScalarEntry { key: "Greenhouse-Geisser epsilon".to_owned(), data_set_index: None, value: 0.88, units: None });
@@ -522,8 +522,6 @@ fn additional_fallbacks_summary_row_labels_and_sample_accounting_caught() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: RegressionCiMethod::ProfileLikelihood,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
         }),
@@ -817,8 +815,6 @@ fn surgical_false_positive_negative_controls_preserve_real_detections() {
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -943,10 +939,10 @@ fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_fail
     let mut shrink = make_sheet(
         "r-rm-shrink",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             mixed_effects_reml: true,
             compute_effect_sizes: false,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     );
     shrink.tabs.push(ResultTab {
@@ -983,8 +979,6 @@ fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_fail
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,

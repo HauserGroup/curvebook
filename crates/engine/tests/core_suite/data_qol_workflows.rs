@@ -554,13 +554,12 @@ fn w3a_engine_commands_mc_sort_and_analysis_regressions() {
     );
     ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-corr", "source_sheet_id": "mv-anc", "kind": "kendall", "selected_data_sets": [1, 2] }));
     ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-corr", "spearman_rank": true }));
-    let AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::CorrelationMatrix { spearman_rank, method }) =
+    let AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::CorrelationMatrix { method }) =
         &s.document().result_sheet(&SheetId::new("res-corr")).unwrap().analysis.kind
     else {
         panic!("expected CorrelationMatrix");
     };
-    assert!(*spearman_rank);
-    assert_eq!(*method, Some(CorrelationMethod::Spearman));
+    assert_eq!(*method, CorrelationMethod::Spearman);
 
     // 7. DE-4 + DE-8 + DE-10 + G-4 + DE-13: Monte Carlo on GeneratedSequence + RandomSample scratch doc
     // + Contingency O(k) + exact u64 seed + long ID + delete protection on MC tracked_scalars.

@@ -41,7 +41,7 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() }),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..Default::default() }),
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures, ..Default::default() }),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::Friedman, ..Default::default() }),
         ],
         &[0, 99],
@@ -94,8 +94,6 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -128,8 +126,6 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: Default::default(),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
             }),
@@ -142,7 +138,7 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
                 ..Default::default()
             }),
             AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 1, y_column: 0 }),
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
             AnalysisKind::Multivariate(MultivariateSpec::Pca {
                 standardize: true,
                 parallel_analysis_seed: None,
@@ -540,8 +536,12 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     assert_p_stars_ns(&tab_by_id(&r_glm, "glm-linear-params").rows[1][3], "GLM param 99%");
     assert_p_stars_ns(&tab_by_id(&r_glm, "glm-linear-anova").rows[0][4], "GLM ANOVA 99%");
     assert_p_stars_ns(&tab_by_id(&r_glm, "glm-linear-type-iii").rows[0][4], "GLM T3 99%");
-    let r_corr =
-        run_kind_conf(&sh_glm, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }), 99.0).unwrap();
+    let r_corr = run_kind_conf(
+        &sh_glm,
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
+        99.0,
+    )
+    .unwrap();
     assert_p_stars_ns(&tab_by_id(&r_corr, "corr-matrix-p").rows[0][1], "Corr P 99%");
     assert_p_stars_ns(&tab_by_id(&r_corr, "corr-matrix-fdr").rows[0][1], "Corr q 99%");
 
@@ -581,8 +581,6 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -630,7 +628,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }),
         AnalysisKind::BlandAltman(BlandAltmanSpec::default()),
         AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)),
     ] {
         assert!(has_ignored_text_warn(&run_kind(&dirty, kind.clone()).unwrap()), "missing warn for {kind:?}");
     }
@@ -687,8 +685,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         (Cell::number(20.0), Cell::excluded_number(22.0), Cell::number(25.0));
     (rm_tab.data_sets[0].cells[4][0], rm_tab.data_sets[1].cells[4][0]) = (Cell::number(30.0), Cell::number(31.0));
     let rm_sh = DataSheet::new("rmlw", "RMLW", TableArchetype::Column(rm_tab)).unwrap();
-    let rm_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })))
-        .unwrap();
+    let rm_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures))).unwrap();
     assert!(!has_listwise_info(&rm_r) && rm_r.checklist.iter().any(|c| c.assumption == "Mixed-effects REML (repeated measures)"));
     let fr_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::Friedman))).unwrap();
     assert!(has_listwise_info(&fr_r) && fr_r.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("2 row(s) omitted; 3 retained")));
@@ -731,8 +728,6 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: Default::default(),
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
         }),
@@ -750,8 +745,6 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -807,7 +800,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         ("Outliers", &skewed, AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 })),
         ("OneWay", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))),
         ("WelchAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::BrownForsytheAndWelch))),
-        ("RMAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }))),
+        ("RMAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures))),
         ("Contingency", &ct_sp, AnalysisKind::Contingency(ContingencySpec::default())),
         (
             "Logistic",
@@ -847,8 +840,6 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: Default::default(),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
             }),
@@ -937,8 +928,6 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
         mv_group_column: None,
         mv_group_columns: Vec::new(),
         asymmetrical_greenwood_ci: false,
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     });
@@ -987,8 +976,6 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     });

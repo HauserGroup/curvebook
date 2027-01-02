@@ -72,7 +72,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
     let confidence = spec.confidence_level;
     let p_fmt = spec.p_value_format;
 
-    if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman) {
+    if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman) {
         let rm_spec = match (&sheet.archetype, anova_spec.reference_group.is_some()) {
             (curvebook_doc::TableArchetype::Column(col_tab), true) => {
                 let idxs = curvebook_stats_core::common::try_resolve_selected_indices(&spec.selected_data_sets, col_tab.data_sets.len())?;
@@ -421,7 +421,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 ),
             ));
         }
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => {}
+        OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman => {}
     }
 
     let group_ns: Vec<usize> = if is_summary {

@@ -710,7 +710,9 @@ fn comparison_drops_an_ordering_constraint_the_alternative_cannot_hold_and_says_
         rhs_param: String::from("KSlow"),
         margin: 0.0,
     }];
-    nl.comparison = Some(curvebook_doc::ModelComparisonSpec::Aicc { alternative_equation_id: String::from("one_phase_decay") });
+    nl.comparison_question =
+        Some(curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("one_phase_decay") });
+    nl.comparison_method = Some(curvebook_doc::ModelComparisonMethod::Aicc);
 
     let res = exec_nl(&sheet, nl);
     assert!(res.tabs.iter().any(|t| t.kind == curvebook_doc::ResultTabKind::ModelComparison), "{:?}", res.checklist);

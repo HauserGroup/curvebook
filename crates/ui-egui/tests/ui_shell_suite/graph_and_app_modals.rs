@@ -568,7 +568,7 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     if let Some(d) = aav.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::OneWayAnova(a) = &mut d.kind
     {
-        (a.method, a.mixed_effects_reml) = (OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, true);
+        (a.method, a.mixed_effects_reml) = (OneWayMethod::RepeatedMeasures, true);
     }
     aav.canvas_dialogs.edit_params.paired_or_matched = true;
     let mut dav = make_commit_driver(aav);
@@ -1834,7 +1834,8 @@ fn fa_sec18_15_anova_assume_sphericity_blocked_unless_geisser_greenhouse() -> Te
         let Some(AnalysisKind::OneWayAnova(a)) = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) else {
             return Err("expected OneWayAnova".into());
         };
-        assert_eq!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: expect_gg });
+        let want = if expect_gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None };
+        assert_eq!((a.method, a.sphericity_correction), (OneWayMethod::RepeatedMeasures, want));
     }
     Ok(())
 }

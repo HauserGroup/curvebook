@@ -292,7 +292,7 @@ fn kruskal_wallis_spearman_and_roc_sheets_emit_unreachable_alpha_note() {
 
     // Spearman correlation matrix: n=4 across 3 variables -> p_min = 1/12 ~= 0.0833 > 0.05
     let sheet_sp4 = col_sheet("sp4", &[("X1", &[1.0, 2.0, 3.0, 4.0]), ("X2", &[2.0, 4.0, 6.0, 8.0]), ("X3", &[4.0, 3.0, 2.0, 1.0])]);
-    let kind_sp = AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) });
+    let kind_sp = AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman });
     let res_sp4 = run_kind(&sheet_sp4, kind_sp.clone()).unwrap();
     assert!(has_unreachable_checklist_note(&res_sp4));
     assert!(has_unreachable_footnote(&res_sp4, "corr-matrix-p"));

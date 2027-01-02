@@ -445,8 +445,6 @@ mod tests {
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: Default::default(),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
             }),
@@ -583,7 +581,7 @@ mod tests {
         let mut corr = AnalysisSpec::new(
             "corr-y",
             "xy-mv",
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: crate::CorrelationMethod::Pearson }),
         )
         .unwrap();
         corr.selected_data_sets = vec![1, 2];

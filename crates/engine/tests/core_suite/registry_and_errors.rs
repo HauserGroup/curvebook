@@ -878,7 +878,7 @@ mod retired_alias_rejection {
             matches!(rs(&session, "os-t").analysis.kind, AnalysisKind::TwoGroupComparison(ref tg) if matches!(tg.method, TwoGroupMethod::OneSampleT { hypothetical } if (hypothetical - 12.5).abs() < 1e-12))
         );
         assert!(
-            matches!(rs(&session, "rm-anova").analysis.kind, AnalysisKind::OneWayAnova(ref spec) if spec.method == OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            matches!(rs(&session, "rm-anova").analysis.kind, AnalysisKind::OneWayAnova(ref spec) if spec.method == OneWayMethod::RepeatedMeasures && spec.sphericity_correction == curvebook_doc::RmSphericityCorrection::None)
         );
 
         assert_bad_inputs(

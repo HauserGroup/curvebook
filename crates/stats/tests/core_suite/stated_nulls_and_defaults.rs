@@ -45,12 +45,7 @@ fn sp8_3_stated_null_and_assumptions_attached_across_test_families() {
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..Default::default() }),
             "similarly shaped distributions",
         ),
-        (
-            "Pearson",
-            &two_col,
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) }),
-            "rho = 0",
-        ),
+        ("Pearson", &two_col, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }), "rho = 0"),
         (
             "Kaplan-Meier",
             &surv,
@@ -63,8 +58,6 @@ fn sp8_3_stated_null_and_assumptions_attached_across_test_families() {
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -153,7 +146,8 @@ fn sp4_1_sp10_4_statistical_default_rationales_cover_defaults_with_reviewer_sent
     assert!(welch_rats.iter().any(|r| r.id == "numeric_p_values"));
 
     let rm_rats = default_rationales_for_kind(&AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        method: OneWayMethod::RepeatedMeasures,
+        sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
         mixed_effects_reml: true,
         ..Default::default()
     }));

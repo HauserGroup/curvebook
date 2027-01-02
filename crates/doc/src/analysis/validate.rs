@@ -41,9 +41,6 @@ fn validate_nonlinear_spec(nl: &NonlinearFitSpec) -> Result<(), DocError> {
             validate_data_sets(pairs.len())?;
         }
     }
-    if let Some(cmp) = &nl.comparison {
-        validate_title(cmp.alternative_equation_id())?;
-    }
     if let Some(question) = &nl.comparison_question {
         match question {
             ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {

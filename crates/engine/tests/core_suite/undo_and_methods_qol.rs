@@ -546,8 +546,6 @@ fn uncheckable_assumptions_and_small_sample_note_surface_in_methods_report() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -677,8 +675,6 @@ fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires
                     mv_time_column: None,
                     mv_status_column: None,
                     mv_group_column: None,
-                    event_code: None,
-                    censored_code: None,
                     treat_other_as: Default::default(),
                     status_codes: None,
                     ratio_median_ci: false,
@@ -711,8 +707,6 @@ fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -917,7 +911,7 @@ fn run_blocked_and_singular_reml_surface_in_methods_report() {
     let spec_rb = AnalysisSpec::new(
         SheetId::new("r-rb"),
         SheetId::new("d-rb"),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures, ..Default::default() }),
     )
     .unwrap();
     doc.add_result_sheet(ResultSheet::new(spec_rb).unwrap()).unwrap();

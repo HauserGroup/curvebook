@@ -252,7 +252,7 @@ impl MvCorrelationOptions {
 pub fn draft_forces_reml_mode(spec: &AnalysisSpec) -> bool {
     match &spec.kind {
         AnalysisKind::OneWayAnova(a) => {
-            matches!(a.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+            matches!(a.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures)
                 && (a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry)
         }
         AnalysisKind::FactorialAnova(f) => {

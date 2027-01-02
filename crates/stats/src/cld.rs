@@ -912,8 +912,6 @@ mod tests {
                     mv_time_column: None,
                     mv_status_column: None,
                     mv_group_column: None,
-                    event_code: None,
-                    censored_code: None,
                     treat_other_as: Default::default(),
                     status_codes: None,
                     ratio_median_ci: false,

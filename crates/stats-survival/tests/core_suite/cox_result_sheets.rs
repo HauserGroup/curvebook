@@ -118,8 +118,6 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: Default::default(),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
             }),
@@ -233,8 +231,6 @@ fn cox_schoenfeld_checklist_formats_sub_1e4_p_value_without_equals_sign() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
             status_codes: None,
             reference_levels: Vec::new(),
@@ -293,8 +289,6 @@ fn cox_complete_case_omits_excluded_or_missing_predictor_row_before_status_valid
             nested_comparison: None,
             emit_cox_snell_residuals: true,
             ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
             status_codes: None,
             reference_levels: Vec::new(),
@@ -348,8 +342,6 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             nested_comparison: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(4)] }),
             emit_cox_snell_residuals: false,
             ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
             status_codes: None,
             reference_levels: Vec::new(),
@@ -386,8 +378,6 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
             status_codes: None,
             reference_levels: Vec::new(),
@@ -421,8 +411,6 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             status_codes: None,
             treat_other_as: Default::default(),
             ratio_median_ci: false,
@@ -486,8 +474,6 @@ fn issue_647_cox_nested_model_check_resists_1e9_offsets() {
                 nested_comparison: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(nested_col)] }),
                 emit_cox_snell_residuals: false,
                 ci_method: curvebook_doc::RegressionCiMethod::Wald,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
                 status_codes: None,
                 reference_levels: Vec::new(),
@@ -531,8 +517,6 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -628,8 +612,6 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: None,
-            censored_code: None,
             status_codes: None,
             treat_other_as: Default::default(),
             ratio_median_ci: false,
@@ -662,8 +644,6 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: curvebook_doc::RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             status_codes: None,
             treat_other_as: Default::default(),
             reference_levels: Vec::new(),
@@ -723,8 +703,6 @@ fn survival_strict_default_status_rejects_unknown_and_reports_per_group_negative
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             status_codes: None,
             treat_other_as: Default::default(),
             ratio_median_ci: false,
@@ -798,8 +776,6 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
     let km_typed_spec = |sid: &SheetId,
                          ev: Option<SurvivalStatusCode>,
                          cen: Option<SurvivalStatusCode>,
-                         legacy_ev: Option<f64>,
-                         legacy_cen: Option<f64>,
                          policy: SurvivalOtherValuePolicy,
                          mv_cols: Option<(usize, usize, Option<usize>)>| {
         AnalysisSpec::new(
@@ -814,8 +790,6 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
                 mv_time_column: mv_cols.map(|(t, _, _)| t),
                 mv_status_column: mv_cols.map(|(_, s, _)| s),
                 mv_group_column: mv_cols.and_then(|(_, _, g)| g),
-                event_code: legacy_ev,
-                censored_code: legacy_cen,
                 treat_other_as: policy,
                 status_codes: (ev.is_some() || cen.is_some()).then_some(SurvivalStatusCodes { event: ev, censored: cen }),
                 ratio_median_ci: false,
@@ -836,8 +810,6 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
             &st_sheet.id,
             Some(SurvivalStatusCode::Text(String::from("dead"))),
             Some(SurvivalStatusCode::Text(String::from("alive"))),
-            None,
-            None,
             SurvivalOtherValuePolicy::Exclude,
             None,
         ),
@@ -911,8 +883,6 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
             &mv_sheet.id,
             Some(SurvivalStatusCode::Text(String::from("dead"))),
             Some(SurvivalStatusCode::Text(String::from("alive"))),
-            None,
-            None,
             SurvivalOtherValuePolicy::Exclude,
             Some((0, 1, None)),
         ),
@@ -934,8 +904,6 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
             &mv_sheet.id,
             Some(SurvivalStatusCode::Text(String::from("dead"))),
             Some(SurvivalStatusCode::Text(String::from("alive"))),
-            None,
-            None,
             SurvivalOtherValuePolicy::Censor,
             Some((0, 1, None)),
         ),
@@ -949,8 +917,6 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
             &mv_sheet.id,
             Some(SurvivalStatusCode::Text(String::from("dead"))),
             Some(SurvivalStatusCode::Text(String::from("alive"))),
-            None,
-            None,
             SurvivalOtherValuePolicy::Event,
             Some((0, 1, None)),
         ),
@@ -958,44 +924,36 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
     .expect("MV KM text event");
     assert_eq!(mv_km_ev.observation_accounting.as_ref().unwrap().events, Some(5));
 
-    let cox_typed_spec =
-        |sid: &SheetId, ev: Option<SurvivalStatusCode>, cen: Option<SurvivalStatusCode>, legacy_ev: Option<f64>, legacy_cen: Option<f64>| {
-            AnalysisSpec::new(
-                SheetId::new("res-cox-typed"),
-                sid.clone(),
-                AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-                    time_column: 0,
-                    status_column: 1,
-                    predictor_columns: vec![2],
-                    reference_levels: Vec::new(),
-                    tie_method: CoxTieMethod::Efron,
-                    formula: None,
-                    covariate_profiles: Vec::new(),
-                    nested_comparison: None,
-                    emit_cox_snell_residuals: false,
-                    ci_method: curvebook_doc::RegressionCiMethod::Wald,
-                    event_code: legacy_ev,
-                    censored_code: legacy_cen,
-                    treat_other_as: SurvivalOtherValuePolicy::Exclude,
-                    status_codes: (ev.is_some() || cen.is_some()).then_some(SurvivalStatusCodes { event: ev, censored: cen }),
-                }),
-            )
-            .unwrap()
-        };
+    let cox_typed_spec = |sid: &SheetId, ev: Option<SurvivalStatusCode>, cen: Option<SurvivalStatusCode>| {
+        AnalysisSpec::new(
+            SheetId::new("res-cox-typed"),
+            sid.clone(),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column: 0,
+                status_column: 1,
+                predictor_columns: vec![2],
+                reference_levels: Vec::new(),
+                tie_method: CoxTieMethod::Efron,
+                formula: None,
+                covariate_profiles: Vec::new(),
+                nested_comparison: None,
+                emit_cox_snell_residuals: false,
+                ci_method: curvebook_doc::RegressionCiMethod::Wald,
+                treat_other_as: SurvivalOtherValuePolicy::Exclude,
+                status_codes: (ev.is_some() || cen.is_some()).then_some(SurvivalStatusCodes { event: ev, censored: cen }),
+            }),
+        )
+        .unwrap()
+    };
 
     let cox_txt = run_analysis(
         &mv_sheet,
-        &cox_typed_spec(
-            &mv_sheet.id,
-            Some(SurvivalStatusCode::Text(String::from("dead"))),
-            Some(SurvivalStatusCode::Text(String::from("alive"))),
-            None,
-            None,
-        ),
+        &cox_typed_spec(&mv_sheet.id, Some(SurvivalStatusCode::Text(String::from("dead"))), Some(SurvivalStatusCode::Text(String::from("alive")))),
     )
     .expect("Cox PH text status codes");
     let cox_num =
-        run_analysis(&mv_num_sheet, &cox_typed_spec(&mv_num_sheet.id, None, None, Some(2.0), Some(1.0))).expect("Cox PH custom numeric codes");
+        run_analysis(&mv_num_sheet, &cox_typed_spec(&mv_num_sheet.id, Some(SurvivalStatusCode::Number(2.0)), Some(SurvivalStatusCode::Number(1.0))))
+            .expect("Cox PH custom numeric codes");
     let c_acc = cox_txt.observation_accounting.as_ref().expect("Cox accounting");
     assert_eq!(c_acc.analyzed, 8);
     assert_eq!(c_acc.events, Some(4));
@@ -1012,29 +970,26 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
     assert!((ll_txt - ll_num).abs() < 1e-12, "text and numeric codings must yield identical Cox fits: {ll_txt} vs {ll_num}");
 
     // 3. Collision rejection across numeric, case-insensitive text, and cross-type pairs in both KM and Cox PH.
-    type CollisionCase = (Option<SurvivalStatusCode>, Option<SurvivalStatusCode>, Option<f64>, Option<f64>);
+    type CollisionCase = (Option<SurvivalStatusCode>, Option<SurvivalStatusCode>);
     let collisions: [CollisionCase; 3] = [
-        (None, None, Some(1.0), Some(1.0)),
-        (Some(SurvivalStatusCode::Text(String::from("Event"))), Some(SurvivalStatusCode::Text(String::from("event"))), None, None),
-        (Some(SurvivalStatusCode::Number(1.0)), Some(SurvivalStatusCode::Text(String::from("1"))), None, None),
+        (Some(SurvivalStatusCode::Number(1.0)), Some(SurvivalStatusCode::Number(1.0))),
+        (Some(SurvivalStatusCode::Text(String::from("Event"))), Some(SurvivalStatusCode::Text(String::from("event")))),
+        (Some(SurvivalStatusCode::Number(1.0)), Some(SurvivalStatusCode::Text(String::from("1")))),
     ];
-    for (ev, cen, leg_ev, leg_cen) in collisions {
+    for (ev, cen) in collisions {
         assert!(matches!(
-            run_analysis(
-                &mv_sheet,
-                &km_typed_spec(&mv_sheet.id, ev.clone(), cen.clone(), leg_ev, leg_cen, SurvivalOtherValuePolicy::Exclude, Some((0, 1, None)))
-            ),
+            run_analysis(&mv_sheet, &km_typed_spec(&mv_sheet.id, ev.clone(), cen.clone(), SurvivalOtherValuePolicy::Exclude, Some((0, 1, None)))),
             Err(StatsError::InvalidParameter { name: "survival_status_codes", .. })
         ));
         assert!(matches!(
-            run_analysis(&mv_sheet, &cox_typed_spec(&mv_sheet.id, ev, cen, leg_ev, leg_cen)),
+            run_analysis(&mv_sheet, &cox_typed_spec(&mv_sheet.id, ev, cen)),
             Err(StatsError::InvalidParameter { name: "survival_status_codes", .. })
         ));
     }
 
-    // 4. Legacy strict mode: omitted codes still reject numeric code 2.0 on MV sheet.
+    // 4. Default strict mode: omitted codes still reject numeric code 2.0 on MV sheet.
     assert!(matches!(
-        run_analysis(&mv_num_sheet, &cox_typed_spec(&mv_num_sheet.id, None, None, None, None)),
+        run_analysis(&mv_num_sheet, &cox_typed_spec(&mv_num_sheet.id, None, None)),
         Err(StatsError::InvalidParameter { name: "survival_status", .. })
     ));
 }

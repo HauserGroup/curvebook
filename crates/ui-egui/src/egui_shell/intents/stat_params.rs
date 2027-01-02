@@ -617,7 +617,7 @@ mod tests {
         let corr_spec = AnalysisSpec::new(
             "res-corr",
             "xy-1",
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
         )
         .expect("corr");
         app.canvas_dialogs.edit_params.open_for_pending_create(corr_spec, None);

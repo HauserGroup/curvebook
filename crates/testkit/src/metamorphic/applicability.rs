@@ -191,13 +191,13 @@ pub const fn one_way_sub_method_key(method: OneWayMethod) -> &'static str {
         OneWayMethod::OrdinaryAnova => "ordinary_anova",
         OneWayMethod::WelchAnova => "welch_anova",
         OneWayMethod::BrownForsytheAndWelch => "brown_forsythe_and_welch",
-        OneWayMethod::RepeatedMeasures { .. } => "repeated_measures",
+        OneWayMethod::RepeatedMeasures => "repeated_measures",
         OneWayMethod::KruskalWallis => "kruskal_wallis",
         OneWayMethod::Friedman => "friedman",
         OneWayMethod::LognormalOrdinary => "lognormal_ordinary",
         OneWayMethod::LognormalWelch => "lognormal_welch",
         OneWayMethod::LognormalWelchBf => "lognormal_welch_bf",
-        OneWayMethod::LognormalRepeatedMeasures { .. } => "lognormal_repeated_measures",
+        OneWayMethod::LognormalRepeatedMeasures => "lognormal_repeated_measures",
         OneWayMethod::TrimmedMeansAnova => "trimmed_means_anova",
     }
 }
@@ -207,13 +207,13 @@ pub const ALL_ONE_WAY_METHODS: [OneWayMethod; 11] = [
     OneWayMethod::OrdinaryAnova,
     OneWayMethod::WelchAnova,
     OneWayMethod::BrownForsytheAndWelch,
-    OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+    OneWayMethod::RepeatedMeasures,
     OneWayMethod::KruskalWallis,
     OneWayMethod::Friedman,
     OneWayMethod::LognormalOrdinary,
     OneWayMethod::LognormalWelch,
     OneWayMethod::LognormalWelchBf,
-    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false },
+    OneWayMethod::LognormalRepeatedMeasures,
     OneWayMethod::TrimmedMeansAnova,
 ];
 

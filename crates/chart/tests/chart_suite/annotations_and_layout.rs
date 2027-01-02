@@ -722,8 +722,6 @@ fn fa_sec09_06_failed_results_and_strict_template_hooks() -> TestResult {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,

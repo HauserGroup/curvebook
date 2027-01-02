@@ -529,8 +529,8 @@ fn run_multivariate_analysis_inner(
     let p_fmt = spec.p_value_format;
 
     match mv_spec {
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt, cancelled)?;
+        MultivariateSpec::CorrelationMatrix { method } => {
+            run_correlation_matrix_branch(&mut out, sheet, spec, *method, p_fmt, cancelled)?;
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             let pca_opts = PcaBranchOpts {

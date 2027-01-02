@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
-    FitFlagRules, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, OutlierHandling, ParameterRule, ParameterScope,
-    RelationalConstraintOp, ReplicateFitMode,
+    FitFlagRules, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, OutlierHandling, ParameterRule, ParameterScope, RelationalConstraintOp,
+    ReplicateFitMode,
 };
 use curvebook_math::sum::NeumaierSum;
 
@@ -29,14 +29,6 @@ use curvebook_fit_models::types::{
     DataPoint, DatasetSeries, EquationCategory, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n,
     filter_datasets_by_range,
 };
-
-pub(in crate::solver) fn comparison_test_label(spec: &ModelComparisonSpec) -> &'static str {
-    match spec {
-        ModelComparisonSpec::ExtraSumOfSquaresF { .. } => "Extra sum-of-squares F test",
-        ModelComparisonSpec::Aicc { .. } => "AICc",
-        ModelComparisonSpec::LikelihoodRatioTest { .. } => "Likelihood Ratio Test",
-    }
-}
 
 /// Resolve the `(simpler_null_fit, complex_alt_fit, swapped)` role assignment for nested
 /// model comparisons (`ExtraSumOfSquaresF` / `LikelihoodRatioTest`), where the model with more
@@ -168,7 +160,7 @@ pub(crate) fn constraints_dropped_for_alternative(config: &SolverConfig, questio
 }
 
 /// Compare primary fitted model against an alternative nested/non-nested model via Extra-SS *F*,
-/// $\text{AIC}_c$, or Likelihood Ratio Test (`ModelComparisonSpec`).
+/// $\text{AIC}_c$, or Likelihood Ratio Test (`ModelComparisonMethod`).
 ///
 /// Extra-sum-of-squares *F* (Seber & Wild 1989; Motulsky & Christopoulos 2004), AICc
 /// (Hurvich & Tsai 1989; Burnham & Anderson 2002), and the Gaussian or deviance likelihood
@@ -192,7 +184,7 @@ pub fn compare_models(
     datasets: &[DatasetSeries],
     hooks: &HookContext,
     config: &SolverConfig,
-    spec: &ModelComparisonSpec,
+    method: ModelComparisonMethod,
 ) -> Result<(NonlinearFitResult, ModelComparisonOutcome), FitError> {
     if !matches!(primary.status, FitStatus::Converged | FitStatus::Ambiguous) {
         return Err(FitError::InvalidParameter {
@@ -214,13 +206,12 @@ pub fn compare_models(
             reason: "Cannot compare models fitted under different error models (PoissonDeviance vs Gaussian/least-squares)".to_owned(),
         });
     }
-    if config_is_poisson && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. }) {
+    if config_is_poisson && method == ModelComparisonMethod::ExtraSumOfSquaresF {
         return Err(FitError::InvalidParameter {
             name: "comparison",
             reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
         });
     }
-    let method = spec_to_method(spec);
     if uses_predicted_y_irls_withholding(config, primary) {
         return Err(predicted_y_irls_fit_error(method));
     }
@@ -277,14 +268,6 @@ pub fn compare_models(
     }
     let outcome = compare_validated_pair(primary, &alt, config, method, nesting)?;
     Ok((alt, outcome))
-}
-
-fn spec_to_method(spec: &ModelComparisonSpec) -> ModelComparisonMethod {
-    match spec {
-        ModelComparisonSpec::ExtraSumOfSquaresF { .. } => ModelComparisonMethod::ExtraSumOfSquaresF,
-        ModelComparisonSpec::Aicc { .. } => ModelComparisonMethod::Aicc,
-        ModelComparisonSpec::LikelihoodRatioTest { .. } => ModelComparisonMethod::LikelihoodRatioTest,
-    }
 }
 
 fn compare_validated_pair(
@@ -384,7 +367,7 @@ pub fn compare_models_checked(
     datasets: &[DatasetSeries],
     hooks: &HookContext,
     config: &SolverConfig,
-    spec: &ModelComparisonSpec,
+    method: ModelComparisonMethod,
 ) -> Result<ModelComparisonResult, FitError> {
     if primary.is_robust_cauchy() || config.method == FitMethod::RobustCauchy {
         let alt_config = filter_config_rules_for_alt_model(config, alt_model);
@@ -392,7 +375,7 @@ pub fn compare_models_checked(
         return Ok(ModelComparisonResult {
             inference_availability: InferenceAvailability::NotApplicableInRobustMode,
             outcome: ModelComparisonOutcome::NotApplicableInRobustMode {
-                requested_test: comparison_test_label(spec).to_owned(),
+                requested_test: method_label(method).to_owned(),
                 reason: "NotApplicableInRobustMode: F, AICc, and LRT model comparisons are not applicable when either model uses Robust (Cauchy) regression".to_owned(),
             },
             alternative_fit,
@@ -412,13 +395,12 @@ pub fn compare_models_checked(
             reason: "Cannot compare models fitted under different error models (PoissonDeviance vs Gaussian/least-squares)".to_owned(),
         });
     }
-    if config_is_poisson && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. }) {
+    if config_is_poisson && method == ModelComparisonMethod::ExtraSumOfSquaresF {
         return Err(FitError::InvalidParameter {
             name: "comparison",
             reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
         });
     }
-    let method = spec_to_method(spec);
     if uses_predicted_y_irls_withholding(config, primary) {
         let alt_config = filter_config_rules_for_alt_model(config, alt_model);
         let alternative_fit = fit_nonlinear(alt_model, datasets, hooks, &alt_config)?;
@@ -431,7 +413,7 @@ pub fn compare_models_checked(
         let outcome = non_nested_outcome(method, &primary.equation_id, alt_model.id());
         return Ok(ModelComparisonResult { inference_availability: outcome.inference_availability(), outcome, alternative_fit });
     }
-    let (alternative_fit, outcome) = compare_models(primary, alt_model, datasets, hooks, config, spec)?;
+    let (alternative_fit, outcome) = compare_models(primary, alt_model, datasets, hooks, config, method)?;
     Ok(ModelComparisonResult { inference_availability: outcome.inference_availability(), outcome, alternative_fit })
 }
 
@@ -451,7 +433,7 @@ pub struct SynchronizedComparisonRequest<'a> {
     /// Solver configuration shared by both models.
     pub config: &'a SolverConfig,
     /// Model comparison criterion (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`).
-    pub spec: &'a ModelComparisonSpec,
+    pub method: ModelComparisonMethod,
 }
 
 fn remove_union_outliers(datasets: &[DatasetSeries], config: &SolverConfig, union: &BTreeSet<usize>) -> Result<Vec<DatasetSeries>, FitError> {
@@ -501,8 +483,7 @@ fn refit_config_without_rout(config: &SolverConfig) -> SolverConfig {
 ///
 /// Returns `(effective_primary_fit, comparison_result)`.
 pub fn compare_models_synchronized(req: &SynchronizedComparisonRequest<'_>) -> Result<(NonlinearFitResult, ModelComparisonResult), FitError> {
-    let SynchronizedComparisonRequest { primary_model, primary_fit, alt_model, datasets, hooks, config, spec } = *req;
-    let method = spec_to_method(spec);
+    let SynchronizedComparisonRequest { primary_model, primary_fit, alt_model, datasets, hooks, config, method } = *req;
     let nesting = if method == ModelComparisonMethod::Aicc { None } else { builtin_nesting_relation(&primary_fit.equation_id, alt_model.id()) };
     if config.effective_outlier_handling() != OutlierHandling::Eliminate
         || primary_fit.is_robust_cauchy()
@@ -510,7 +491,7 @@ pub fn compare_models_synchronized(req: &SynchronizedComparisonRequest<'_>) -> R
         || uses_predicted_y_irls_withholding(config, primary_fit)
         || (method != ModelComparisonMethod::Aicc && nesting.is_none())
     {
-        let comp = compare_models_checked(primary_fit, alt_model, datasets, hooks, config, spec)?;
+        let comp = compare_models_checked(primary_fit, alt_model, datasets, hooks, config, method)?;
         return Ok((primary_fit.clone(), comp));
     }
 
@@ -529,7 +510,7 @@ pub fn compare_models_synchronized(req: &SynchronizedComparisonRequest<'_>) -> R
     let refit_cfg = refit_config_without_rout(config);
 
     let mut primary_refit = fit_nonlinear(primary_model, &cleaned, hooks, &refit_cfg)?;
-    let mut comp = compare_models_checked(&primary_refit, alt_model, &cleaned, hooks, &refit_cfg, spec)?;
+    let mut comp = compare_models_checked(&primary_refit, alt_model, &cleaned, hooks, &refit_cfg, method)?;
     primary_refit.n_outliers_excluded = union.len();
     comp.alternative_fit.n_outliers_excluded = union.len();
     Ok((primary_refit, comp))

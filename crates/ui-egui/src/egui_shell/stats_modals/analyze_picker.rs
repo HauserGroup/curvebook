@@ -900,7 +900,11 @@ fn render_analyze_outlier_options(
 }
 
 fn render_analyze_corr_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, intents: &mut PendingUiIntents) {
-    let resolved_corr = curvebook_doc::CorrelationMethod::resolve(az.corr_spearman_rank, az.corr_method);
+    let resolved_corr = az.corr_method.unwrap_or(if az.corr_spearman_rank {
+        curvebook_doc::CorrelationMethod::Spearman
+    } else {
+        curvebook_doc::CorrelationMethod::Pearson
+    });
     form.ui.add_space(6.0);
     form.section_title("Correlation Options");
     if let Some(wid) = form.radio_grid(

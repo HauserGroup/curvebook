@@ -63,8 +63,6 @@ fn km_spec_default() -> SurvivalAnalysisSpec {
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
         ratio_median_ci: false,
@@ -167,8 +165,6 @@ pub(super) fn cox_spec_two_predictors() -> SurvivalAnalysisSpec {
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     }
@@ -1234,7 +1230,7 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     let an_cl = AnalysisSpec::new(SheetId::new("res-cl-dirty"), ds_hm.id.clone(), AnalysisKind::Multivariate(cl_spec.clone()))?;
     let mut res_cl = run_multivariate_analysis(&ds_hm, &an_cl, &cl_spec)?;
     res_cl.status = ResultStatus::Dirty;
-    let corr_spec = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None };
+    let corr_spec = MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson };
     let an_corr = AnalysisSpec::new(SheetId::new("res-corr-dirty"), ds_hm.id.clone(), AnalysisKind::Multivariate(corr_spec.clone()))?;
     let mut res_corr = run_multivariate_analysis(&ds_hm, &an_corr, &corr_spec)?;
     res_corr.status = ResultStatus::Dirty;
@@ -1473,7 +1469,7 @@ fn delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap() -> TestResult
         }
     }
     let ds = DataSheet::new(SheetId::new("corr-4"), "Corr4", TableArchetype::MultipleVariables(mv))?;
-    let corr_spec = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None };
+    let corr_spec = MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson };
     let an = AnalysisSpec::new(SheetId::new("res-corr-4"), ds.id.clone(), AnalysisKind::Multivariate(corr_spec.clone()))?;
     let res = run_multivariate_analysis(&ds, &an, &corr_spec)?;
     let mut doc = ProjectDocument::default();

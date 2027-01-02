@@ -452,16 +452,16 @@ impl SummaryModeProcedure {
         match table_kind {
             TableKind::Column => Some(match method {
                 OneWayMethod::OrdinaryAnova | OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch => Self::OneWayAnovaParametricSummary,
-                OneWayMethod::RepeatedMeasures { .. }
+                OneWayMethod::RepeatedMeasures
                 | OneWayMethod::KruskalWallis
                 | OneWayMethod::Friedman
                 | OneWayMethod::LognormalOrdinary
                 | OneWayMethod::LognormalWelch
                 | OneWayMethod::LognormalWelchBf
-                | OneWayMethod::LognormalRepeatedMeasures { .. }
+                | OneWayMethod::LognormalRepeatedMeasures
                 | OneWayMethod::TrimmedMeansAnova => Self::OneWayAnovaRawOnly,
             }),
-            TableKind::Grouped if matches!(method, OneWayMethod::RepeatedMeasures { .. }) => Some(Self::OneWayAnovaRawOnly),
+            TableKind::Grouped if matches!(method, OneWayMethod::RepeatedMeasures) => Some(Self::OneWayAnovaRawOnly),
             _ => None,
         }
     }
@@ -1004,7 +1004,7 @@ pub const fn summary_mode_row_for_spec(kind: &AnalysisKind, table_kind: TableKin
     {
         return Some(&NORMALITY_TEST_ROW);
     }
-    if matches!(kind, AnalysisKind::AreaUnderCurve(auc) if matches!(auc.replicate_mode, Some(super::AucReplicateMode::PerSubject)))
+    if matches!(kind, AnalysisKind::AreaUnderCurve(auc) if matches!(auc.replicate_mode, super::AucReplicateMode::PerSubject))
         && matches!(table_kind, TableKind::Xy)
     {
         return Some(&PER_SUBJECT_AUC_ROW);
