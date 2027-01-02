@@ -39,15 +39,13 @@ pub(super) fn secondary_text_color(tokens: &Tokens) -> egui::Color32 {
     }
 }
 
-/// Subtle paper-tint inset (`surface_backdrop`) for read-only code snippets (`V1.2`, `V3.1`),
-/// adding a `1 pt` structural border only in `HighContrast` (`V2.10`).
+/// Subtle paper-tint inset (`surface_backdrop`) with a crisp hairline border (`card_edge` / `border`)
+/// for read-only selectable citation and code blocks (`V1.2`, `V2.10`, `V3.1`).
 #[allow(clippy::cast_possible_truncation)]
 pub(super) fn modal_code_well_frame(tokens: &Tokens, margin_pt: f32) -> egui::Frame {
-    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
-    let stroke = if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
     egui::Frame::new()
         .fill(tokens.surface_backdrop)
-        .stroke(stroke)
+        .stroke(modal_card_stroke(tokens))
         .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
         .inner_margin(egui::Margin::same(margin_pt as i8))
 }
@@ -472,7 +470,6 @@ pub(super) fn render_cite_modal(
                 let heading_font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
                 let well_pad = tokens.metrics.space_lg;
                 let well_inner_w = (body_w - well_pad * 2.0).max(100.0);
-                let modal_bg = if tokens.dark { tokens.surface_card } else { tokens.panel_bg };
 
                 ui.add_space(tokens.metrics.space_lg);
                 let ref_heading = tr(locale, "dialog.cite.reference_heading");
@@ -502,10 +499,9 @@ pub(super) fn render_cite_modal(
                         .id_salt("dialog.cite.reference_text")
                         .font(egui::FontId::proportional(tokens.metrics.font_ui_body_pt))
                         .text_color(tokens.text_primary)
-                        .background_color(modal_bg)
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::ZERO)
-                        .desired_width(body_w)
+                        .background_color(tokens.surface_backdrop)
+                        .frame(modal_code_well_frame(tokens, tokens.metrics.space_sm))
+                        .desired_width((body_w - tokens.metrics.space_sm * 2.0).max(120.0))
                         .desired_rows(2),
                 );
                 let ak_ref = ref_heading.to_owned();
@@ -547,27 +543,23 @@ pub(super) fn render_cite_modal(
 
                 ui.add_space(tokens.metrics.space_md);
 
-                modal_code_well_frame(tokens, well_pad).show(ui, |ui| {
-                    ui.set_width(well_inner_w);
-                    let mut readonly_bib = bibtex.as_str();
-                    let edit_resp = ui.add(
-                        ui_kit::multiline_text_edit(&mut readonly_bib)
-                            .id_salt("dialog.cite.bibtex_text")
-                            .font(egui::FontId::monospace(tokens.metrics.font_ui_small_pt))
-                            .text_color(tokens.text_primary)
-                            .background_color(tokens.surface_backdrop)
-                            .frame(egui::Frame::NONE)
-                            .margin(egui::Margin::ZERO)
-                            .desired_width(well_inner_w)
-                            .desired_rows(7),
-                    );
-                    let ak_bib = bib_heading.to_owned();
-                    edit_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_bib.clone()));
-                    FormCtx::modal(ui, tokens, meta).record_if_visible(
-                        &edit_resp,
-                        FrameInspectEntryInput::new("dialog.cite.bibtex_text", "textbox", bib_heading).value(Some(json!(bibtex))),
-                    );
-                });
+                let mut readonly_bib = bibtex.as_str();
+                let edit_resp = ui.add(
+                    ui_kit::multiline_text_edit(&mut readonly_bib)
+                        .id_salt("dialog.cite.bibtex_text")
+                        .font(egui::FontId::monospace(tokens.metrics.font_ui_small_pt))
+                        .text_color(tokens.text_primary)
+                        .background_color(tokens.surface_backdrop)
+                        .frame(modal_code_well_frame(tokens, well_pad))
+                        .desired_width(well_inner_w)
+                        .desired_rows(7),
+                );
+                let ak_bib = bib_heading.to_owned();
+                edit_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_bib.clone()));
+                FormCtx::modal(ui, tokens, meta).record_if_visible(
+                    &edit_resp,
+                    FrameInspectEntryInput::new("dialog.cite.bibtex_text", "textbox", bib_heading).value(Some(json!(bibtex))),
+                );
 
                 if ctx.data(|d| d.get_temp::<bool>(unavail_id).unwrap_or(false)) {
                     ui.add_space(tokens.metrics.space_md);
