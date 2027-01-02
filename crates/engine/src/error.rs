@@ -294,6 +294,13 @@ impl From<MathError> for EngineError {
 impl From<FormatError> for EngineError {
     fn from(err: FormatError) -> Self {
         let msg = err.to_string();
+        if let FormatError::UnsupportedSchemaVersion { version, max_supported } = err {
+            return Self::with_code(ErrorCode::UnsupportedVersion, msg)
+                .with_details(json!({ "version": version, "max_supported": max_supported }))
+                .with_remediation(format!(
+                    "This file uses schema v{version} (this version of CurveBook supports up to v{max_supported}). Visit https://curvebook.org to find the newest version for your platform."
+                ));
+        }
         let (code, details, remediation, retryable) = match err {
             FormatError::Doc(doc_err) => return Self::from(doc_err),
             FormatError::Io(detail) => {
@@ -348,12 +355,7 @@ impl From<FormatError> for EngineError {
                 Some("The archive is incomplete or corrupt; restore from a backup or checkpoint."),
                 false,
             ),
-            FormatError::UnsupportedSchemaVersion { version, max_supported } => (
-                ErrorCode::UnsupportedVersion,
-                Some(json!({ "version": version, "max_supported": max_supported })),
-                Some("Upgrade CurveBook to open files created with a newer schema version."),
-                false,
-            ),
+            FormatError::UnsupportedSchemaVersion { .. } => (ErrorCode::UnsupportedVersion, None, None, false),
             FormatError::InvalidArchiveKind { expected, found } => {
                 (ErrorCode::UnsupportedFormat, Some(json!({ "expected": expected, "found": found })), None, false)
             }

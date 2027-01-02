@@ -166,7 +166,7 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
     match desc.kind {
         FormatKind::Archive => {
             let (mut doc, raw_warnings, fp) = curvebook_format::archive::open_project_file_with_warnings_and_fingerprint(path)
-                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to open `{}`: {err}", path.display())))?;
+                .map_err(|err| DesktopHostError::format_context("open", path, err))?;
             let mut import_warnings: Vec<curvebook_format::ImportWarning> = raw_warnings
                 .into_iter()
                 .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
@@ -189,9 +189,7 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
             })
         }
         FormatKind::ProjectDir => {
-            let payload = importer
-                .import_path(path, &ImportOptions::default())
-                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to open `{}`: {err}", path.display())))?;
+            let payload = importer.import_path(path, &ImportOptions::default()).map_err(|err| DesktopHostError::format_context("open", path, err))?;
             let (mut doc, mut import_warnings) = payload
                 .into_document_and_warnings()
                 .ok_or_else(|| DesktopHostError::InvalidInput(format!("archive `{}` did not decode a project document", path.display())))?;
@@ -214,7 +212,7 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
             let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_ARCHIVE_FILE_BYTES)
                 .map_err(|err| DesktopHostError::InvalidInput(format!("failed to read `{}`: {err}", path.display())))?;
             let (mut doc, loader_warnings) = instantiate_template_bytes_with_warnings(&bytes, None)
-                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to instantiate template `{}`: {err}", path.display())))?;
+                .map_err(|err| DesktopHostError::format_context("instantiate template", path, err))?;
             let mut import_warnings: Vec<curvebook_format::ImportWarning> = loader_warnings
                 .into_iter()
                 .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
@@ -235,9 +233,8 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
             })
         }
         FormatKind::ForeignProject => {
-            let payload = importer
-                .import_path(path, &ImportOptions::default())
-                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to import `{}`: {err}", path.display())))?;
+            let payload =
+                importer.import_path(path, &ImportOptions::default()).map_err(|err| DesktopHostError::format_context("import", path, err))?;
             let (doc, import_warnings) = match payload {
                 curvebook_format::ImportPayload::Report(report) => curvebook_engine::services::finalize_import_report(report)
                     .map_err(|err| DesktopHostError::InvalidInput(format!("failed to finalize imported `{}`: {err}", path.display())))?,
@@ -364,9 +361,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
             csv: None,
             xlsx: None,
         };
-        let payload = importer
-            .import_path(&item.path, &opts)
-            .map_err(|err| DesktopHostError::InvalidInput(format!("failed to import `{}`: {err}", item.path.display())))?;
+        let payload = importer.import_path(&item.path, &opts).map_err(|err| DesktopHostError::format_context("import", &item.path, err))?;
         let sheet = payload
             .into_data_sheet()
             .ok_or_else(|| DesktopHostError::InvalidInput(format!("importer `{}` did not yield a data sheet", item.importer_id)))?;

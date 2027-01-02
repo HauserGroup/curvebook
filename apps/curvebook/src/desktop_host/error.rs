@@ -42,6 +42,32 @@ impl DesktopHostError {
     pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io { context: context.into(), source }
     }
+
+    /// Wrap a [`FormatError`] with a file-path action prefix while preserving its typed
+    /// [`EngineError`] code, details, retryability, and remediation hint.
+    #[must_use]
+    pub fn format_context(action: &str, path: &std::path::Path, err: FormatError) -> Self {
+        let inner = EngineError::from(err).into_inner();
+        let mut rebuilt = EngineError::with_code(inner.code, format!("failed to {action} `{}`: {}", path.display(), inner.message()))
+            .with_retryable(inner.retryable);
+        if let Some(remediation) = inner.remediation {
+            rebuilt = rebuilt.with_remediation(remediation);
+        }
+        if let Some(details) = inner.details {
+            rebuilt = rebuilt.with_details(details);
+        }
+        Self::Engine(rebuilt)
+    }
+
+    /// Actionable remediation hint for user-facing error surfaces, if available.
+    #[must_use]
+    pub fn remediation(&self) -> Option<String> {
+        match self {
+            Self::Engine(err) => err.remediation.clone(),
+            Self::Format(err) => EngineError::from(err.clone()).remediation.clone(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for DesktopHostError {
@@ -138,5 +164,18 @@ mod tests {
 
         let script = DesktopHostError::EventScript { line: 4, message: String::from("unexpected EOF") };
         assert_eq!(script.to_string(), "event script error on line 4: unexpected EOF");
+
+        let newer = DesktopHostError::format_context(
+            "open",
+            std::path::Path::new("future.curvebook"),
+            curvebook_format::FormatError::UnsupportedSchemaVersion { version: 99, max_supported: 16 },
+        );
+        assert!(newer.to_string().contains("failed to open `future.curvebook`: unsupported schema version 99"));
+        assert_eq!(
+            newer.remediation().as_deref(),
+            Some(
+                "This file uses schema v99 (this version of CurveBook supports up to v16). Visit https://curvebook.org to find the newest version for your platform."
+            )
+        );
     }
 }

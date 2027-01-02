@@ -1034,3 +1034,59 @@ fn kept_work_from_a_newer_version_is_named_as_such_and_not_as_damaged() -> Resul
     assert_eq!(std::fs::read(root.join("win-2").join(curvebook_format::SNAPSHOT_FILE_NAME))?, newer_bytes);
     Ok(())
 }
+
+#[test]
+fn opening_newer_schema_file_surfaces_upgrade_remediation() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-newer-schema-open-remediation")?;
+    let newer = curvebook_doc::CURRENT_SCHEMA_VERSION + 1;
+    let mut archive = curvebook_format::ZipWriter::new();
+    archive.add_file(
+        "manifest.json",
+        format!(r#"{{"format":"curvebook-archive","schema_version":{newer},"kind":"project","title":"Future","document_crc32":0,"sheets":[]}}"#)
+            .into_bytes(),
+    )?;
+    archive.add_file("document.json", format!(r#"{{"schema_version":{newer},"title":"Future"}}"#).into_bytes())?;
+    let future_path = dir.child("future.curvebook");
+    std::fs::write(&future_path, archive.finish()?)?;
+
+    let current = curvebook_doc::CURRENT_SCHEMA_VERSION;
+    let expected_remediation = format!(
+        "This file uses schema v{newer} (this version of CurveBook supports up to v{current}). Visit https://curvebook.org to find the newest version for your platform."
+    );
+    let vp = ViewportMetrics::new(1120.0, 720.0, 1.0);
+    let mut rt = new_en_runtime(None);
+    let w1 = rt.open_window(None, vp)?;
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, w1, None), egui::vec2(1120.0, 720.0));
+
+    // 1. OS open-file path (e.g., double-clicking a newer-schema `.curvebook` file).
+    assert!(h.app.enqueue_os_open_file(future_path.clone()));
+    h.settle(1);
+    assert!(
+        h.app.status_banner().is_some_and(|m| m.contains("unsupported schema version")),
+        "expected unsupported schema version banner, got {:?}",
+        h.app.status_banner()
+    );
+    assert_eq!(h.app.status_banner_remediation(), Some(expected_remediation.as_str()));
+
+    // 2. Drag-and-drop of a newer-schema `.curvebook` file into the desktop window.
+    h.app.runtime_mut().window_mut(w1)?.app_mut().canvas_dialogs.clear_notice();
+    assert_eq!(h.app.status_banner(), None);
+    h.drop_files(&[&future_path]);
+    assert!(
+        h.app.status_banner().is_some_and(|m| m.contains("unsupported schema version")),
+        "expected unsupported schema version banner from file drop, got {:?}",
+        h.app.status_banner()
+    );
+    assert_eq!(h.app.status_banner_remediation(), Some(expected_remediation.as_str()));
+
+    // 3. Native `project.open` command returns a structured DesktopHostError with upgrade remediation.
+    let err = h
+        .app
+        .runtime_mut()
+        .dispatch_native_file_command_with_params(w1, "project.open", &json!({ "path": future_path.to_string_lossy() }))
+        .err()
+        .ok_or("expected project.open to refuse newer schema")?;
+    assert!(err.to_string().contains("unsupported schema version"), "unexpected error: {err}");
+    assert_eq!(err.remediation().as_deref(), Some(expected_remediation.as_str()));
+    Ok(())
+}
