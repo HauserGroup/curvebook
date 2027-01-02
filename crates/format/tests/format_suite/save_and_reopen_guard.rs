@@ -312,7 +312,7 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
     })
     .unwrap();
 
-    // 8. LayoutSheet with LiveGraph, TextCallout (`{{file:sheet_name}}`), and ProtrusionGridSpec.
+    // 8. LayoutSheet with LiveGraph, LiveTable (to Imported result), TextCallout (`{{file:sheet_name}}`), and ProtrusionGridSpec.
     let mut lspec = LayoutSpec::default();
     lspec.items.push(LayoutItem::LiveGraph {
         id: String::from("panel-a"),
@@ -321,13 +321,37 @@ fn build_v050_to_head_rich_document() -> ProjectDocument {
         scale_percent: 100.0,
         badge_override: Some(String::from("A")),
     });
+    lspec.items.push(LayoutItem::LiveTable {
+        id: String::from("panel-imp-tbl"),
+        source_sheet_id: SheetId::new("res-imp"),
+        tab_id: None,
+        bounds_pt: curvebook_doc::RectPt { x: 250.0, y: 20.0, width: 160.0, height: 100.0 },
+        selected_rows: None,
+        selected_cols: None,
+        style: Default::default(),
+    });
     lspec.items.push(LayoutItem::TextCallout {
         id: String::from("callout-1"),
         markdown: String::from("Layout {{file:sheet_name}} saved {{file:save_date}}"),
         bounds_pt: curvebook_doc::RectPt { x: 20.0, y: 210.0, width: 200.0, height: 40.0 },
         font_size_pt: 10.0,
     });
-    lspec.protrusion_grid = ProtrusionGridSpec { enabled: true, col_gap_pt: Some(18.0), row_gap_pt: None, ..ProtrusionGridSpec::default() };
+    lspec.protrusion_grid = ProtrusionGridSpec {
+        enabled: true,
+        col_gap_pt: Some(18.0),
+        row_gap_pt: None,
+        placements: vec![curvebook_doc::GridPanelPlacement {
+            item_id: String::from("panel-imp-tbl"),
+            row: 0,
+            col: 1,
+            row_span: 1,
+            col_span: 1,
+            tell_width: true,
+            tell_height: true,
+        }],
+        ..ProtrusionGridSpec::default()
+    };
+    lspec.keep_own_axis_label_panel_ids = vec![String::from("panel-imp-tbl")];
     doc.add_layout_sheet(LayoutSheet {
         id: SheetId::new("l-1"),
         title: String::from("Figure Layout"),
@@ -558,22 +582,59 @@ fn guard_v13_dense_scatter_keeps_vector_rendering() {
 
 #[test]
 fn guard_v020_legacy_axis_and_color_values_normalize_on_open() {
-    let v13_base = make_v13_base_doc();
+    let mut v13_base = make_v13_base_doc();
+    v13_base.graph_sheets[0].spec.multivariate = Some(curvebook_doc::MultivariateGraphEncoding {
+        plot_mode: curvebook_doc::MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 0,
+        color: curvebook_doc::ColorChannelMapping::Continuous {
+            column: 0,
+            ramp: curvebook_palette::ColorRamp::default(),
+            domain_clamp: Some((2.0, 10.0)),
+            scale: Default::default(),
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center: None,
+        },
+        size: curvebook_doc::SizeChannelMapping::Constant { radius_pt: 3.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
     let v020_bytes = rewrite_archive_json(
         &save_project_bytes(&v13_base).unwrap(),
         |d| {
             d["schema_version"] = json!(8);
             d["graph_sheets"][0]["spec"]["x_axis"]["segments"][0]["major_tick_interval"] = json!(0.0);
             d["graph_sheets"][0]["spec"]["y_axis"]["gap_width_pt"] = json!(-2.0);
+            d["graph_sheets"][0]["spec"]["multivariate"]["color"]["Continuous"]["domain_clamp"] = json!([10.0, 2.0]);
         },
         |m| {
             m["schema_version"] = json!(8);
         },
     );
+    // Strict GraphSheet deserialization must still reject the invalid legacy values.
+    let zip = ZipArchive::from_bytes(&v020_bytes).unwrap();
+    let raw_doc: Value = serde_json::from_slice(zip.get("document.json").unwrap()).unwrap();
+    assert!(
+        serde_json::from_value::<GraphSheet>(raw_doc["graph_sheets"][0].clone()).is_err(),
+        "strict GraphSheet deserialization must still reject invalid legacy axis/color values"
+    );
+
     let (opened_v020, v020_warnings) = open_project_bytes_with_warnings(&v020_bytes).expect("CB-1553: v0.2.0 legacy axis values must normalize on load");
     assert!(!v020_warnings.is_empty(), "CB-1553: normalizing legacy axis values must emit load warnings");
     assert!(opened_v020.graph_sheets[0].spec.x_axis.segments[0].major_tick_interval.is_none());
     assert!(opened_v020.graph_sheets[0].spec.y_axis.gap_width_pt >= 0.0);
+    if let Some(mv) = &opened_v020.graph_sheets[0].spec.multivariate
+        && let curvebook_doc::ColorChannelMapping::Continuous { domain_clamp: Some((lo, hi)), .. } = mv.color
+    {
+        assert!(lo < hi, "CB-1553: reversed domain_clamp must normalize to ascending (2.0, 10.0), got ({lo}, {hi})");
+    } else {
+        panic!("expected normalized Continuous color domain_clamp");
+    }
 }
 
 #[test]

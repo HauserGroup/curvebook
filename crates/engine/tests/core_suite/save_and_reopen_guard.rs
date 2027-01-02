@@ -171,6 +171,12 @@ fn guard_save_as_relative_and_distant_folder_link_portability() {
     let cwd = std::env::current_dir().unwrap();
     if let Ok(rel_proj) = abs_proj.strip_prefix(&cwd) {
         session.execute("project.save", json!({ "path": rel_proj.to_string_lossy() })).unwrap();
+        let rel_after = session.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
+            .spec
+            .source
+            .external_relative_path()
+            .map(str::to_owned);
+        assert_eq!(rel_after.as_deref(), Some("measurements.csv"), "CB-1662: relative save path must preserve portable relative_path");
     } else {
         // Fallback: save to a workdir-relative path via ExternalPathPolicy::workdir
         let mut s2 = Session::from_document(session.document().clone())
@@ -320,5 +326,61 @@ fn guard_project_merge_isolates_dangling_caption_sheet_references() {
     assert_ne!(
         bound_id, "d-host",
         "project.merge must isolate dangling caption sheet reference so it never silently binds to host sheet `d-host`"
+    );
+}
+
+#[test]
+fn guard_moved_project_folder_save_preserves_portable_relative_link() {
+    // F5 (Blind Searcher): moving a project folder (`old/proj.curvebook` + `old/data.csv` -> `new/...`),
+    // opening it, and saving in place or Save As to a sibling/subfolder must keep portable relative link
+    // resolution pointing to `new/data.csv` instead of clobbering it against stale pre-move `old/data.csv`.
+    let dir = TempDir::new("save-reopen-moved-folder");
+    let old_dir = dir.child("old_study");
+    let new_dir = dir.child("new_study");
+    fs::create_dir_all(&old_dir).unwrap();
+    let old_csv = old_dir.join("data.csv");
+    fs::write(&old_csv, "Ctrl,Drug\n10,20\n12,22\n").unwrap();
+
+    let mut s1 = Session::new();
+    s1.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "cols": 2, "rows": 4, "auto_graph": false })).unwrap();
+    s1.execute("table.importCsv", json!({ "sheet_id": "d1", "path": old_csv.to_string_lossy(), "link": true, "has_header": true })).unwrap();
+    let old_proj = old_dir.join("proj.curvebook");
+    s1.execute("project.save", json!({ "path": old_proj.to_string_lossy() })).unwrap();
+
+    // Move the entire folder `old_study` -> `new_study` (so `old_study/data.csv` no longer exists).
+    fs::rename(&old_dir, &new_dir).unwrap();
+    let moved_proj = new_dir.join("proj.curvebook");
+    let moved_csv = new_dir.join("data.csv");
+    let saved_v2 = new_dir.join("proj_v2.curvebook");
+
+    // Open moved project and Save As in the same moved folder.
+    let mut s2 = Session::new();
+    s2.execute("project.open", json!({ "path": moved_proj.to_string_lossy() })).unwrap();
+    s2.execute("project.save", json!({ "path": saved_v2.to_string_lossy() })).unwrap();
+
+    let rel_after_save = s2.document().data_sheet(&SheetId::new("d1")).unwrap().linked_regions[0]
+        .spec
+        .source
+        .external_relative_path()
+        .map(str::to_owned);
+    assert_eq!(
+        rel_after_save.as_deref(),
+        Some("data.csv"),
+        "F5: saving a moved project folder must preserve portable relative_path `data.csv`, got {rel_after_save:?}"
+    );
+
+    // Update moved CSV and verify reopened `proj_v2.curvebook` refreshes from `new_study/data.csv`.
+    fs::write(&moved_csv, "Ctrl,Drug\n77,88\n79,90\n").unwrap();
+    let mut s3 = Session::new();
+    s3.execute("project.open", json!({ "path": saved_v2.to_string_lossy() })).unwrap();
+    s3.execute(
+        "project.recalculate",
+        json!({ "include_external_links": true, "authorized_external_paths": [moved_csv.to_string_lossy()] }),
+    )
+    .unwrap();
+    assert_eq!(
+        s3.document().data_sheet(&SheetId::new("d1")).unwrap().cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()),
+        Some(77.0),
+        "F5: reopened moved project must refresh from moved `data.csv` (77.0)"
     );
 }

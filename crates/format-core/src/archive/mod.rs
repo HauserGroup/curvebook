@@ -772,11 +772,22 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     for layout in &mut out.layout_sheets {
         layout.origin = None;
         if !dropped_result_ids.is_empty() || !dropped_graph_ids.is_empty() {
-            layout.spec.items.retain(|item| match item {
-                LayoutItem::LiveTable { source_sheet_id, .. } => !dropped_result_ids.contains(source_sheet_id),
-                LayoutItem::LiveGraph { graph_sheet_id, .. } => !dropped_graph_ids.contains(graph_sheet_id),
-                _ => true,
+            let mut removed_item_ids: HashSet<String> = HashSet::new();
+            layout.spec.items.retain(|item| {
+                let keep = match item {
+                    LayoutItem::LiveTable { source_sheet_id, .. } => !dropped_result_ids.contains(source_sheet_id),
+                    LayoutItem::LiveGraph { graph_sheet_id, .. } => !dropped_graph_ids.contains(graph_sheet_id),
+                    _ => true,
+                };
+                if !keep {
+                    removed_item_ids.insert(item.id().to_owned());
+                }
+                keep
             });
+            if !removed_item_ids.is_empty() {
+                layout.spec.protrusion_grid.placements.retain(|p| !removed_item_ids.contains(&p.item_id));
+                layout.spec.keep_own_axis_label_panel_ids.retain(|id| !removed_item_ids.contains(id));
+            }
         }
     }
     let _ = out.clear_dangling_selection_ids();

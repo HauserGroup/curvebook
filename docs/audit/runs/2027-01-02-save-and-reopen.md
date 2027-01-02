@@ -1,7 +1,7 @@
 # 2027-01-02 · save-and-reopen
 
-**Now:** step 5 of 6, independent review, blind search, and `cargo xtask ci quick` · updated 11:09 · deadline 13:38
-**So far:** guard proven (8 of 12 known bugs across 4 commits) · 4 found, 4 fixed
+**Now:** step 5 of 6, running `cargo xtask ci quick` · updated 11:22 · deadline 13:38
+**So far:** guard proven (8 of 12 known bugs across 4 commits) · 7 found, 7 fixed
 **Decisions for you:** none
 
 ## Log
@@ -14,7 +14,10 @@
 - 10:53 Proof on `ce0a6c415`: caught `CB-2007`.
 - 10:56 Proof on `a24226ba8`: caught `CB-1441` and `CB-1444`.
 - 10:58 Proof on `b35155057`: caught `CB-1408`. Step 3 complete (**8 of 12** known bugs caught). Pushed branch and opened draft PR #880.
-- 11:08 Step 4 complete: fixed F1–F4; verified `format_suite save_and_reopen_guard` (9 passed, 0 failed, 0.34s) and `core_suite save_and_reopen_guard` (4 passed, 0 failed, 0.03s). Moving to Step 5 (fresh Reviewer + Blind Searcher + `cargo xtask ci quick`).
+- 11:08 Step 4 complete: fixed F1–F4; verified `format_suite save_and_reopen_guard` (9 passed, 0 failed, 0.34s) and `core_suite save_and_reopen_guard` (4 passed, 0 failed, 0.03s). Launched Step 5 (fresh Reviewer + Blind Searcher).
+- 11:13 Blind Searcher found F5 (P2: saving a moved project folder clobbers portable `relative_path` against stale pre-move `source.path`).
+- 11:16 Adversarial Reviewer found F6 (P2: `.cbtemplate` leaves dangling `protrusion_grid.placements` / `keep_own_axis_label_panel_ids` when dropping `Imported` panels) and F7 (P3: `graph_references_family` omits `GraphSpec::caption`), plus 3 guard-test tightenings.
+- 11:22 Reproduced F5 and F6 red-first, fixed F5–F7 and tightened guards; verified `format_suite save_and_reopen_guard` (9 passed, 0 failed, 0.34s) and `core_suite save_and_reopen_guard` (5 passed, 0 failed, 0.02s). Running `cargo xtask ci quick`.
 
 ## Findings
 
@@ -41,5 +44,23 @@
 - **Location:** `crates/engine/src/cmd/project/io.rs` (`collect_graph_referenced_sheet_ids`)
 - **Smallest case:** Host project has `d-host`; donor project has `g-donor` whose `FigureCaptionSpec` references missing sheet `d-host`. `project.merge` failed to isolate the dangling reference, silently binding `g-donor`'s caption to the host's `d-host`.
 - **State:** fixed (added `GraphSpec::caption` binding traversal to `collect_graph_referenced_sheet_ids`, also covering `collect_slice_referenced_sheet_ids`)
+
+### F5: Saving or Save As on a moved project folder clobbers portable `relative_path` on external links
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/import/provenance.rs` (`refresh_external_link_relative_paths`) and `crates/engine/src/cmd/project/io.rs` (`exec_project_save`)
+- **Smallest case:** Save `old_study/proj.curvebook` linked to `old_study/data.csv`, rename `old_study/` to `new_study/`, open `new_study/proj.curvebook`, and save `new_study/proj_v2.curvebook`; `relative_path` was overwritten from `Some("data.csv")` to `Some("../old_study/data.csv")`, breaking portable link refresh on reopen.
+- **State:** fixed (passed `prev_project_dir` into `refresh_external_link_relative_paths` so an existing file resolved via `prev_project_dir` + `relative_path` takes precedence over the stale pre-move `source.path`, matching `resolve_authorized_external_path`)
+
+### F6: Saving a `.cbtemplate` leaves dangling `protrusion_grid.placements` and `keep_own_axis_label_panel_ids` for dropped `Imported` panels
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/archive/mod.rs` (`strip_project_data_for_template`)
+- **Smallest case:** A project with a `LayoutItem::LiveTable` pointing to an `Imported` result sheet referenced by `protrusion_grid.placements` and `keep_own_axis_label_panel_ids`; `save_template_bytes` dropped the panel but kept both stale panel IDs, causing reopen to mutate the layout with load warnings.
+- **State:** fixed (pruned removed panel IDs from `protrusion_grid.placements` and `keep_own_axis_label_panel_ids` in `strip_project_data_for_template`)
+
+### F7: `graph_references_family` omits `GraphSpec::caption` sheet bindings
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/sheet/clone_family.rs` (`graph_references_family`)
+- **Smallest case:** Cloning a family (`project.cloneFamily` / `sheet.cloneFamily`) when a graph references a family sheet solely via a `FigureCaptionSpec` binding skipped cloning and remapping the graph.
+- **State:** fixed (added `GraphSpec::caption` binding traversal to `graph_references_family`)
 
 ## Final report
