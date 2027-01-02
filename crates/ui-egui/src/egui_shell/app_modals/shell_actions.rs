@@ -4,15 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
-use curvebook_math::SafeClamp;
 use egui::{Context, Key, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
-use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
+use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -43,18 +41,6 @@ pub enum ShellActionModal {
         columns: Vec<(usize, String)>,
         selected_col_pos: usize,
         mappings: Vec<(String, String)>,
-    },
-    InsertColumnOrRows {
-        sheet_id: SheetId,
-        is_mv: bool,
-        insert_column: bool,
-        row_count: usize,
-        at_row: Option<usize>,
-        insert_rows_at_selection: bool,
-        col_title: String,
-        at_col: Option<usize>,
-        insert_col_at_selection: bool,
-        mv_role_idx: usize,
     },
     UserManual {
         section: usize,
@@ -187,36 +173,6 @@ pub fn build_recode_levels_modal(doc: &ProjectDocument, sheet_id: &SheetId, pref
     Some(ShellActionModal::RecodeLevels { sheet_id: sheet_id.clone(), columns, selected_col_pos, mappings })
 }
 
-/// Build [`ShellActionModal::InsertColumnOrRows`] for `sheet_id`.
-#[must_use]
-pub fn build_insert_col_or_rows_modal(
-    doc: &ProjectDocument,
-    sheet_id: &SheetId,
-    default_column: bool,
-    at_row: Option<usize>,
-    at_col: Option<usize>,
-) -> Option<ShellActionModal> {
-    let ds = doc.data_sheet(sheet_id)?;
-    let is_mv = matches!(ds.archetype, TableArchetype::MultipleVariables(_));
-    let next_label = if is_mv {
-        format!("Variable {}", curvebook_doc::default_column_label(ds.archetype.column_count()))
-    } else {
-        curvebook_doc::default_column_label(ds.archetype.column_count())
-    };
-    Some(ShellActionModal::InsertColumnOrRows {
-        sheet_id: sheet_id.clone(),
-        is_mv,
-        insert_column: default_column,
-        row_count: 1,
-        at_row,
-        insert_rows_at_selection: at_row.is_some(),
-        col_title: next_label,
-        at_col,
-        insert_col_at_selection: false,
-        mv_role_idx: 0,
-    })
-}
-
 pub(crate) fn render_shell_action_modal(
     ctx: &Context,
     app: &UiApp,
@@ -233,7 +189,6 @@ pub(crate) fn render_shell_action_modal(
     let close_lbl = tr(locale, "btn.close");
     let cancel_lbl = tr(locale, "btn.cancel");
     let commit_lbl = match &dialog {
-        ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
         ShellActionModal::FillSeries(_) => tr(locale, "dialog.fill_series.btn_fill"),
         ShellActionModal::AuthorizeExternalLinks(_) => {
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.btn_authorize_refresh", "Authorize & Refresh")
@@ -246,7 +201,6 @@ pub(crate) fn render_shell_action_modal(
         ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
         ShellActionModal::RenameSheet { .. } => ("dialog.sheet.rename", String::from("Rename Sheet"), 400.0),
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
-        ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 736.0),
         ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 496.0),
         ShellActionModal::AuthorizeExternalLinks(_) => (
@@ -314,33 +268,6 @@ pub(crate) fn render_shell_action_modal(
                 ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                     render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
                 }
-                ShellActionModal::InsertColumnOrRows {
-                    is_mv,
-                    insert_column,
-                    row_count,
-                    at_row,
-                    insert_rows_at_selection,
-                    col_title,
-                    at_col,
-                    insert_col_at_selection,
-                    mv_role_idx,
-                    ..
-                } => render_insert_body(
-                    ui,
-                    tokens,
-                    meta,
-                    InsertBodyView {
-                        is_mv: *is_mv,
-                        insert_column,
-                        row_count,
-                        at_row: *at_row,
-                        insert_rows_at_selection,
-                        col_title,
-                        at_col: *at_col,
-                        insert_col_at_selection,
-                        mv_role_idx,
-                    },
-                ),
                 ShellActionModal::UserManual { section } => {
                     if render_user_manual_body(ui, close_lbl, tokens, scroll_w, meta, section) {
                         **close_ref = true;
@@ -396,7 +323,6 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::ReorderSheets { .. } => "Add at least two sheets in this section to reorder",
                         ShellActionModal::RenameSheet { .. } => "Enter a non-empty sheet name within the length limit",
                         ShellActionModal::RecodeLevels { .. } => "Edit at least one level name before recoding",
-                        ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
                         ShellActionModal::FillSeries(_)
@@ -634,84 +560,6 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     has_change
 }
 
-struct InsertBodyView<'a> {
-    is_mv: bool,
-    insert_column: &'a mut bool,
-    row_count: &'a mut usize,
-    at_row: Option<usize>,
-    insert_rows_at_selection: &'a mut bool,
-    col_title: &'a mut String,
-    at_col: Option<usize>,
-    insert_col_at_selection: &'a mut bool,
-    mv_role_idx: &'a mut usize,
-}
-
-fn render_insert_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, view: InsertBodyView<'_>) -> bool {
-    let InsertBodyView { is_mv, insert_column, row_count, at_row, insert_rows_at_selection, col_title, at_col, insert_col_at_selection, mv_role_idx } =
-        view;
-    let mut fctx = FormCtx::modal(ui, tokens, meta);
-    fctx.section_title("Insert Type");
-    let kind_items = [
-        RadioItem::new("dialog.table.insert.mode.rows", "Insert Rows", false),
-        RadioItem::new("dialog.table.insert.mode.column", "Insert Column", true),
-    ];
-    if let Some(next_col_mode) = fctx.radio_grid(kind_items, |v| v == insert_column) {
-        *insert_column = next_col_mode;
-    }
-    ui.add_space(6.0);
-
-    if !*insert_column {
-        let count_text = row_count.to_string();
-        let step =
-            FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new("dialog.table.insert.row_count", "Number of blank rows", &count_text));
-        if step < 0 {
-            *row_count = row_count.saturating_sub(1).clamp_or_lo(1, 500);
-        } else if step > 0 {
-            *row_count = row_count.saturating_add(1).clamp_or_lo(1, 500);
-        }
-        if let Some(sel_r) = at_row {
-            let label = format!("Insert above selected row {}", sel_r + 1);
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
-                "dialog.table.insert.at_row",
-                &label,
-                *insert_rows_at_selection,
-                &ControlEnablement::enabled(),
-            ) {
-                *insert_rows_at_selection = !*insert_rows_at_selection;
-            }
-        }
-        true
-    } else {
-        ui.label("Column title (optional):");
-        record_singleline_input(ui, tokens, meta, "dialog.table.insert.col_title", "Column title", col_title, 260.0);
-        if let Some(sel_c) = at_col {
-            let label = format!("Insert before selected column {}", sel_c + 1);
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
-                "dialog.table.insert.at_col",
-                &label,
-                *insert_col_at_selection,
-                &ControlEnablement::enabled(),
-            ) {
-                *insert_col_at_selection = !*insert_col_at_selection;
-            }
-        }
-        if is_mv {
-            ui.add_space(4.0);
-            let mut fctx = FormCtx::modal(ui, tokens, meta);
-            fctx.section_title("Variable Role");
-            let role_items = [
-                RadioItem::new("dialog.table.insert.role.auto", "Auto / Continuous", 0usize),
-                RadioItem::new("dialog.table.insert.role.cat", "Categorical", 1usize),
-                RadioItem::new("dialog.table.insert.role.lbl", "Label", 2usize),
-            ];
-            if let Some(next_role) = fctx.radio_grid(role_items, |v| v == mv_role_idx) {
-                *mv_role_idx = next_role;
-            }
-        }
-        col_title.trim().len() <= curvebook_doc::MAX_TITLE_BYTES
-    }
-}
-
 fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, intents: &mut PendingUiIntents) {
     match dialog {
         ShellActionModal::ReorderSheets { section, items, staged_orders, .. } => {
@@ -764,38 +612,6 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
                         mappings: curvebook_engine::cmd::table::RecodeMappingsInput::Map(map),
                     }));
                 }
-            }
-        }
-        ShellActionModal::InsertColumnOrRows {
-            sheet_id,
-            is_mv,
-            insert_column,
-            row_count,
-            at_row,
-            insert_rows_at_selection,
-            col_title,
-            at_col,
-            insert_col_at_selection,
-            mv_role_idx,
-        } => {
-            if !*insert_column {
-                intents.push_exec(curvebook_engine::EngineCommand::TableInsertRows(curvebook_engine::cmd::table::InsertRowsParams {
-                    sheet_id: sheet_id.as_str().to_owned(),
-                    at_row: (*insert_rows_at_selection).then_some(*at_row).flatten(),
-                    count: Some((*row_count).max(1)),
-                }));
-            } else {
-                let trimmed = col_title.trim();
-                let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-                let at_col = (*insert_col_at_selection).then_some(*at_col).flatten();
-                let role =
-                    if *is_mv && *mv_role_idx > 0 { Some(String::from(if *mv_role_idx == 1 { "categorical" } else { "label" })) } else { None };
-                intents.push_exec(curvebook_engine::EngineCommand::TableInsertColumn(curvebook_engine::cmd::table::InsertColumnParams {
-                    sheet_id: sheet_id.as_str().to_owned(),
-                    at_col,
-                    title,
-                    role,
-                }));
             }
         }
         ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),

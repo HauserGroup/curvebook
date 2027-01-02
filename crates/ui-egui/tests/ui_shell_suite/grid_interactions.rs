@@ -3857,7 +3857,6 @@ fn grid_clipboard_shortcut_excludes_raw_control_without_command_modifier() -> Te
 
 #[test]
 fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> TestRes {
-    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
     use curvebook_ui_egui::egui_shell::status_footer::{QuickStatsCache, compute_cached_quick_stats_for_sheet};
 
     let mut app = UiApp::new();
@@ -3902,18 +3901,18 @@ fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> Te
     let stats_b = compute_cached_quick_stats_for_sheet(&app, Some(&id_b), &mut cache).clone();
     assert_eq!((stats_b.n, stats_b.selected_cells), (0, 0));
 
-    // 2. Select row 2 on A, switch to B -> Insert Rows modal must NOT inherit row 2 from A (CB-219).
+    // 2. Select row 2 on A, switch to B -> Insert Rows popover must NOT inherit row 2 from A (CB-219).
     app.grid.select_single_for_sheet(&id_a, GridCellCoord::new(2, 0, 0));
     exec(&mut app, "sheet.select", json!({ "sheet_id": "xs-b" }))?;
     let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.insertColumnOrRows.open", &json!({}))?;
-    match app.egui_views.app_modals.shell_action.as_ref() {
-        Some(ShellActionModal::InsertColumnOrRows { sheet_id, at_row, at_col, insert_rows_at_selection, .. }) => {
-            assert_eq!(sheet_id, &id_b);
-            assert_eq!((*at_row, *at_col, *insert_rows_at_selection), (None, None, false));
+    match app.egui_views.app_modals.insert_col_rows_popover.as_ref() {
+        Some(pop) => {
+            assert_eq!(pop.sheet_id, id_b);
+            assert_eq!((pop.at_row, pop.at_col, pop.insert_rows_at_selection), (None, None, false));
         }
-        other => return Err(format!("expected InsertColumnOrRows modal, got {other:?}")),
+        None => return Err(String::from("expected InsertColRowsPopoverState")),
     }
-    app.egui_views.app_modals.shell_action = None;
+    app.egui_views.app_modals.insert_col_rows_popover = None;
 
     // 3. Select X[1] on B via UiIntent::SelectXCell, switch to A -> Edit -> Clear must NOT erase A's X[1] (CB-214).
     let mut intents = PendingUiIntents::new();

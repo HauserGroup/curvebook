@@ -1475,3 +1475,51 @@ fn csv_export_dialog_excluded_mode_header_toggle_and_notice() {
     assert_eq!(driver.state().app.canvas_dialogs.csv_export.excluded_mode, CsvExcludedExportMode::PlainValue);
     assert!(!driver.state().app.canvas_dialogs.csv_export.include_column_titles);
 }
+
+#[test]
+fn insert_col_rows_popover_dismiss_and_submit_without_blocking_modal() {
+    let mut app = UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ins-pop", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false })).unwrap();
+    app.sync_views();
+    let base_undo = app.session().undo_depth();
+    let mut driver = make_guard_driver(app);
+    driver.run_settled();
+
+    // 1. Open via control_io: no blocking modal scrim (`ActiveModalKind::None`), anchored below ribbon.
+    ui_cmd(&mut driver.state_mut().app, "ui.table.insertColumnOrRows.open", json!({})).unwrap();
+    driver.state_mut().views = driver.state().app.egui_views.clone();
+    driver.run_settled();
+    assert_eq!(driver.state().app.active_modal_kind(), None);
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_some());
+    assert!(driver.frame_meta().find_by_widget_id("popover.table.insert_col_rows").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("dialog.table.insert.mode.rows").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("dialog.table.insert.mode.column").is_some());
+
+    // Dismiss via Escape -> closes with zero engine commands.
+    let _ = driver.press_key("Escape", KeyModifiers::default());
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    assert_eq!(driver.state().app.session().undo_depth(), base_undo);
+    assert_eq!(data_sheet(&driver.state().app, "ins-pop").unwrap().archetype.row_count(), 3);
+
+    // 2. Reopen and dismiss via outside click -> closes with zero engine commands.
+    ui_cmd(&mut driver.state_mut().app, "ui.table.insertColumnOrRows.open", json!({})).unwrap();
+    driver.state_mut().views = driver.state().app.egui_views.clone();
+    driver.run_settled();
+    let pop_rect = driver.frame_meta().find_by_widget_id("popover.table.insert_col_rows").unwrap().clipped_rect;
+    let _ = driver.click_at(egui::pos2(pop_rect.left() - 24.0, pop_rect.bottom() + 40.0));
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    assert_eq!(driver.state().app.session().undo_depth(), base_undo);
+
+    // 3. Reopen, step row count to 2, submit -> inserts 2 rows and closes.
+    ui_cmd(&mut driver.state_mut().app, "ui.table.insertColumnOrRows.open", json!({})).unwrap();
+    driver.state_mut().views = driver.state().app.egui_views.clone();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.row_count.inc").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.submit").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    assert_eq!(data_sheet(&driver.state().app, "ins-pop").unwrap().archetype.row_count(), 5);
+}

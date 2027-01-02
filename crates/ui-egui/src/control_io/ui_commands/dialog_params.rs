@@ -537,7 +537,7 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
     if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
         return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
     }
-    let (sheet_id, modal) = {
+    let (sheet_id, popover) = {
         let doc = app.session.document();
         let sheet_id = match explicit {
             Some(id) => id,
@@ -550,11 +550,11 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
         let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
         let at_row = active_cell.map(|c| c.row).or_else(|| app.shell.grid.active_x_cell_for_sheet(&sheet_id).map(|(r, _)| r));
         let at_col = active_cell.map(|c| c.col);
-        let modal = crate::egui_shell::app_modals::build_insert_col_or_rows_modal(doc, &sheet_id, default_column, at_row, at_col)
+        let popover = crate::egui_shell::app_modals::build_insert_col_or_rows_popover(doc, &sheet_id, default_column, at_row, at_col, None)
             .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
-        (sheet_id, modal)
+        (sheet_id, popover)
     };
-    open_shell_action_modal(app, modal);
+    app.egui_views.app_modals.insert_col_rows_popover = Some(popover);
     Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
 }
 

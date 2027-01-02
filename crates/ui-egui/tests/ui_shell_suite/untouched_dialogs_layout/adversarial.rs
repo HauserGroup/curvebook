@@ -1279,3 +1279,57 @@ fn step6_apply_revert_cross_modal_leaks_and_zero_undo_guards() {
 
     assert_zero_failures("step6_apply_revert_cross_modal_leaks_and_zero_undo_guards", &failures);
 }
+
+#[test]
+fn insert_col_rows_popover_toolbar_anchor_toggle_sheet_switch_and_mv_column() {
+    let mut app = UiApp::new();
+    exec_batch(
+        &mut app,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "mv-pop", "kind": "multiple_variables", "cols": 2, "rows": 3, "auto_graph": false })),
+            ("sheet.createData", json!({ "sheet_id": "col-pop", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false })),
+            ("sheet.select", json!({ "sheet_id": "mv-pop" })),
+        ],
+    )
+    .unwrap();
+    app.sync_views();
+    let mut driver = super::make_guard_driver_at(app, 1280.0, 800.0);
+    driver.run_settled();
+
+    // 1. Clicking toolbar Insert button opens popover with captured anchor_rect and NO blocking modal.
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    assert_eq!(driver.state().app.active_modal_kind(), None);
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.as_ref().is_some_and(|p| p.anchor_rect.is_some()));
+
+    // Clicking toolbar Insert button again toggles it closed with zero engine commands.
+    let undo_before = driver.state().app.session().undo_depth();
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before);
+
+    // 2. Active sheet change dismisses the popover automatically.
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_some());
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "col-pop" })).unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+
+    // 3. Switch back to MV table, open popover, switch to Column mode + Categorical role, submit.
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "mv-pop" })).unwrap();
+    driver.run_settled();
+    driver.click_widget_id("toolbar.insert_col_or_rows").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.mode.column").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.role.cat").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.insert.submit").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.insert_col_rows_popover.is_none());
+    let mv = mv_table(&driver.state().app, "mv-pop").unwrap();
+    assert_eq!(mv.variables.len(), 3);
+    assert_eq!(mv.variables[2].role, curvebook_doc::VariableRole::Categorical);
+}

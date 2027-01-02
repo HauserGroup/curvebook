@@ -4697,7 +4697,11 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
                 drv.press_egui_key(Key::Escape, Modifiers::NONE);
                 drv.run_settled();
             } else {
-                drv.click_widget_id(if cmd == "app.manual" { "dialog.help.manual.close" } else { "modal.ok" })?;
+                drv.click_widget_id(match cmd {
+                    "app.manual" => "dialog.help.manual.close",
+                    "ui.table.insertColumnOrRows.open" => "dialog.table.insert.submit",
+                    _ => "modal.ok",
+                })?;
             }
         }
         assert_eq!(drv.state().app.document().data_sheets.first().map(|s| s.id.as_str()), Some("xy-cmd"));
@@ -5112,8 +5116,6 @@ fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> Test
 
 #[test]
 fn insert_rows_modal_ignores_selection_from_another_sheet() -> TestRes {
-    use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
-
     let mut app = UiApp::new();
     exec_batch(
         &mut app,
@@ -5138,17 +5140,14 @@ fn insert_rows_modal_ignores_selection_from_another_sheet() -> TestRes {
     app.sync_views();
 
     let _ = ui_cmd(&mut app, "ui.table.insertColumnOrRows.open", json!({}))?;
-    match app.egui_views.app_modals.shell_action.as_ref() {
-        Some(ShellActionModal::InsertColumnOrRows { sheet_id, at_row, at_col, insert_rows_at_selection, .. }) => {
-            assert_eq!((sheet_id.as_str(), *at_row, *at_col, *insert_rows_at_selection), ("s-b", None, None, false));
-        }
-        other => return Err(format!("expected InsertColumnOrRows modal, got {other:?}")),
-    }
-
+    assert_eq!(app.active_modal_kind(), None);
+    let pop = app.egui_views.app_modals.insert_col_rows_popover.as_ref().ok_or("expected InsertColRowsPopoverState")?;
+    assert_eq!((pop.sheet_id.as_str(), pop.at_row, pop.at_col, pop.insert_rows_at_selection), ("s-b", None, None, false));
     let mut drv = make_commit_driver(app);
     drv.run_settled();
-    drv.click_widget_id("modal.ok")?;
+    drv.click_widget_id("dialog.table.insert.submit")?;
     drv.run_settled();
+    assert!(drv.state().app.egui_views.app_modals.insert_col_rows_popover.is_none());
     let ds_b = data_sheet(&drv.state().app, "s-b")?;
     for (r, val) in [(0, 101.0), (1, 202.0), (2, 303.0)] {
         assert_eq!(ds_b.cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number), Some(val));

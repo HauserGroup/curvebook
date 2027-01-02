@@ -142,6 +142,7 @@ struct RibbonBandFrameCtx<'a> {
     state: &'a mut TopChromeEguiState,
     anchors: &'a mut Tier1Anchors,
     active_dropdown: &'a mut Option<ActiveDropdownState>,
+    insert_popover_open: bool,
     meta: &'a mut FrameInspectMeta,
     intents: &'a mut PendingUiIntents,
 }
@@ -150,12 +151,15 @@ fn render_band_slot(ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>, item: &
     let act = &item.action;
     let normal_dropdown = item.split_trigger.is_none() && !item.dropdown_items.is_empty();
     let indicator = if item.has_dropdown_indicator() { DropdownIndicator::CornerPip } else { DropdownIndicator::None };
+    let is_insert_popover_trigger = act.widget_id == "toolbar.insert_col_or_rows";
     let selected = if item.opens_palette_gallery {
         rcx.state.palette_gallery_open
     } else if item.opens_graph_type_gallery {
         rcx.state.graph_type_gallery_open
     } else if item.opens_split_menu {
         act.active_fill || rcx.state.split_menu_open
+    } else if is_insert_popover_trigger {
+        rcx.insert_popover_open
     } else {
         act.active_fill || (normal_dropdown && rcx.state.open_dropdown_id.as_deref() == Some(act.widget_id.as_str()))
     };
@@ -202,6 +206,14 @@ fn render_band_slot(ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>, item: &
             rcx.state.close_all_popups();
             rcx.state.palette_gallery_open = !open && item.opens_palette_gallery;
             rcx.state.graph_type_gallery_open = !open && item.opens_graph_type_gallery;
+        }
+        return;
+    }
+
+    if is_insert_popover_trigger {
+        if clicked {
+            rcx.state.close_all_popups();
+            rcx.intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(resp.rect) });
         }
         return;
     }
@@ -563,7 +575,15 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             any_left_or_mid = true;
-            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            let mut band_rcx = RibbonBandFrameCtx {
+                tokens,
+                state,
+                anchors,
+                active_dropdown: &mut active_dropdown,
+                insert_popover_open: ctx_in.live.insert_popover_open,
+                meta,
+                intents,
+            };
             render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
@@ -580,7 +600,15 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             any_left_or_mid = true;
-            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            let mut band_rcx = RibbonBandFrameCtx {
+                tokens,
+                state,
+                anchors,
+                active_dropdown: &mut active_dropdown,
+                insert_popover_open: ctx_in.live.insert_popover_open,
+                meta,
+                intents,
+            };
             render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
@@ -662,7 +690,15 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             rendered_right = true;
-            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            let mut band_rcx = RibbonBandFrameCtx {
+                tokens,
+                state,
+                anchors,
+                active_dropdown: &mut active_dropdown,
+                insert_popover_open: ctx_in.live.insert_popover_open,
+                meta,
+                intents,
+            };
             render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 

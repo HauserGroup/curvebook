@@ -531,6 +531,7 @@ impl UiApp {
         self.egui_views.trailing_studio.graph_inspector.live_caption = Default::default();
         self.egui_views.trailing_studio.layout.panel_size_draft = None;
         self.egui_views.app_modals.decimal_format_popover = None;
+        self.egui_views.app_modals.insert_col_rows_popover = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();
     }

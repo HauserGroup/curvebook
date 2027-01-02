@@ -206,6 +206,9 @@ fn reset_inactive_modal_views(app: &UiApp, views: &mut EguiShellViewState, decis
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
         views.app_modals.reset_export_figure();
     }
+    if !matches!(decision.modal_surface, HybridModalSurface::None) {
+        views.app_modals.insert_col_rows_popover = None;
+    }
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) {
         views.import_wizard.reshape_initialized_for_open = false;
         views.import_wizard.reshape_last_frame = None;
@@ -521,6 +524,15 @@ pub fn render_egui_shell_frame_with_host(
         HybridModalSurface::EguiProgressModal => {}
         HybridModalSurface::None => {
             crate::egui_shell::ui_kit::render_active_term_definition_popover(&ctx, &tokens, meta);
+            crate::egui_shell::app_modals::render_insert_col_rows_popover(
+                &ctx,
+                app,
+                &mut views.app_modals,
+                top_rep.tier2_rect_pt,
+                &tokens,
+                meta,
+                intents,
+            );
         }
     }
 

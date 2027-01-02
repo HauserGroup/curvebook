@@ -15,6 +15,7 @@ mod fill_series;
 mod help_modals;
 mod helpers;
 mod import_dialogs;
+mod insert_popover;
 mod preferences;
 mod preferences_shortcuts;
 mod print;
@@ -44,11 +45,10 @@ pub use external_links::{
     collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
 };
 pub use fill_series::{FillSeriesModalState, FillSeriesTargetChoice, build_fill_series_modal};
+pub use insert_popover::{InsertColRowsPopoverState, build_insert_col_or_rows_popover, render_insert_col_rows_popover};
 pub(crate) use print::commit_print_dialog_ok_action;
 pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
-pub use shell_actions::{
-    ShellActionModal, build_insert_col_or_rows_modal, build_recode_levels_modal, build_rename_sheet_modal, build_reorder_sheets_modal,
-};
+pub use shell_actions::{ShellActionModal, build_recode_levels_modal, build_rename_sheet_modal, build_reorder_sheets_modal};
 
 use about_cite::render_cite_modal;
 use checkpoints::render_checkpoints_modal;
@@ -301,6 +301,7 @@ pub struct AppModalsEguiState {
     pub(super) export_docx_was_open: bool,
     pub shell_action: Option<ShellActionModal>,
     pub decimal_format_popover: Option<DecimalFormatPopoverState>,
+    pub insert_col_rows_popover: Option<InsertColRowsPopoverState>,
 }
 
 impl Default for AppModalsEguiState {
@@ -341,6 +342,7 @@ impl Default for AppModalsEguiState {
             export_docx_was_open: false,
             shell_action: None,
             decimal_format_popover: None,
+            insert_col_rows_popover: None,
         }
     }
 }
@@ -453,6 +455,7 @@ impl AppModalsEguiState {
         self.export_docx_was_open = false;
         self.shell_action = None;
         self.decimal_format_popover = None;
+        self.insert_col_rows_popover = None;
     }
 }
 

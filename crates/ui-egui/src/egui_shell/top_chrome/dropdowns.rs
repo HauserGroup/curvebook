@@ -177,6 +177,11 @@ pub(super) fn render_tier2_overflow_popup(
                     state.gallery_anchor = Some(anchor);
                     return;
                 }
+                if opt.widget_id == "toolbar.insert_col_or_rows" {
+                    state.overflow_menu_open = false;
+                    intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(anchor) });
+                    return;
+                }
                 emit_dropdown_option_intent(input.app, opt, intents);
                 state.overflow_menu_open = false;
             } else {
@@ -226,6 +231,11 @@ pub(super) fn render_toolbar_dropdown_popup(
                     state.open_dropdown_id = None;
                     state.split_menu_open = true;
                     state.gallery_anchor = Some(anchor);
+                    return;
+                }
+                if opt.widget_id == "toolbar.insert_col_or_rows" {
+                    state.open_dropdown_id = None;
+                    intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(anchor) });
                     return;
                 }
                 emit_dropdown_option_intent(input.app, opt, intents);
