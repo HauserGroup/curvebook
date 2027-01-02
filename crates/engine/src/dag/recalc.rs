@@ -756,6 +756,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                 computed.observation_accounting = None;
                 computed.p_value_method = None;
                 computed.producer_revision = None;
+                computed.legacy_advisory_origin = None;
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
                 let Some(target) = doc.result_sheets.get_mut(res_idx) else {
                     return Ok(RecomputeOutcome::Failed);
@@ -814,13 +815,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             }
             computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
-            let had_prior_output = !(target.producer_revision.is_none()
-                && target.tabs.is_empty()
-                && target.scalars.is_empty()
-                && matches!(target.status, ResultStatus::Dirty));
-            let has_active_advisory = had_prior_output && !crate::preflight_audit::assess_result_producer_provenance(target).advisories.is_empty();
-            computed.producer_revision =
-                if has_active_advisory { target.producer_revision.clone() } else { Some(crate::preflight_audit::current_producer_revision()) };
+            stamp_recalculated_provenance(&mut computed, target);
             *target = computed;
             if let Some(cache) = ctx.fingerprint_cache.as_deref_mut() {
                 if let Some(fp) = input_fp {
@@ -840,6 +835,30 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             Ok(RecomputeOutcome::Failed)
         }
     }
+}
+
+fn stamp_recalculated_provenance(computed: &mut ResultSheet, target: &ResultSheet) {
+    if computed.is_imported() {
+        computed.producer_revision = None;
+        computed.legacy_advisory_origin = None;
+        return;
+    }
+    let had_prior_output = !(target.producer_revision.is_none()
+        && target.legacy_advisory_origin.is_none()
+        && target.tabs.is_empty()
+        && target.scalars.is_empty()
+        && matches!(target.status, ResultStatus::Dirty));
+    computed.producer_revision = Some(crate::preflight_audit::current_producer_revision());
+    computed.legacy_advisory_origin = if let Some(existing_origin) = target.legacy_advisory_origin.clone() {
+        Some(existing_origin)
+    } else if had_prior_output && !crate::preflight_audit::assess_result_producer_provenance(target).advisories.is_empty() {
+        Some(match target.producer_revision.clone() {
+            Some(revision) => curvebook_doc::LegacyAdvisoryOrigin::Confirmed { revision },
+            None => curvebook_doc::LegacyAdvisoryOrigin::UnknownOrigin,
+        })
+    } else {
+        None
+    };
 }
 
 fn preserve_result_sheet_metadata(computed: &mut ResultSheet, target: &mut ResultSheet) {

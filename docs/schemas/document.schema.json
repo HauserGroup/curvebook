@@ -2442,6 +2442,41 @@
       "title": "LayoutSpec",
       "type": "object"
     },
+    "LegacyAdvisoryOrigin": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "confirmed",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/ProducerRevision"
+            }
+          },
+          "required": [
+            "kind",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unknown_origin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "LegacyAdvisoryOrigin"
+    },
     "LinkedDataRegion": {
       "additionalProperties": false,
       "properties": {
@@ -3587,6 +3622,16 @@
         },
         "id": {
           "$ref": "#/$defs/SheetId"
+        },
+        "legacy_advisory_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegacyAdvisoryOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "observation_accounting": {
           "anyOf": [

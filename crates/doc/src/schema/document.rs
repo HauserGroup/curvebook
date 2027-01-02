@@ -702,6 +702,14 @@ fn producer_revision_schema() -> SchemaNode {
     )
 }
 
+fn legacy_advisory_origin_schema() -> SchemaNode {
+    one_of_schema(vec![
+        object_schema(vec![("kind", const_string_schema("confirmed")), ("revision", ref_schema("ProducerRevision"))], &["kind", "revision"], false),
+        object_schema(vec![("kind", const_string_schema("unknown_origin"))], &["kind"], false),
+    ])
+    .with_title("LegacyAdvisoryOrigin")
+}
+
 fn result_sheet_schema() -> SchemaNode {
     object_schema(
         vec![
@@ -763,6 +771,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
             ("p_value_method", nullable_schema(ref_schema("RuntimePValueMethod"))),
             ("producer_revision", nullable_schema(ref_schema("ProducerRevision"))),
+            ("legacy_advisory_origin", nullable_schema(ref_schema("LegacyAdvisoryOrigin"))),
             (
                 "bootstrap_distributions",
                 array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
@@ -991,6 +1000,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("ObservationAccounting", observation_accounting_schema())
     .with_def("RuntimePValueMethod", runtime_p_value_method_schema())
     .with_def("ProducerRevision", producer_revision_schema())
+    .with_def("LegacyAdvisoryOrigin", legacy_advisory_origin_schema())
     .with_def("ResultSheet", result_sheet_schema())
     .with_def("GraphSheet", graph_sheet_schema())
     .with_def("LayoutSheet", layout_sheet_schema())

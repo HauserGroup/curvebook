@@ -776,3 +776,47 @@ fn guard_v17_migration_never_fabricates_producer_revision() {
         "resaving v17 without recalculating must never fabricate producer_revision"
     );
 }
+
+#[test]
+fn guard_legacy_advisory_origin_round_trips_in_archive_and_unpacked_dir() {
+    use curvebook_doc::{LegacyAdvisoryOrigin, ProducerRevision};
+
+    let mut doc = ProjectDocument::new("F7 Legacy Advisory Origin").unwrap();
+    doc.add_data_sheet(
+        DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap())).unwrap(),
+    )
+    .unwrap();
+    let old_rev = ProducerRevision::new("0.3.0", 12, None);
+    let cur_rev = ProducerRevision::new("0.5.0", CURRENT_SCHEMA_VERSION, None);
+
+    let mut rs_confirmed =
+        ResultSheet::new(AnalysisSpec::new("r-conf", "d1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap()).unwrap();
+    rs_confirmed.status = ResultStatus::UpToDate;
+    rs_confirmed.producer_revision = Some(cur_rev.clone());
+    rs_confirmed.legacy_advisory_origin = Some(LegacyAdvisoryOrigin::Confirmed { revision: old_rev.clone() });
+
+    let mut rs_unknown =
+        ResultSheet::new(AnalysisSpec::new("r-unk", "d1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap()).unwrap();
+    rs_unknown.status = ResultStatus::UpToDate;
+    rs_unknown.producer_revision = Some(cur_rev.clone());
+    rs_unknown.legacy_advisory_origin = Some(LegacyAdvisoryOrigin::UnknownOrigin);
+
+    doc.add_result_sheet(rs_confirmed).unwrap();
+    doc.add_result_sheet(rs_unknown).unwrap();
+
+    // Packed `.curvebook` archive round-trip (exercises streaming_result_sheet.rs).
+    let bytes = save_project_bytes(&doc).unwrap();
+    let reopened = open_project_bytes(&bytes).unwrap();
+    assert_eq!(reopened.result_sheets[0].producer_revision.as_ref(), Some(&cur_rev));
+    assert_eq!(reopened.result_sheets[0].legacy_advisory_origin, Some(LegacyAdvisoryOrigin::Confirmed { revision: old_rev.clone() }));
+    assert_eq!(reopened.result_sheets[1].producer_revision.as_ref(), Some(&cur_rev));
+    assert_eq!(reopened.result_sheets[1].legacy_advisory_origin, Some(LegacyAdvisoryOrigin::UnknownOrigin));
+
+    // Unpacked `.curvebook.d` directory round-trip.
+    let dir = TempDirGuard::new("f7_legacy_advisory_origin").unwrap();
+    let unpacked = dir.path().join("f7.curvebook.d");
+    save_project_unpacked_dir(&doc, &unpacked).unwrap();
+    let (reopened_dir, _warnings) = open_project_unpacked_dir_with_warnings(&unpacked).unwrap();
+    assert_eq!(reopened_dir.result_sheets[0].legacy_advisory_origin, Some(LegacyAdvisoryOrigin::Confirmed { revision: old_rev }));
+    assert_eq!(reopened_dir.result_sheets[1].legacy_advisory_origin, Some(LegacyAdvisoryOrigin::UnknownOrigin));
+}

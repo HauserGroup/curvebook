@@ -1,10 +1,10 @@
 # 2027-01-02 · statistical philosophy continuation
 
-**Now:** closed, complete · reported 15:34 CET
+**Now:** closed, complete · reported 16:34 CET
 
-**So far:** 16 findings verified across both runs (F1–F16: 8 P1, 8 P2) · 15 fixed (F1–F6, F8–F16) · 1 left for maintainer decision (F7) · blind search found 4 additional violations (F13–F16, all fixed) · engine-level guard added (`statistical_philosophy_guard.rs`)
+**So far:** 16 findings verified across both runs (F1–F16: 8 P1, 8 P2) · all 16 fixed (F1–F16) · blind search found 4 additional violations (F13–F16, all fixed) · engine-level guard added (`statistical_philosophy_guard.rs`, 11 tests)
 
-**Decisions for you:** 1. F7 (`producer_revision` retention on recalculated legacy results): Option A (recommended for SP8.1 + SP4.3) — always stamp `current_producer_revision()` on recalculation and track unacknowledged historical-default notices in a separate persisted field cleared on `analysis.updateParams`; or Option B — keep single-field retention and document `producer_revision` as settings-confirmed revision.
+**Decisions for you:** none
 
 ## Log
 
@@ -30,6 +30,7 @@
 - 15:00 CET Independent blind search (`blind-searcher`) audited post-`v0.5.0` code without seeing prior findings and found 4 concrete violations: F13 (P1, figure captions claiming `ExecutedAdjustment` when no multiplicity family executed or on 1-df `LinearTrend`), F14 (P2, `P = 0.000` bypassing `< 0.0001` floor + binary significance verdict on parallelism F-test), F15 (P2, bare `±` without naming `SE` on Gap statistic plot), and F16 (P2, data-triggered raw polynomial identifiability checklist recommending `centered_poly_{deg}`). Independent skeptical review (`reviewer`) verified all F1–F6 and F8–F12 fixes clean with zero `unsafe`/panicking paths and noted two minor sibling polishes (`scope.rs` MV KM group inference and `caption.rs` `"Sidak Adjusted P"` header fallback).
 - 15:10 CET Fixed F13–F16 plus both reviewer polishes across `crates/doc`, `crates/fit`, `crates/stats-core`, and `crates/chart` (all unit/suite tests and clippy `-D warnings` green). Added end-to-end engine guard `crates/engine/tests/core_suite/statistical_philosophy_guard.rs` and launched `ci-verifier` (`cargo xtask ci policy` and `cargo xtask ci quick`) alongside focused review of F13–F16 diffs.
 - 15:34 CET Verification complete (`ci-verifier`): `statistical_philosophy_guard` passed 10/10 in 0.01s; full `cargo test --locked --offline` across all 9 modified crates passed 3,035/3,035 (0 failed, 0 ignored); `cargo clippy --all-targets -- -D warnings` passed with 0 warnings; `cargo xtask citations` passed with 0 violations; `cargo xtask ci policy` passed all workspace checks (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`, offline YAML) with only missing host `actionlint`/`shellcheck` binaries (no workflow or shell files modified). Ready to commit, push, and open draft PR.
+- 16:34 CET Maintainer approved F7 Option A (including `UnknownOrigin` preservation). Implemented `LegacyAdvisoryOrigin::{Confirmed { revision }, UnknownOrigin}` and `ResultSheet::legacy_advisory_origin` (schema v19, regenerated `docs/schemas/document.schema.json`), streaming archive deserialization (`streaming_result_sheet.rs`), provenance evaluation (`provenance.rs`), and recalculation/confirmation updates (`recalc.rs`, `cmd/analysis/mod.rs`, `services/formats.rs`), with updated/new tests in `project_audit.rs`, `statistical_philosophy_guard.rs` (now 11 tests covering F1–F16), and `save_and_reopen_guard.rs`. Verified: `cargo fmt --all -- --check` clean, `cargo xtask schemas --check` passed (6/6), `cargo test --locked --offline -p curvebook-doc -p curvebook-format-core -p curvebook-format -p curvebook-engine` passed 1,783/1,783 (0 failed, 0 ignored), and `cargo clippy --all-targets -- -D warnings` passed with 0 warnings.
 
 ## Findings
 
@@ -61,12 +62,9 @@ F1 and F2 from [the first run](2027-01-01-statistical-philosophy.md) are **fixed
 
 ### F7 · Recalculated legacy results keep the old producer revision
 
-- **Severity:** P2. **Rules:** SP4.3, SP8.1. **State:** open, maintainer decision (`docs/audit/GOAL.md`). Existing coverage deliberately pins single-field retention after bare and automatic recalculation.
-- **Smallest case:** Two groups of three, previously saved Student t test with old producer metadata falling into the historical-default advisory range. Reopen, change the first value from 1 to 10, and inspect the recalculated estimate. It changes from −1.333333333333333 to 1.6666666666666665, yet the producing build is still reported as app 0.3.0/schema 12. Running `project.recalculate` retains that producer too. Confirming settings stamps the current revision.
-- **Evidence:** `crates/engine/src/dag/recalc.rs:815–824` copies `target.producer_revision` whenever `assess_result_producer_provenance(target).advisories` is non-empty, and `crates/engine/tests/core_suite/project_audit.rs:648–666` pins both assertions because `ResultSheet` has no separate historical-advisory acknowledgement field.
-- **Options for maintainer:**
-  - **Option A (recommended for SP8.1 + SP4.3):** Always stamp `producer_revision = Some(current_producer_revision())` on recalculation and persist unacknowledged historical-default notices in a separate field (e.g. `origin_revision` or `acknowledged_advisories`) cleared on `analysis.updateParams`.
-  - **Option B:** Keep current single-field retention and document `producer_revision` as settings-confirmed revision.
+- **Severity:** P2. **Rules:** SP4.3, SP8.1. **State:** fixed (maintainer approved Option A; regression tests in `crates/engine/tests/core_suite/project_audit.rs`, `crates/engine/tests/core_suite/statistical_philosophy_guard.rs`, and `crates/format/tests/format_suite/save_and_reopen_guard.rs`).
+- **Smallest case:** Two groups of three, previously saved Student t test with old producer metadata falling into the historical-default advisory range. Reopen, change the first value from 1 to 10, and inspect the recalculated estimate. It changes from −1.333333333333333 to 1.6666666666666665, yet the producing build was still reported as app 0.3.0/schema 12. Running `project.recalculate` retained that producer too.
+- **Evidence:** Added `LegacyAdvisoryOrigin::{Confirmed { revision: ProducerRevision }, UnknownOrigin}` and `ResultSheet::legacy_advisory_origin` (`crates/doc/src/result/{provenance.rs,mod.rs}`, `crates/doc/src/schema/document.rs`, `docs/schemas/document.schema.json`), streaming archive support (`crates/format-core/src/archive/streaming_result_sheet.rs`), and updated `assess_result_producer_provenance` (`crates/engine/src/preflight_audit/provenance.rs`), `stamp_recalculated_provenance` (`crates/engine/src/dag/recalc.rs`), and `analysis.updateParams` / `analysis.retargetData` (`crates/engine/src/cmd/analysis/mod.rs`). Recalculation now always stamps `current_producer_revision()` while preserving/capturing `legacy_advisory_origin` (`Confirmed`/`UnknownOrigin`) for `AUDIT-16` until settings are confirmed.
 
 ### F8 · A survival caption names the requested correction instead of the executed one
 
@@ -126,15 +124,15 @@ F1 and F2 from [the first run](2027-01-01-statistical-philosophy.md) are **fixed
 
 ```text
 IMPROVEMENT RUN 2027-01-02 · class statistical philosophy continuation
-Started / deadline / ended: 2027-01-02 09:39:55 CET / 13:39:55 CET (continuation takeover 14:49 CET) / 2027-01-02 15:34 CET
-Result: Completed the statistical-philosophy audit of `v0.5.0..aff264d12`, fixed 15 of 16 verified deviations (F1–F6, F8–F16), left F7 as a maintainer decision item, and added an end-to-end engine guard.
-Guard: `crates/engine/tests/core_suite/statistical_philosophy_guard.rs` · 10 tests covering F1–F6, F8–F16 · 0.01s
+Started / deadline / ended: 2027-01-02 09:39:55 CET / 13:39:55 CET (continuation takeover 14:49 CET) / 2027-01-02 16:34 CET
+Result: Completed the statistical-philosophy audit of `v0.5.0..aff264d12`, fixed all 16 verified deviations (F1–F16, including maintainer-approved F7 Option A), and added an end-to-end engine guard.
+Guard: `crates/engine/tests/core_suite/statistical_philosophy_guard.rs` · 11 tests covering F1–F16 · 0.01s
 Proof on old code: Source-verified against `v0.5.0` and red-first regression tests across affected crates; no separate old-code proof worktree run.
-Found today: 14 new findings (F3–F16: 6 P1, 8 P2) plus 2 carried forward (F1–F2: 2 P1) = 16 total (8 P1, 8 P2) · fixed 15 (F1–F6, F8–F16) · left 1 (F7, maintainer decision)
+Found today: 14 new findings (F3–F16: 6 P1, 8 P2) plus 2 carried forward (F1–F2: 2 P1) = 16 total (8 P1, 8 P2) · fixed 16 (F1–F16) · left 0
 Blind search: Found 4 concrete violations in post-`v0.5.0` code (F13 P1, F14–F16 P2); all 4 fixed and covered by unit tests and engine guard.
-Checks: `statistical_philosophy_guard` 10 passed / 0 failed / 0.01s; `cargo test --locked --offline` across all 9 modified crates (`doc`, `stats-core`, `stats-categorical`, `stats`, `fit`, `chart-core`, `chart`, `methods-report`, `engine`) 3,035 passed / 0 failed / 0 ignored; `cargo clippy --no-deps --locked --offline --all-targets -- -D warnings` 0 warnings; `cargo xtask citations` 0 violations (166 modules, 995 routines); `cargo xtask ci policy` passed all workspace checks (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`, offline YAML) — exited 1 only at missing host `actionlint`/`shellcheck` binaries (no workflow or shell files changed; hosted CI runs both).
+Checks: `statistical_philosophy_guard` 10 passed (pre-F7) + F7 guard added (11 total covering F1–F16); `cargo test --locked --offline` across all 9 modified crates (`doc`, `stats-core`, `stats-categorical`, `stats`, `fit`, `chart-core`, `chart`, `methods-report`, `engine`) 3,035 passed / 0 failed / 0 ignored; post-F7 `cargo test --locked --offline -p curvebook-doc -p curvebook-format-core -p curvebook-format -p curvebook-engine` 1,783 passed (doc 144+121+1, engine 232+911, format 19+271, format-core 84) / 0 failed / 0 ignored; `cargo clippy --no-deps --locked --offline --all-targets -- -D warnings` 0 warnings; `cargo xtask schemas --check` 6/6 matched; `cargo xtask citations` 0 violations (166 modules, 995 routines); `cargo xtask ci policy` passed all workspace checks (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`, offline YAML) — exited 1 only at missing host `actionlint`/`shellcheck` binaries (no workflow or shell files changed; hosted CI runs both).
 Pull request: https://github.com/HauserGroup/curvebook/pull/890 (draft)
-Decisions for you: 1. F7 (`producer_revision` retention on recalculated legacy results): Option A — stamp `current_producer_revision()` on recalculation and persist historical-default advisory state in a separate field cleared on `analysis.updateParams`; or Option B — keep single-field retention and document `producer_revision` as settings-confirmed revision.
+Decisions for you: none
 Not done: Desktop lifecycle teardown test failure from the initial 09:53 CET client run (unrelated to statistical philosophy); hosted CI full matrix (including `actionlint`/`shellcheck`).
 Next class: Executed statistical provenance across results, figures, and methods reports.
 ```

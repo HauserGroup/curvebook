@@ -1088,3 +1088,63 @@ fn sp_guard_f15_f16_gap_statistic_se_label_and_raw_poly_identifiability() {
         "F16: inspect must surface identifiability checklist without centered_poly recommendation: {entries:?}"
     );
 }
+
+#[test]
+fn guard_f7_recalculated_legacy_result_stamps_current_producer_and_preserves_advisory_origin() {
+    use curvebook_doc::{LegacyAdvisoryOrigin, ProducerRevision};
+    use curvebook_engine::{ProvenanceCertainty, assess_result_producer_provenance, audit_project, current_producer_revision};
+
+    let mut doc = ProjectDocument::new("SP Guard F7").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col.data_sets[0].title = String::from("Group A");
+    col.data_sets[1].title = String::from("Group B");
+    for (r, (a, b)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 4.0)].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(a);
+        col.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("col-f7"), "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-f7",
+            "source_sheet_id": "col-f7",
+            "kind": "unpaired_t",
+        }),
+    );
+
+    let old_rev = ProducerRevision::new("0.3.0", 12, None);
+    let current = current_producer_revision();
+    let mut doc = session.document().clone();
+    doc.result_sheet_mut(&SheetId::new("res-f7")).unwrap().producer_revision = Some(old_rev.clone());
+    let mut session = Session::from_document(doc);
+
+    // Live edit updates estimate and stamps current producer_revision while preserving legacy_advisory_origin.
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "col-f7", "start_row": 0, "start_col": 0, "rows": [[10.0]] }));
+    let rs_edited = session.document().result_sheet(&SheetId::new("res-f7")).unwrap();
+    assert_eq!(rs_edited.producer_revision.as_ref(), Some(&current), "F7: live edit must stamp current producer_revision");
+    assert_eq!(
+        rs_edited.legacy_advisory_origin.as_ref(),
+        Some(&LegacyAdvisoryOrigin::Confirmed { revision: old_rev.clone() }),
+        "F7: live edit must preserve Confirmed legacy_advisory_origin"
+    );
+    let assess_edited = assess_result_producer_provenance(rs_edited);
+    assert_eq!(assess_edited.producer_revision.as_ref(), Some(&current));
+    assert_eq!(assess_edited.advisories.len(), 1);
+    assert_eq!(assess_edited.advisories[0].certainty, ProvenanceCertainty::ConfirmedFromProducerRevision);
+    assert!(audit_project(session.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "res-f7"));
+
+    // Explicit `project.recalculate` keeps current producer_revision and legacy_advisory_origin.
+    ok_cmd(&mut session, "project.recalculate", json!({ "sheet_id": "res-f7" }));
+    let rs_recalc = session.document().result_sheet(&SheetId::new("res-f7")).unwrap();
+    assert_eq!(rs_recalc.producer_revision.as_ref(), Some(&current));
+    assert_eq!(rs_recalc.legacy_advisory_origin.as_ref(), Some(&LegacyAdvisoryOrigin::Confirmed { revision: old_rev }));
+
+    // Confirming settings via `analysis.updateParams` clears legacy_advisory_origin and AUDIT-16.
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "res-f7" }));
+    let rs_confirmed = session.document().result_sheet(&SheetId::new("res-f7")).unwrap();
+    assert_eq!(rs_confirmed.producer_revision.as_ref(), Some(&current));
+    assert_eq!(rs_confirmed.legacy_advisory_origin, None);
+    assert!(!audit_project(session.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "res-f7"));
+}

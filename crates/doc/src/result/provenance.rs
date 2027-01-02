@@ -52,9 +52,37 @@ impl ProducerRevision {
     }
 }
 
+/// Historical-default advisory provenance carried separately from [`ResultSheet::producer_revision`] (`F7`).
+///
+/// When a legacy result sheet is recalculated by a newer CurveBook build without explicitly confirming
+/// or editing its analysis settings, `producer_revision` is stamped with the current build that
+/// computed the numbers while `legacy_advisory_origin` retains the historical origin so `AUDIT-16`
+/// advisories remain visible until `analysis.updateParams` clears them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LegacyAdvisoryOrigin {
+    /// Confirmed historical build whose `schema_version` triggered an active legacy-default advisory.
+    Confirmed {
+        /// Original historical producing revision before recalculation.
+        revision: ProducerRevision,
+    },
+    /// Original result lacked `producer_revision`, so historical-default provenance remained uncertain.
+    UnknownOrigin,
+}
+
+impl LegacyAdvisoryOrigin {
+    /// Validate any embedded [`ProducerRevision`] metadata on [`Self`].
+    pub fn validate(&self) -> Result<(), DocError> {
+        match self {
+            Self::Confirmed { revision } => revision.validate(),
+            Self::UnknownOrigin => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ProducerRevision;
+    use super::{LegacyAdvisoryOrigin, ProducerRevision};
 
     #[test]
     fn producer_revision_serde_and_validation() {
@@ -73,5 +101,19 @@ mod tests {
         assert!(ProducerRevision::new("   ", 17, None).validate().is_err());
         let bad_rev = ProducerRevision { app_version: String::from("0.5.0"), schema_version: 17, revision_id: Some(String::from("  ")) };
         assert!(bad_rev.validate().is_err());
+
+        let confirmed = LegacyAdvisoryOrigin::Confirmed { revision: no_id };
+        confirmed.validate().expect("valid confirmed origin");
+        let confirmed_json = serde_json::to_string(&confirmed).expect("serialize confirmed");
+        assert!(confirmed_json.contains(r#""kind":"confirmed""#), "{confirmed_json}");
+        assert_eq!(serde_json::from_str::<LegacyAdvisoryOrigin>(&confirmed_json).expect("decode confirmed"), confirmed);
+
+        let unknown = LegacyAdvisoryOrigin::UnknownOrigin;
+        unknown.validate().expect("valid unknown origin");
+        let unknown_json = serde_json::to_string(&unknown).expect("serialize unknown");
+        assert_eq!(unknown_json, r#"{"kind":"unknown_origin"}"#);
+        assert_eq!(serde_json::from_str::<LegacyAdvisoryOrigin>(&unknown_json).expect("decode unknown"), unknown);
+
+        assert!(LegacyAdvisoryOrigin::Confirmed { revision: bad_rev }.validate().is_err());
     }
 }
