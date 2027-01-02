@@ -158,6 +158,13 @@ fn sheet_floating_notes_mut<'a>(doc: &'a mut ProjectDocument, id: &SheetId) -> R
             let rs = doc
                 .result_sheet_mut(id)
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
+            if rs.frozen {
+                return Err(EngineError::with_code(
+                    ErrorCode::FrozenSheet,
+                    format!("result sheet `{}` is frozen and cannot edit floating notes", id.as_str()),
+                )
+                .with_remediation("Unfreeze the result sheet via `sheet.unfreeze` before editing floating notes."));
+            }
             Ok((section, &mut rs.floating_notes))
         }
         SheetSection::Graphs => {

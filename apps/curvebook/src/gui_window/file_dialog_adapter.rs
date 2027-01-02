@@ -516,9 +516,11 @@ impl CurveBookNativeApp {
             .map(|w| w.hovered_files().iter().filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned)).collect())
             .unwrap_or_default();
         let detail = if hovered_names.is_empty() {
-            String::from("Drop .curvebook, .cbtemplate, .pzfx, .prism, .xlsx, .csv, or .tsv files to open or import")
+            String::from(
+                "Drop .curvebook, .cbtemplate, .pzfx, .prism, .xlsx, .csv, .tsv, or image files (.png, .jpg, .tiff) to open, import, or insert",
+            )
         } else {
-            format!("Drop to open or import: {}", hovered_names.join(", "))
+            format!("Drop to open, import, or insert: {}", hovered_names.join(", "))
         };
         let tokens = self
             .runtime

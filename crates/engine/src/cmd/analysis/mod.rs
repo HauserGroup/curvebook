@@ -504,6 +504,8 @@ fn recalculate_and_summarize_result(
         dag::recalculate_dirty_with_links_report_cached(doc, std::slice::from_ref(sheet_id), None, Some(cancelled), true, recalc_fingerprints)?;
     let recalculated = report.total_updated();
     let link_warnings = report.warning_messages();
+    let downstream_failed_ids: Vec<SheetId> = report.failed_result_sheets.iter().filter(|id| *id != sheet_id).cloned().collect();
+    let downstream_failed = dag::collect_failed_result_sheets_for_ids(doc, &downstream_failed_ids);
     let res = require_result_sheet(doc, sheet_id)?;
     let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
@@ -512,6 +514,19 @@ fn recalculate_and_summarize_result(
     warnings.extend(link_warnings);
     warnings.extend(compare_groups::replaced_multiplicity_warning(res));
     attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
+    if !downstream_failed.is_empty() {
+        let ids: Vec<&str> = downstream_failed.iter().map(|f| f.sheet_id.as_str()).collect();
+        if let Some(first) = downstream_failed.first() {
+            warnings.push(format!("downstream recalculation failed for {}: {} ({})", ids.join(", "), first.message, first.code.as_str()));
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(String::from("failed_count"), json!(downstream_failed.len()));
+            obj.insert(
+                String::from("failed_result_sheets"),
+                json!(downstream_failed.iter().map(dag::FailedResultSheet::to_json).collect::<Vec<_>>()),
+            );
+        }
+    }
     let failed = failure_notice.is_some();
     let summary_graph_param = if !failed
         && let AnalysisKind::NonlinearRegression(nl) = &res.analysis.kind

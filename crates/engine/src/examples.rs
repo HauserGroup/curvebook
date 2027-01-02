@@ -9,11 +9,10 @@
 
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, ContingencySpec, ErrorBarSpec, FactorialAnovaSpec, GraphicalDataObject, LinearRegressionSpec,
-    MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, OneWayAnovaSpec,
-    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind, TwoGroupMethod,
-    TwoGroupSpec, XColumnMode,
+    MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, OneWayAnovaSpec, RocSpec,
+    SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind, TwoGroupMethod, TwoGroupSpec, XColumnMode,
 };
-use curvebook_palette::Rgba8;
+use curvebook_palette::MarkerStyle;
 use serde_json::{Value, json};
 
 use crate::{EngineError, Session};
@@ -137,10 +136,10 @@ pub const EXAMPLE_PROJECTS: &[ExampleProjectSpec] = &[
     ExampleProjectSpec {
         id: ExampleProjectId::OneWayAnovaTukey,
         slug: "one-way-anova-tukey",
-        title: "One-Way ANOVA & Tukey Brackets",
+        title: "One-Way Welch ANOVA & Brackets",
         archetype: TableKind::Column,
-        summary: "Four-arm treatment screen with ordinary One-Way ANOVA, Tukey multiple comparisons, and significance brackets.",
-        starter_hint: "Run Analyze > One-Way ANOVA with Tukey HSD post-hoc comparisons, then add significance brackets.",
+        summary: "Four-arm treatment screen with Welch's One-Way ANOVA, Games-Howell comparisons, and numeric P-value brackets.",
+        starter_hint: "Run Analyze > One-Way ANOVA (Welch's ANOVA with Games-Howell comparisons), then add numeric P-value brackets.",
         tutorial_slug: "one-way-anova-tukey-export",
     },
     ExampleProjectSpec {
@@ -157,7 +156,7 @@ pub const EXAMPLE_PROJECTS: &[ExampleProjectSpec] = &[
         slug: "two-group-comparison",
         title: "Two-Group Welch t-Test",
         archetype: TableKind::Column,
-        summary: "Unpaired control vs. treated biomarker assay with Welch's t-test, effect sizes, and scatter-bar graph.",
+        summary: "Unpaired control vs. treated biomarker assay with Welch's t-test, effect sizes, and dot plot with 95% CI.",
         starter_hint: "Run Analyze > Unpaired / Paired t-Test with Welch's correction and effect sizes.",
         tutorial_slug: "two-group-comparisons",
     },
@@ -175,8 +174,8 @@ pub const EXAMPLE_PROJECTS: &[ExampleProjectSpec] = &[
         slug: "qpcr-tidy-calculated",
         title: "Tidy qPCR ddCt & Formulas",
         archetype: TableKind::MultipleVariables,
-        summary: "Tidy qPCR table with formula-bar delta-Ct / fold-change Calculated Variables and direct Welch t-test.",
-        starter_hint: "Add Calculated Variable formulas for dCt and FoldChange, then run a direct Welch t-test.",
+        summary: "Tidy qPCR table with Calculated Variable dCt / FoldChange formulas, Welch t-test on dCt, and log2 fold-change plot.",
+        starter_hint: "Add Calculated Variable formulas for dCt and FoldChange, then run Welch's t-test on dCt.",
         tutorial_slug: "qpcr-tidy-calculated-variables",
     },
     ExampleProjectSpec {
@@ -334,7 +333,7 @@ fn seed_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
             "title": "Inhibitor Dose-Response",
             "kind": TableKind::Xy,
             "cols": 2,
-            "rows": 9,
+            "rows": 10,
             "x_mode": XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single },
             "x_title": "Log[Inhibitor] (M)",
             "subcolumn_mode": SubcolumnMode::RawReplicates(3),
@@ -343,8 +342,8 @@ fn seed_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
         }),
     )?;
 
-    let log_concentrations: [f64; 9] = [-10.0, -9.5, -9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0];
-    let compound_a_reps: [[f64; 3]; 9] = [
+    let log_concentrations: [f64; 10] = [-10.0, -9.5, -9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.0];
+    let compound_a_reps: [[f64; 3]; 10] = [
         [98.4, 101.2, 97.6],
         [95.8, 98.1, 96.2],
         [88.5, 91.0, 87.9],
@@ -354,8 +353,9 @@ fn seed_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
         [8.7, 10.4, 9.1],
         [5.8, 6.9, 6.1],
         [4.9, 5.8, 5.3],
+        [4.4, 5.2, 4.8],
     ];
-    let compound_b_reps: [[f64; 3]; 9] = [
+    let compound_b_reps: [[f64; 3]; 10] = [
         [99.1, 101.8, 98.7],
         [98.5, 100.4, 99.2],
         [97.8, 99.9, 98.4],
@@ -365,12 +365,13 @@ fn seed_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
         [46.9, 50.4, 48.5],
         [25.1, 28.0, 26.3],
         [13.9, 15.8, 14.6],
+        [5.4, 6.3, 5.8],
     ];
 
     session.execute("table.setXCells", json!({ "sheet_id": "data-1", "values": log_concentrations }))?;
     session.execute("table.setTitles", json!({ "sheet_id": "data-1", "titles": ["Compound A", "Compound B"] }))?;
 
-    let mut edits: Vec<Value> = Vec::with_capacity(9 * 2 * 3);
+    let mut edits: Vec<Value> = Vec::with_capacity(10 * 2 * 3);
     for (row, (a_row, b_row)) in compound_a_reps.iter().zip(compound_b_reps.iter()).enumerate() {
         for (subcol, &val) in a_row.iter().enumerate() {
             edits.push(json!({ "row": row, "col": 0, "subcol": subcol, "value": val }));
@@ -384,14 +385,16 @@ fn seed_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
         "info.setNote",
         json!({
             "sheet_id": "data-1",
-            "text": "Synthetic two-compound inhibition assay (triplicate normalized response vs. log10 molar concentration).\n\nTry editing any response cell in the Inhibitor Dose-Response table to watch the 4PL fit parameters and curve plot update live.",
+            "text": "Synthetic two-compound inhibition assay (triplicate assay response normalized to vehicle control = 100% and maximum-inhibition control = 0% vs. log10 molar concentration; both compounds span upper and lower plateaus).\n\nTry editing any response cell in the Inhibitor Dose-Response table to watch the 4PL fit parameters and curve plot update live.",
         }),
     )?;
     Ok(())
 }
 
 fn complete_dose_response_4pl(session: &mut Session) -> Result<(), EngineError> {
-    let fit_kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl")));
+    let mut fit_spec = NonlinearFitSpec::new("log_inhibitor_vs_response_4pl");
+    fit_spec.identify_unstable_parameters = true;
+    let fit_kind = AnalysisKind::NonlinearRegression(Box::new(fit_spec));
     let fit_out = session.execute(
         "analysis.run",
         json!({
@@ -444,7 +447,7 @@ fn seed_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError> {
         "sheet.createData",
         json!({
             "sheet_id": "data-1",
-            "title": "Cytokine Dose Screen",
+            "title": "Cytokine Treatment Screen",
             "kind": TableKind::Column,
             "cols": 4,
             "rows": 6,
@@ -452,7 +455,7 @@ fn seed_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError> {
             "auto_info": true,
         }),
     )?;
-    session.execute("table.setTitles", json!({ "sheet_id": "data-1", "titles": ["Vehicle", "Low (1 µM)", "Mid (10 µM)", "High (50 µM)"] }))?;
+    session.execute("table.setTitles", json!({ "sheet_id": "data-1", "titles": ["Vehicle", "Compound A", "Compound B", "Compound C"] }))?;
 
     let cols: [[f64; 6]; 4] = [
         [102.4, 98.1, 105.6, 95.3, 100.8, 97.8],
@@ -471,27 +474,19 @@ fn seed_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError> {
         "info.setNote",
         json!({
             "sheet_id": "data-1",
-            "text": "Synthetic four-arm cytokine release screen (pg/mL, n = 6 per arm).\n\nEdit any replicate to watch the One-Way ANOVA F statistic, Tukey adjusted P values, and significance brackets update live.",
+            "text": "Synthetic four-arm cytokine release screen (pg/mL, n = 6 independent replicates per unordered treatment arm).\n\nEdit any replicate to watch Welch's One-Way ANOVA F* statistic, Games-Howell adjusted P values, and numeric P-value brackets update live.",
         }),
     )?;
     Ok(())
 }
 
 fn complete_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError> {
-    let anova_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::OrdinaryAnova,
-        mixed_effects_reml: false,
-        df_method: MixedModelDfMethod::default(),
-        residual_covariance: ResidualCovariance::default(),
-        compute_effect_sizes: true,
-        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
-        ..OneWayAnovaSpec::default()
-    });
+    let anova_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { compute_effect_sizes: true, ..OneWayAnovaSpec::default() });
     let out = session.execute(
         "analysis.run",
         json!({
             "source_sheet_id": "data-1",
-            "title": "One-Way ANOVA (Tukey HSD)",
+            "title": "One-Way ANOVA (Welch / Games-Howell)",
             "kind": anova_kind,
         }),
     )?;
@@ -502,16 +497,9 @@ fn complete_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError
         json!({
             "sheet_id": "graph-1",
             "data_sheet_id": "data-1",
-            "title": "Cytokine Dose Screen",
+            "title": "Cytokine Treatment Screen",
             "kind": "column",
-            "option_id": "col.bar_replicates",
-        }),
-    )?;
-    session.execute(
-        "graph.setSpec",
-        json!({
-            "sheet_id": "graph-1",
-            "legend": { "visible": false },
+            "initialized": true,
         }),
     )?;
     session.execute(
@@ -519,9 +507,9 @@ fn complete_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError
         json!({
             "sheet_id": "graph-1",
             "result_sheet_id": result_sheet_id,
-            "significant_only": true,
+            "significant_only": false,
             "style": "square",
-            "label_mode": "stars",
+            "label_mode": "numeric",
             "bracket_step_pt": 13.0,
         }),
     )?;
@@ -534,6 +522,7 @@ fn complete_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError
             "y_axis": { "title": "Cytokine Release (pg/mL)" },
         }),
     )?;
+    session.execute("graph.editCaption", json!({ "sheet_id": "graph-1", "action": "init_auto" }))?;
     session.execute("sheet.select", json!({ "sheet_id": "graph-1" }))?;
     Ok(())
 }
@@ -617,11 +606,11 @@ fn complete_kaplan_meier_survival(session: &mut Session) -> Result<(), EngineErr
         censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
-        ratio_median_ci: false,
+        ratio_median_ci: true,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
-        compute_rmst: false,
-        rmst_horizon: None,
+        compute_rmst: true,
+        rmst_horizon: Some(45.0),
         reference_group: None,
         display_metric: None,
     });
@@ -695,7 +684,7 @@ fn seed_two_group_comparison(session: &mut Session) -> Result<(), EngineError> {
         "info.setNote",
         json!({
             "sheet_id": "data-1",
-            "text": "Synthetic two-group biomarker assay (ng/mL, n = 8 per group; Treated has larger spread).\n\nSwitch between Welch's t-test, Paired t-test, and Mann-Whitney U via Analyze > Change Analysis Parameters.",
+            "text": "Synthetic unpaired two-group biomarker assay (ng/mL, n = 8 independent samples per group; Treated has larger spread).\n\nSwitch between Welch's t-test (default), Student's t-test (equal-variance assumption), and Mann-Whitney U via Analyze > Change Analysis Parameters.",
         }),
     )?;
     Ok(())
@@ -719,14 +708,7 @@ fn complete_two_group_comparison(session: &mut Session) -> Result<(), EngineErro
             "data_sheet_id": "data-1",
             "title": "Biomarker Two-Group Comparison",
             "kind": "column",
-            "option_id": "col.bar_replicates",
-        }),
-    )?;
-    session.execute(
-        "graph.setSpec",
-        json!({
-            "sheet_id": "graph-1",
-            "legend": { "visible": false },
+            "initialized": true,
         }),
     )?;
     session.execute(
@@ -738,6 +720,7 @@ fn complete_two_group_comparison(session: &mut Session) -> Result<(), EngineErro
             "y_axis": { "title": "Biomarker (ng/mL)", "min": 0.0, "max": 30.0, "major_tick_interval": 10.0 },
         }),
     )?;
+    session.execute("graph.editCaption", json!({ "sheet_id": "graph-1", "action": "init_auto" }))?;
     session.execute("sheet.select", json!({ "sheet_id": "graph-1" }))?;
     Ok(())
 }
@@ -778,7 +761,7 @@ fn seed_two_way_anova_interaction(session: &mut Session) -> Result<(), EngineErr
         "info.setNote",
         json!({
             "sheet_id": "data-1",
-            "text": "Synthetic 3 x 2 factorial assay (Time: 0 h, 6 h, 24 h vs. Genotype: Wild-Type, Mutant; n = 3 replicates per cell).\n\nInspect the Time x Genotype interaction term in the Two-Way ANOVA result sheet.",
+            "text": "Synthetic between-subjects 3 x 2 factorial assay (Time: 0 h, 6 h, 24 h vs. Genotype: Wild-Type, Mutant; n = 3 independent cultures harvested per cell at each destructive timepoint).\n\nInspect the Time x Genotype interaction term in the Two-Way ANOVA result sheet.",
         }),
     )?;
     Ok(())
@@ -806,7 +789,7 @@ fn complete_two_way_anova_interaction(session: &mut Session) -> Result<(), Engin
             "data_sheet_id": "data-1",
             "title": "Time × Genotype Response",
             "kind": "grouped",
-            "option_id": "grouped.interleaved",
+            "initialized": true,
         }),
     )?;
     session.execute(
@@ -818,6 +801,7 @@ fn complete_two_way_anova_interaction(session: &mut Session) -> Result<(), Engin
             "y_axis": { "title": "Expression (AU)" },
         }),
     )?;
+    session.execute("graph.editCaption", json!({ "sheet_id": "graph-1", "action": "init_auto" }))?;
     session.execute("sheet.select", json!({ "sheet_id": "graph-1" }))?;
     Ok(())
 }
@@ -867,7 +851,7 @@ fn seed_qpcr_tidy_calculated(session: &mut Session) -> Result<(), EngineError> {
         "info.setNote",
         json!({
             "sheet_id": "data-1",
-            "text": "Synthetic tidy qPCR table (Control vs. Treated, n = 4 per group).\n\nEdit Ct_Target or Ct_Ref to watch Calculated Variables (dCt, FoldChange) and the direct Welch t-test recalculate live.",
+            "text": "Synthetic tidy qPCR table (Control vs. Treated, n = 4 per group).\n\nWelch's t-test runs directly on dCt (preserving log2 symmetry and control-group variance), while FoldChange is plotted on a log2 scale with a reference line at 1.",
         }),
     )?;
     Ok(())
@@ -883,14 +867,14 @@ fn complete_qpcr_tidy_calculated(session: &mut Session) -> Result<(), EngineErro
         method: TwoGroupMethod::WelchT,
         compute_effect_sizes: true,
         mv_group_column: Some(1),
-        mv_response_column: Some(5),
+        mv_response_column: Some(4),
         ..TwoGroupSpec::default()
     };
     session.execute(
         "analysis.run",
         json!({
             "source_sheet_id": "data-1",
-            "title": "Direct Welch t-Test (FoldChange)",
+            "title": "Direct Welch t-Test (dCt)",
             "kind": AnalysisKind::TwoGroupComparison(spec),
         }),
     )?;
@@ -913,12 +897,10 @@ fn complete_qpcr_tidy_calculated(session: &mut Session) -> Result<(), EngineErro
                 "x_column": 1,
                 "y_column": 5,
                 "plot_mode": MultivariatePlotMode::CategoricalSummary {
-                    gdo: GraphicalDataObject::BarWithReplicates {
-                        summary: SummaryMeasure::Mean,
-                        fill_color: Rgba8::rgb(32, 94, 166),
-                        border_color: Rgba8::BLACK,
-                        border_width_pt: 0.75,
-                        replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+                    gdo: GraphicalDataObject::AlignedDotPlot {
+                        summary: SummaryMeasure::GeometricMean,
+                        marker: MarkerStyle::default(),
+                        show_crossbar: true,
                     },
                     y_error_bars: Some(ErrorBarSpec::default()),
                 },
@@ -931,9 +913,16 @@ fn complete_qpcr_tidy_calculated(session: &mut Session) -> Result<(), EngineErro
             "sheet_id": "graph-1",
             "frame_preset": "open_l",
             "x_axis": { "title": "Group" },
-            "y_axis": { "title": "Relative Fold Change (2^−ΔΔCt)", "min": 0.0, "max": 6.0, "major_tick_interval": 2.0 },
+            "y_axis": {
+                "title": "Relative Fold Change (2^−ΔΔCt)",
+                "scale": "log2",
+                "min": 0.5,
+                "max": 8.0,
+                "additional_ticks": [{ "value": 1.0, "label": "", "draw_gridline": true }],
+            },
         }),
     )?;
+    session.execute("graph.editCaption", json!({ "sheet_id": "graph-1", "action": "init_auto" }))?;
     session.execute("sheet.select", json!({ "sheet_id": "graph-1" }))?;
     Ok(())
 }
@@ -1105,7 +1094,7 @@ fn seed_contingency_and_roc(session: &mut Session) -> Result<(), EngineError> {
         "info.setNote",
         json!({
             "sheet_id": "data-1",
-            "text": "Synthetic clinical evaluation pairing a 2x2 responder table (Active vs. Placebo, N = 80) with continuous diagnostic biomarker scores (Controls vs. Patients, n = 10 each).",
+            "text": "Synthetic clinical evaluation pairing a 2x2 responder table (Active vs. Placebo, N = 80) with continuous diagnostic biomarker scores (Controls vs. Patients, n = 10 each).\n\nThe ROC analysis evaluates a pre-specified diagnostic cutpoint of 4.5 (confirmatory sensitivity/specificity with Wilson CIs) alongside the exploratory maximum Youden's J threshold (SP3.2).",
         }),
     )?;
     Ok(())
@@ -1131,7 +1120,7 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         }),
     )?;
 
-    let roc_kind = AnalysisKind::RocCurve(RocSpec::default());
+    let roc_kind = AnalysisKind::RocCurve(RocSpec { prespecified_cutpoint: Some(4.5), ..RocSpec::default() });
     session.execute(
         "analysis.run",
         json!({
@@ -1227,15 +1216,7 @@ fn complete_nested_t_test(session: &mut Session) -> Result<(), EngineError> {
             "sheet_id": "graph-1",
             "data_sheet_id": "data-1",
             "title": "Nested Subject & Technical Replicates",
-            "kind": "grouped",
-            "option_id": "grouped.interleaved",
-        }),
-    )?;
-    session.execute(
-        "graph.setSpec",
-        json!({
-            "sheet_id": "graph-1",
-            "legend": { "visible": false },
+            "initialized": true,
         }),
     )?;
     session.execute(
@@ -1247,6 +1228,7 @@ fn complete_nested_t_test(session: &mut Session) -> Result<(), EngineError> {
             "y_axis": { "title": "Measurement (AU)", "min": 0.0, "max": 20.0, "major_tick_interval": 5.0 },
         }),
     )?;
+    session.execute("graph.editCaption", json!({ "sheet_id": "graph-1", "action": "init_auto" }))?;
     session.execute("sheet.select", json!({ "sheet_id": "graph-1" }))?;
     Ok(())
 }
@@ -1288,21 +1270,13 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
     // Panel A: fitted 4PL curve
     complete_dose_response_4pl(session)?;
 
-    // Panel B: One-Way ANOVA + column bar-with-points graph
-    let anova_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::OrdinaryAnova,
-        mixed_effects_reml: false,
-        df_method: MixedModelDfMethod::default(),
-        residual_covariance: ResidualCovariance::default(),
-        compute_effect_sizes: true,
-        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
-        ..OneWayAnovaSpec::default()
-    });
+    // Panel B: Welch's One-Way ANOVA + column points-with-95% CI graph
+    let anova_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { compute_effect_sizes: true, ..OneWayAnovaSpec::default() });
     let anova_out = session.execute(
         "analysis.run",
         json!({
             "source_sheet_id": "data-2",
-            "title": "Endpoint Efficacy ANOVA",
+            "title": "Endpoint Efficacy ANOVA (Welch)",
             "kind": anova_kind,
         }),
     )?;
@@ -1315,14 +1289,7 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
             "data_sheet_id": "data-2",
             "title": "Endpoint Efficacy at 100 nM",
             "kind": "column",
-            "option_id": "col.bar_replicates",
-        }),
-    )?;
-    session.execute(
-        "graph.setSpec",
-        json!({
-            "sheet_id": "graph-2",
-            "legend": { "visible": false },
+            "initialized": true,
         }),
     )?;
     session.execute(
@@ -1330,9 +1297,9 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
         json!({
             "sheet_id": "graph-2",
             "result_sheet_id": anova_res_id,
-            "significant_only": true,
+            "significant_only": false,
             "style": "square",
-            "label_mode": "stars",
+            "label_mode": "numeric",
             "bracket_step_pt": 13.0,
         }),
     )?;
@@ -1345,6 +1312,7 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
             "y_axis": { "title": "Residual Activity (%)", "min": 0.0, "max": 120.0, "major_tick_interval": 20.0 },
         }),
     )?;
+    session.execute("graph.editCaption", json!({ "sheet_id": "graph-2", "action": "init_auto" }))?;
 
     // Compose 2-panel journal LayoutSheet
     session.execute(
