@@ -128,6 +128,8 @@ struct ActiveTermPopover {
     definition: String,
     reference_detail: Option<String>,
     manual_url: Option<String>,
+    popover_z_layer: ZLayer,
+    show_method_ref_link: bool,
     pinned: bool,
     was_trigger_focused: bool,
     was_link_focused: bool,
@@ -146,6 +148,16 @@ pub fn dismiss_active_term_definition_popover(ctx: &Context) {
         d.remove::<ActiveTermPopover>(Id::unique(ACTIVE_POPOVER_ID));
         d.remove::<Id>(Id::unique(SUPPRESSED_HOVER_TRIGGER_ID));
     });
+}
+
+/// Clear any open workspace-level (non-modal) term definition popover without disturbing an active
+/// modal dialog's own term popover (safe to call on Results tab/sheet switch or when a modal opens).
+pub fn dismiss_workspace_term_definition_popover(ctx: &Context) {
+    let state_key = Id::unique(ACTIVE_POPOVER_ID);
+    let is_workspace = ctx.data(|d| d.get_temp::<ActiveTermPopover>(state_key)).is_some_and(|p| p.popover_z_layer == ZLayer::FloatingOverlay);
+    if is_workspace {
+        dismiss_active_term_definition_popover(ctx);
+    }
 }
 
 /// Return the most recently rendered bounding rectangle of the active term definition popover, if open.
@@ -221,6 +233,126 @@ fn localized_trigger_label(locale: &str, term: &str) -> String {
     if tpl.contains("{term}") { tpl.replace("{term}", term) } else { format!("{tpl}: {term}") }
 }
 
+/// Configuration for [`drive_term_definition_popover`] on custom trigger surfaces (such as
+/// Results-sheet metric labels that stay clean at rest and reveal a subtle hover/focus cue).
+#[derive(Debug, Clone, Copy)]
+pub struct TermPopoverTriggerInput<'a> {
+    pub widget_id: &'a str,
+    pub anchor_rect: Rect,
+    pub control_rect: Rect,
+    pub def: TermDefinitionSpec<'a>,
+    pub popover_z_layer: ZLayer,
+    pub allow_hover_open: bool,
+    pub show_method_ref_link: bool,
+}
+
+/// Drive the shared in-situ term definition popover state machine for a trigger `Response`.
+///
+/// Handles click and keyboard (`Enter`/`Space`) toggle (consuming `Enter`/`Space` when focused),
+/// optional instant hover reveal (`allow_hover_open`), and per-pass anchor/control rect updates.
+/// Returns `true` when this trigger's popover is currently open.
+pub fn drive_term_definition_popover(ui: &Ui, tokens: &Tokens, resp: &Response, input: TermPopoverTriggerInput<'_>) -> bool {
+    let TermPopoverTriggerInput { widget_id, anchor_rect, control_rect, def, popover_z_layer, allow_hover_open, show_method_ref_link } = input;
+    let ctx = ui.ctx();
+    let pass_nr = ctx.cumulative_pass_nr();
+    let state_key = Id::unique(ACTIVE_POPOVER_ID);
+    let suppressed_key = Id::unique(SUPPRESSED_HOVER_TRIGGER_ID);
+    let hover_suppressed = ctx.data(|d| d.get_temp::<Id>(suppressed_key)) == Some(resp.id);
+    if hover_suppressed && !resp.hovered() {
+        ctx.data_mut(|d| d.remove::<Id>(suppressed_key));
+    }
+    let existing = ctx.data(|d| d.get_temp::<ActiveTermPopover>(state_key)).filter(|p| pass_nr <= p.last_seen_pass.saturating_add(2));
+    let is_this_open = existing.as_ref().is_some_and(|p| p.trigger_egui_id == resp.id);
+    let is_this_pinned = existing.as_ref().is_some_and(|p| p.trigger_egui_id == resp.id && p.pinned);
+
+    let kb_activate =
+        resp.has_focus() && (consume_key_if(ui, true, Modifiers::NONE, Key::Enter) || consume_key_if(ui, true, Modifiers::NONE, Key::Space));
+    let activated = resp.clicked() || kb_activate;
+    let pointer_down = ctx.input(|i| i.pointer.any_down());
+
+    let mut now_open = is_this_open;
+    if activated {
+        if is_this_pinned {
+            ctx.data_mut(|d| {
+                d.remove::<ActiveTermPopover>(state_key);
+                d.insert_temp(suppressed_key, resp.id);
+            });
+            now_open = false;
+        } else {
+            let next = ActiveTermPopover {
+                trigger_egui_id: resp.id,
+                trigger_widget_id: widget_id.to_owned(),
+                anchor_rect,
+                control_rect,
+                term: def.term.to_owned(),
+                definition: def.definition.to_owned(),
+                reference_detail: def.reference_detail.map(str::to_owned),
+                manual_url: def.manual_url.map(str::to_owned),
+                popover_z_layer,
+                show_method_ref_link,
+                pinned: true,
+                was_trigger_focused: resp.has_focus(),
+                was_link_focused: false,
+                was_manual_link_focused: false,
+                link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.link_egui_id),
+                manual_link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.manual_link_egui_id),
+                last_popover_rect: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.last_popover_rect),
+                last_seen_pass: pass_nr,
+                opened_pass: pass_nr,
+                locale: tokens.locale,
+            };
+            ctx.data_mut(|d| {
+                d.remove::<Id>(suppressed_key);
+                d.insert_temp(state_key, next);
+            });
+            now_open = true;
+        }
+        ctx.request_repaint();
+    } else if allow_hover_open && resp.hovered() && !pointer_down && !hover_suppressed {
+        let other_pinned = existing.as_ref().is_some_and(|p| p.trigger_egui_id != resp.id && p.pinned);
+        if !other_pinned {
+            let preserve_pinned = is_this_pinned;
+            let next = ActiveTermPopover {
+                trigger_egui_id: resp.id,
+                trigger_widget_id: widget_id.to_owned(),
+                anchor_rect,
+                control_rect,
+                term: def.term.to_owned(),
+                definition: def.definition.to_owned(),
+                reference_detail: def.reference_detail.map(str::to_owned),
+                manual_url: def.manual_url.map(str::to_owned),
+                popover_z_layer,
+                show_method_ref_link,
+                pinned: preserve_pinned,
+                was_trigger_focused: resp.has_focus(),
+                was_link_focused: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).is_some_and(|p| p.was_link_focused),
+                was_manual_link_focused: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).is_some_and(|p| p.was_manual_link_focused),
+                link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.link_egui_id),
+                manual_link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.manual_link_egui_id),
+                last_popover_rect: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.last_popover_rect),
+                last_seen_pass: pass_nr,
+                opened_pass: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).map_or(pass_nr, |p| p.opened_pass),
+                locale: tokens.locale,
+            };
+            ctx.data_mut(|d| d.insert_temp(state_key, next));
+            now_open = true;
+        }
+    } else if is_this_open {
+        ctx.data_mut(|d| {
+            if let Some(mut cur) = d.get_temp::<ActiveTermPopover>(state_key)
+                && cur.trigger_egui_id == resp.id
+            {
+                cur.anchor_rect = anchor_rect;
+                cur.control_rect = control_rect;
+                cur.last_seen_pass = pass_nr;
+                cur.locale = tokens.locale;
+                d.insert_temp(state_key, cur);
+            }
+        });
+    }
+    now_open
+}
+
 /// Configuration for [`term_definition_trigger`] (`DP5`, `I5.10`).
 #[derive(Debug, Clone, Copy)]
 pub struct TermTriggerSpec<'a> {
@@ -256,99 +388,21 @@ pub fn term_definition_trigger(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    let ctx = ui.ctx();
-    let pass_nr = ctx.cumulative_pass_nr();
-    let state_key = Id::unique(ACTIVE_POPOVER_ID);
-    let suppressed_key = Id::unique(SUPPRESSED_HOVER_TRIGGER_ID);
-    let hover_suppressed = ctx.data(|d| d.get_temp::<Id>(suppressed_key)) == Some(resp.id);
-    if hover_suppressed && !resp.hovered() {
-        ctx.data_mut(|d| d.remove::<Id>(suppressed_key));
-    }
-    let existing = ctx.data(|d| d.get_temp::<ActiveTermPopover>(state_key)).filter(|p| pass_nr <= p.last_seen_pass.saturating_add(2));
-    let is_this_open = existing.as_ref().is_some_and(|p| p.trigger_egui_id == resp.id);
-    let is_this_pinned = existing.as_ref().is_some_and(|p| p.trigger_egui_id == resp.id && p.pinned);
-
-    let kb_activate =
-        resp.has_focus() && (consume_key_if(ui, true, Modifiers::NONE, Key::Enter) || consume_key_if(ui, true, Modifiers::NONE, Key::Space));
-    let activated = resp.clicked() || kb_activate;
-    let pointer_down = ctx.input(|i| i.pointer.any_down());
-
-    let mut now_open = is_this_open;
-    if activated {
-        if is_this_pinned {
-            ctx.data_mut(|d| {
-                d.remove::<ActiveTermPopover>(state_key);
-                d.insert_temp(suppressed_key, resp.id);
-            });
-            now_open = false;
-        } else {
-            let next = ActiveTermPopover {
-                trigger_egui_id: resp.id,
-                trigger_widget_id: widget_id.to_owned(),
-                anchor_rect: rect,
-                control_rect,
-                term: def.term.to_owned(),
-                definition: def.definition.to_owned(),
-                reference_detail: def.reference_detail.map(str::to_owned),
-                manual_url: def.manual_url.map(str::to_owned),
-                pinned: true,
-                was_trigger_focused: resp.has_focus(),
-                was_link_focused: false,
-                was_manual_link_focused: false,
-                link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.link_egui_id),
-                manual_link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.manual_link_egui_id),
-                last_popover_rect: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.last_popover_rect),
-                last_seen_pass: pass_nr,
-                opened_pass: pass_nr,
-                locale: tokens.locale,
-            };
-            ctx.data_mut(|d| {
-                d.remove::<Id>(suppressed_key);
-                d.insert_temp(state_key, next);
-            });
-            now_open = true;
-        }
-        ctx.request_repaint();
-    } else if resp.hovered() && !pointer_down && !hover_suppressed {
-        let other_pinned = existing.as_ref().is_some_and(|p| p.trigger_egui_id != resp.id && p.pinned);
-        if !other_pinned {
-            let preserve_pinned = is_this_pinned;
-            let next = ActiveTermPopover {
-                trigger_egui_id: resp.id,
-                trigger_widget_id: widget_id.to_owned(),
-                anchor_rect: rect,
-                control_rect,
-                term: def.term.to_owned(),
-                definition: def.definition.to_owned(),
-                reference_detail: def.reference_detail.map(str::to_owned),
-                manual_url: def.manual_url.map(str::to_owned),
-                pinned: preserve_pinned,
-                was_trigger_focused: resp.has_focus(),
-                was_link_focused: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).is_some_and(|p| p.was_link_focused),
-                was_manual_link_focused: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).is_some_and(|p| p.was_manual_link_focused),
-                link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.link_egui_id),
-                manual_link_egui_id: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.manual_link_egui_id),
-                last_popover_rect: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).and_then(|p| p.last_popover_rect),
-                last_seen_pass: pass_nr,
-                opened_pass: existing.as_ref().filter(|p| p.trigger_egui_id == resp.id).map_or(pass_nr, |p| p.opened_pass),
-                locale: tokens.locale,
-            };
-            ctx.data_mut(|d| d.insert_temp(state_key, next));
-            now_open = true;
-        }
-    } else if is_this_open {
-        ctx.data_mut(|d| {
-            if let Some(mut cur) = d.get_temp::<ActiveTermPopover>(state_key)
-                && cur.trigger_egui_id == resp.id
-            {
-                cur.anchor_rect = rect;
-                cur.control_rect = control_rect;
-                cur.last_seen_pass = pass_nr;
-                cur.locale = tokens.locale;
-                d.insert_temp(state_key, cur);
-            }
-        });
-    }
+    let popover_z_layer = if z_layer == ZLayer::Workspace { ZLayer::FloatingOverlay } else { ZLayer::ModalDropdown };
+    let now_open = drive_term_definition_popover(
+        ui,
+        tokens,
+        &resp,
+        TermPopoverTriggerInput {
+            widget_id,
+            anchor_rect: rect,
+            control_rect,
+            def,
+            popover_z_layer,
+            allow_hover_open: true,
+            show_method_ref_link: z_layer != ZLayer::Workspace,
+        },
+    );
 
     if ui.is_rect_visible(rect) {
         let ppp = ui.painter().pixels_per_point();
@@ -558,13 +612,14 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
     }
 
     // WAI-ARIA APG keyboard flow: pressing plain Tab once from the focused trigger while its
-    // popover is open jumps directly to the drill-up Method Reference link (and from there to the
-    // optional Read full guide link); Shift+Tab steps cleanly back. Use exact modifier matching via
-    // `consume_key_if_ctx` so modal shortcuts like `Ctrl+Tab` / `Ctrl+Shift+Tab` are never consumed.
-    if let Some(link_id) = active.link_egui_id
+    // popover is open jumps directly to the first action link inside the popover; Shift+Tab steps
+    // cleanly back. Use exact modifier matching via `consume_key_if_ctx` so modal shortcuts like
+    // `Ctrl+Tab` / `Ctrl+Shift+Tab` are never consumed.
+    let first_link_id = active.link_egui_id.or(active.manual_link_egui_id);
+    if let Some(first_id) = first_link_id
         && consume_key_if_ctx(ctx, active.pinned && active.was_trigger_focused, Modifiers::NONE, Key::Tab)
     {
-        ctx.memory_mut(|mem| mem.request_focus(link_id));
+        ctx.memory_mut(|mem| mem.request_focus(first_id));
     } else if let Some(manual_id) = active.manual_link_egui_id
         && consume_key_if_ctx(ctx, active.pinned && active.was_link_focused, Modifiers::NONE, Key::Tab)
     {
@@ -573,7 +628,12 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
         && consume_key_if_ctx(ctx, active.pinned && active.was_manual_link_focused, Modifiers::SHIFT, Key::Tab)
     {
         ctx.memory_mut(|mem| mem.request_focus(link_id));
-    } else if consume_key_if_ctx(ctx, active.pinned && active.was_link_focused, Modifiers::SHIFT, Key::Tab) {
+    } else if consume_key_if_ctx(
+        ctx,
+        active.pinned && (active.was_link_focused || (active.link_egui_id.is_none() && active.was_manual_link_focused)),
+        Modifiers::SHIFT,
+        Key::Tab,
+    ) {
         let trigger_id = active.trigger_egui_id;
         ctx.memory_mut(|mem| mem.request_focus(trigger_id));
     }
@@ -627,6 +687,8 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
     let mut link_egui_id: Option<Id> = None;
     let mut manual_link_egui_id: Option<Id> = None;
 
+    let popover_z = active.popover_z_layer;
+    let show_method_ref = active.show_method_ref_link;
     let area =
         egui::Area::new(area_id).order(Order::Foreground).interactable(true).fixed_pos(pos).constrain_to(safe).fade_in(false).show(ctx, |area_ui| {
             show_float_frame(area_ui, tokens, egui::Margin::same(pad_i8), CornerRadius::same(m.radius_lg), |ui| {
@@ -649,7 +711,7 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
                             value: Some(json!(active.term)),
                             enabled: true,
                             disabled_reason: None,
-                            z_layer: ZLayer::ModalDropdown,
+                            z_layer: popover_z,
                             ellipsized: false,
                             full_label: None,
                         },
@@ -678,58 +740,77 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
                             value: Some(json!(active.definition)),
                             enabled: true,
                             disabled_reason: None,
-                            z_layer: ZLayer::ModalDropdown,
+                            z_layer: popover_z,
                             ellipsized: false,
                             full_label: None,
                         },
                     );
 
-                    ui.horizontal_wrapped(|row_ui| {
-                        row_ui.spacing_mut().item_spacing.x = m.space_sm;
-                        let link_resp = link_button(
-                            row_ui,
-                            tokens,
-                            meta,
-                            LinkButtonSpec {
-                                font_size: m.font_ui_small_pt,
-                                min_height: m.min_hit_target_pt,
-                                pad_x: m.space_xxs,
-                                max_width: Some(inner_w),
-                                tooltip_mode: TooltipMode::ModalAlwaysOpen,
-                                ..LinkButtonSpec::new(TERM_DEF_METHOD_REF_WIDGET_ID, drill_up_label, ZLayer::ModalDropdown)
-                            },
+                    if !show_method_ref
+                        && let Some(ref detail) = active.reference_detail
+                        && !detail.trim().is_empty()
+                    {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(detail)
+                                    .size(m.font_ui_small_pt)
+                                    .line_height(Some(m.line_height_ui_small_pt))
+                                    .color(tokens.text_muted),
+                            )
+                            .wrap(),
                         );
-                        link_egui_id = Some(link_resp.id);
-                        let link_kb = link_resp.has_focus()
-                            && (consume_key_if(row_ui, true, Modifiers::NONE, Key::Enter)
-                                || consume_key_if(row_ui, true, Modifiers::NONE, Key::Space));
-                        if link_resp.clicked() || link_kb {
-                            drill_up_activated = true;
-                        }
+                    }
 
-                        if active.manual_url.is_some() {
-                            let manual_resp = link_button(
-                                row_ui,
-                                tokens,
-                                meta,
-                                LinkButtonSpec {
-                                    font_size: m.font_ui_small_pt,
-                                    min_height: m.min_hit_target_pt,
-                                    pad_x: m.space_xxs,
-                                    max_width: Some(inner_w),
-                                    tooltip_mode: TooltipMode::ModalAlwaysOpen,
-                                    ..LinkButtonSpec::new(TERM_DEF_MANUAL_LINK_WIDGET_ID, "Read full guide \u{2197}", ZLayer::ModalDropdown)
-                                },
-                            );
-                            manual_link_egui_id = Some(manual_resp.id);
-                            let manual_kb = manual_resp.has_focus()
-                                && (consume_key_if(row_ui, true, Modifiers::NONE, Key::Enter)
-                                    || consume_key_if(row_ui, true, Modifiers::NONE, Key::Space));
-                            if manual_resp.clicked() || manual_kb {
-                                manual_link_activated = true;
+                    if show_method_ref || active.manual_url.is_some() {
+                        ui.horizontal_wrapped(|row_ui| {
+                            row_ui.spacing_mut().item_spacing.x = m.space_sm;
+                            if show_method_ref {
+                                let link_resp = link_button(
+                                    row_ui,
+                                    tokens,
+                                    meta,
+                                    LinkButtonSpec {
+                                        font_size: m.font_ui_small_pt,
+                                        min_height: m.min_hit_target_pt,
+                                        pad_x: m.space_xxs,
+                                        max_width: Some(inner_w),
+                                        tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                                        ..LinkButtonSpec::new(TERM_DEF_METHOD_REF_WIDGET_ID, drill_up_label, popover_z)
+                                    },
+                                );
+                                link_egui_id = Some(link_resp.id);
+                                let link_kb = link_resp.has_focus()
+                                    && (consume_key_if(row_ui, true, Modifiers::NONE, Key::Enter)
+                                        || consume_key_if(row_ui, true, Modifiers::NONE, Key::Space));
+                                if link_resp.clicked() || link_kb {
+                                    drill_up_activated = true;
+                                }
                             }
-                        }
-                    });
+
+                            if active.manual_url.is_some() {
+                                let manual_resp = link_button(
+                                    row_ui,
+                                    tokens,
+                                    meta,
+                                    LinkButtonSpec {
+                                        font_size: m.font_ui_small_pt,
+                                        min_height: m.min_hit_target_pt,
+                                        pad_x: m.space_xxs,
+                                        max_width: Some(inner_w),
+                                        tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                                        ..LinkButtonSpec::new(TERM_DEF_MANUAL_LINK_WIDGET_ID, "Read full guide \u{2197}", popover_z)
+                                    },
+                                );
+                                manual_link_egui_id = Some(manual_resp.id);
+                                let manual_kb = manual_resp.has_focus()
+                                    && (consume_key_if(row_ui, true, Modifiers::NONE, Key::Enter)
+                                        || consume_key_if(row_ui, true, Modifiers::NONE, Key::Space));
+                                if manual_resp.clicked() || manual_kb {
+                                    manual_link_activated = true;
+                                }
+                            }
+                        });
+                    }
                 });
             });
         });
@@ -760,7 +841,7 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
             disabled_reason: None,
             unclipped_rect: popover_rect,
             clipped_rect: clipped,
-            z_layer: ZLayer::ModalDropdown,
+            z_layer: popover_z,
             ellipsized: false,
             full_label: None,
             action_rank: None,
@@ -895,6 +976,8 @@ mod tests {
             definition: String::from("Step-down multiple-comparisons correction."),
             reference_detail: None,
             manual_url: None,
+            popover_z_layer: ZLayer::ModalDropdown,
+            show_method_ref_link: true,
             locale: "en",
             anchor_rect: Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(20.0, 20.0)),
             control_rect: Rect::from_min_size(Pos2::new(120.0, 200.0), Vec2::new(176.0, 20.0)),
@@ -971,6 +1054,8 @@ mod tests {
                         definition: String::from(spec.definition),
                         reference_detail: spec.reference_detail.map(str::to_owned),
                         manual_url: spec.manual_url.map(str::to_owned),
+                        popover_z_layer: ZLayer::ModalDropdown,
+                        show_method_ref_link: true,
                         locale: "en",
                         anchor_rect: Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(24.0, 24.0)),
                         control_rect: Rect::from_min_size(Pos2::new(120.0, 200.0), Vec2::new(176.0, 24.0)),

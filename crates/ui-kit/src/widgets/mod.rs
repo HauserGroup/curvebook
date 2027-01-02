@@ -55,8 +55,9 @@ pub use term_definitions::{
     TERM_DEF_TITLE_WIDGET_ID, TermDefinitionSpec, active_term_popover_rect,
 };
 pub use term_definitions::{
-    TermTriggerSpec, dismiss_active_term_definition_popover, record_modal_option_placement_hint, render_active_term_definition_popover,
-    request_term_manual_link, take_method_reference_drill_up, take_term_manual_link_request, term_definition_trigger,
+    TermPopoverTriggerInput, TermTriggerSpec, dismiss_active_term_definition_popover, dismiss_workspace_term_definition_popover,
+    drive_term_definition_popover, record_modal_option_placement_hint, render_active_term_definition_popover, request_term_manual_link,
+    take_method_reference_drill_up, take_term_manual_link_request, term_definition_trigger,
 };
 pub use tooltips::{ControlTooltipSpec, TooltipMode, TooltipSpec};
 #[allow(unused_imports)]

@@ -9,8 +9,7 @@ use serde_json::json;
 
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
-    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, paint_dashed_rect_stroke, show_domain_tooltip, show_tooltip,
-    show_tooltip_for_control,
+    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, paint_dashed_rect_stroke, show_tooltip,
 };
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens, UiIntent};
 use crate::i18n::tr_or_fallback;
@@ -18,12 +17,13 @@ use crate::inspect::ZLayer;
 use crate::tr;
 
 use super::formatting::{
-    FormattedCellDisplay, diagnostic_metric_summary, format_full_precision_scalar, format_result_cell_accessible_label,
-    format_result_cell_semantic_with_se, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
+    FormattedCellDisplay, format_full_precision_scalar, format_result_cell_accessible_label, format_result_cell_semantic_with_se,
+    full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
 use super::keyboard_nav::{ResultKeyboardNavCtx, handle_result_table_keyboard_nav};
 use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
 use super::table_layout::{ResultPointerInput, ResultTableLayout, TableLayoutInput, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
+use super::term_help::{attach_result_column_header_help, attach_result_row_stub_help, result_metric_term_definition};
 
 fn render_result_table_header(
     ui: &mut egui::Ui,
@@ -237,15 +237,7 @@ fn render_result_table_header(
             full_label: h_elided.then(|| display_h.to_owned()),
             action_rank: None,
         });
-        let diag_tip = diagnostic_metric_summary(tokens.locale, display_h);
-        if h_elided || diag_tip.is_some() {
-            let spec = TooltipSpec { title: display_h, shortcut: None, summary: diag_tip, disabled_reason: None };
-            let _ = if diag_tip.is_some() {
-                show_domain_tooltip(&hdr_resp, tokens, display_h, h_elided, spec)
-            } else {
-                show_tooltip_for_control(&hdr_resp, tokens, display_h, h_elided, spec)
-            };
-        }
+        attach_result_column_header_help(ui, tokens, tab.id.as_str(), c_idx, display_h, cell_rect, cell_vis, &hdr_resp, h_elided, enabled);
     }
 }
 
@@ -433,7 +425,8 @@ fn render_result_data_row(
             egui::Align::LEFT,
             layout.visible_clip,
         );
-        let stub_resp = ui.interact(stub_vis, egui::Id::unique(("res_stub", rs.id.as_str(), active_tab_idx, r_idx)), Sense::hover());
+        let stub_sense = if enabled && result_metric_term_definition(tokens.locale, row_lbl).is_some() { Sense::click() } else { Sense::hover() };
+        let stub_resp = ui.interact(stub_vis, egui::Id::unique(("res_stub", rs.id.as_str(), active_tab_idx, r_idx)), stub_sense);
         let ak_row_lbl = if row_lbl.trim().is_empty() { format!("Row {}", r_idx + 1) } else { row_lbl.to_owned() };
         let ak_row_meta = ak_row_lbl.clone();
         stub_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::RowHeader, enabled, ak_row_lbl.clone()));
@@ -458,15 +451,7 @@ fn render_result_data_row(
             full_label: stub_elided.then(|| row_lbl.to_owned()),
             action_rank: None,
         });
-        let stub_diag_tip = diagnostic_metric_summary(tokens.locale, row_lbl);
-        if (stub_elided || stub_diag_tip.is_some()) && !row_lbl.is_empty() {
-            let spec = TooltipSpec { title: row_lbl, shortcut: None, summary: stub_diag_tip, disabled_reason: None };
-            let _ = if stub_diag_tip.is_some() {
-                show_domain_tooltip(&stub_resp, tokens, row_lbl, stub_elided, spec)
-            } else {
-                show_tooltip_for_control(&stub_resp, tokens, row_lbl, stub_elided, spec)
-            };
-        }
+        attach_result_row_stub_help(ui, tokens, r_idx, row_lbl, stub_rect, stub_vis, &stub_resp, stub_elided, enabled);
     }
 
     let locale = tokens.locale;
