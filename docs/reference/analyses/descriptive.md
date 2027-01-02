@@ -30,7 +30,7 @@ See [Analysis Registry: `descriptive-stats`](../registry/tables.html#analysis-ki
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics & low-power note ($n < 8$):** Reports the Shapiro–Wilk result for each column (informational when $P > \alpha$, warning when $P \le \alpha$) and lists ignored non-numeric text cells. Whenever any group has $n < 8$ active observations, CurveBook adds a non-blocking informational low-power note explaining that formal normality tests have very low power to detect non-Gaussianity at small sample sizes (and D'Agostino–Pearson requires $n \ge 8$), that a non-rejecting *P* value does not confirm normality, and to inspect Q–Q output alongside study-design context (Rochon et al. 2012; Razali & Wah 2011).
+- **Checklist diagnostics & low-power note ($n < 8$):** Reports the Shapiro–Wilk result for each column (informational when $P > \alpha$, warning when $P \le \alpha$) and lists ignored non-numeric text cells. Whenever any group has $n < 8$ active observations, CurveBook adds a non-blocking informational low-power note explaining that formal normality tests have very low power to detect non-Gaussianity at small sample sizes (and D'Agostino–Pearson requires $n \ge 8$), that a non-rejecting *P* value does not confirm normality, and to inspect Q–Q output alongside study-design context (Rochon et al. 2012; Razali & Wah 2011). Conversely, at large $n$, normality tests can flag trivial departures from Gaussianity that have negligible practical effect on inference.
 - **Pre-summarized subcolumns:** On [pre-summarized subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N), CurveBook reconstructs the exact pooled mean, SD, SEM, $N$, and CI of the mean. Quantiles, medians, Q–Q plots, bootstrap median CIs, and normality/Wilcoxon tests require raw values and are omitted (requesting bootstrap CIs on pre-summarized tables returns a validation error).
 - **Bootstrap limits:** Requires raw observations with $n \ge 2$, bounded to $n \le 20{,}000$ per column and $B \cdot n \le 10^8$ draws; BCa median intervals use an exact $O(n \log n)$ closed-form jackknife.
 - **Zero variance & empty columns:** Constant columns report constant summaries and omit *t* statistics. Columns with no finite numeric values return an empty-input error.
@@ -72,13 +72,13 @@ Use outlier detection to screen each column independently for one or more univar
 
 ### Reported outputs & interpretation
 
-- **Summary (Identified Outliers):** Lists each flagged value's column, 1-based row index, observed value, test statistic ($G$, or $t_i = |y_i - M| / \text{RSDR}$ for ROUT), and threshold or raw two-sided Student-*t* *P* value.
+- **Summary (Identified Outliers):** Lists each flagged candidate outlier's column, 1-based row index, observed value, test statistic ($G$, or $t_i = |y_i - M| / \text{RSDR}$ for ROUT), and threshold or raw two-sided Student-*t* *P* value.
 
 See [Analysis Registry: `outlier-detection`](../registry/tables.html#analysis-kind-outlier-detection) for linkable scalar keys (`OutlierCount`, `RobustCenter`, `RSDR`).
 
 ### Assumptions, diagnostics & edge cases
 
-- **Scientific judgment:** Whether to exclude a flagged observation is always an experimental decision based on how the data were collected. The checklist notes Grubbs's normality assumption, summarizes the ROUT screen, and reports the flagged count.
+- **Scientific judgment & false-flag rate:** Outlier tools flag *candidates*—never confirmed bad values—and whether to exclude a flagged observation is always an experimental decision based on how the data were collected. ROUT assumes an independent Gaussian core and still produces false candidate flags in ~1–3% of clean Gaussian datasets at $Q = 1\%$. The checklist notes Grubbs's normality assumption, summarizes the ROUT screen, and reports the flagged count.
 - **Sample size & zero spread:** Both methods require $n \ge 3$ active values. Grubbs reports zero outliers when $\text{SD} = 0$. ROUT resists masking from multiple extreme outliers and avoids division by zero when the clean core has zero spread. Non-numeric cells are ignored and noted.
 
 ### Defaults {#outlier-defaults}

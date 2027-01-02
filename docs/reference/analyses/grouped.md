@@ -18,7 +18,7 @@ Post-hoc comparisons are **off by default** (`none`) because the comparison fami
 
 ### Reported outputs & interpretation
 
-- **ANOVA Table:** Main effects, interactions, and subject and residual terms with SS, df, MS, $F$ (or Kenward–Roger $F^*$), *P*, and partial $\eta^2$ and $\eta^2$.
+- **ANOVA Table:** Main effects, interactions, and subject and residual terms with SS, df, MS, $F$ (or Kenward–Roger $F^*$), *P*, partial $\eta^2_p$, and $\eta^2$.
 - **Diagnostics:** Greenhouse–Geisser and Huynh–Feldt $\varepsilon$ sphericity estimates for each repeated-measures factor, plus optional heteroscedasticity test results.
 - **Parameters and CIs** and **Covariance Matrix:** REML variance components and estimated unstructured or AR(1) covariance and correlation matrices.
 - **Multiple Comparisons:** Pairwise, control-versus-all, or selected-pairs contrasts across simple or main effects.
@@ -82,8 +82,8 @@ The analysis works with **Grouped**, **XY**, **Column** (as paired blocks of rep
 
 Results appear on the **Summary** and **Multiple Comparisons** tabs:
 
-- **Standard mode:** Per-row group means, mean difference, test statistic, df, raw *P* value, adjusted *P* or *q* value, and significance flag.
-- **Lognormal and ratio-paired modes:** Per-row geometric means, geometric mean ratio with confidence interval, log difference, test statistic, df, raw and adjusted *P* or *q* values, and significance flag.
+- **Standard mode:** Per-row group means, mean difference with confidence interval, test statistic, df, raw *P* value, adjusted *P* or *q* value, and discovery flag.
+- **Lognormal and ratio-paired modes:** Per-row geometric means, geometric mean ratio with confidence interval, log difference, test statistic, df, raw and adjusted *P* or *q* values, and discovery flag.
 
 See [Analysis Registry: `multiple-row-t-tests`](../registry/tables.html#analysis-kind-multiple-row-t-tests) for the complete table and scalar catalog.
 

@@ -28,11 +28,20 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
     {
       "cmd": "stats.run",
       "params": {
+        "sheet_id": "anova-welch",
+        "source_sheet_id": "data-1",
+        "kind": "one_way_anova",
+        "title": "Welch One-Way ANOVA (Games-Howell)"
+      }
+    },
+    {
+      "cmd": "stats.run",
+      "params": {
         "sheet_id": "anova-tukey",
         "source_sheet_id": "data-1",
         "kind": "ordinary_one_way_anova",
         "multiplicity": "tukey",
-        "title": "One-way ANOVA (Tukey)"
+        "title": "Ordinary One-Way ANOVA (Tukey, assuming equal variances)"
       }
     },
     {
@@ -42,16 +51,7 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
         "source_sheet_id": "data-1",
         "kind": "ordinary_one_way_anova",
         "multiplicity": "dunnett",
-        "title": "One-way ANOVA (Dunnett vs Vehicle)"
-      }
-    },
-    {
-      "cmd": "stats.run",
-      "params": {
-        "sheet_id": "anova-welch",
-        "source_sheet_id": "data-1",
-        "kind": "welch_anova",
-        "title": "Welch ANOVA"
+        "title": "Ordinary One-Way ANOVA (Dunnett vs Vehicle, assuming equal variances)"
       }
     },
     {
@@ -77,15 +77,15 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
       "cmd": "graph.addComparisonBrackets",
       "params": {
         "sheet_id": "graph-anova",
-        "result_sheet_id": "anova-tukey",
-        "significant_only": true
+        "result_sheet_id": "anova-welch",
+        "significant_only": false
       }
     },
     {
       "cmd": "graph.setCompactLetterDisplay",
       "params": {
         "sheet_id": "graph-anova",
-        "result_sheet_id": "anova-tukey",
+        "result_sheet_id": "anova-welch",
         "enabled": true,
         "pairwise_display_mode": "brackets_and_cld"
       }
@@ -93,22 +93,22 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
     {
       "cmd": "analysis.exportCsv",
       "params": {
-        "sheet_id": "anova-tukey",
-        "path": "anova-tukey-results.csv"
+        "sheet_id": "anova-welch",
+        "path": "anova-welch-results.csv"
       }
     },
     {
       "cmd": "analysis.exportJson",
       "params": {
-        "sheet_id": "anova-tukey",
-        "path": "anova-tukey-results.json",
+        "sheet_id": "anova-welch",
+        "path": "anova-welch-results.json",
         "pretty": true
       }
     },
     {
       "cmd": "result.generateReport",
       "params": {
-        "result_sheet_id": "anova-tukey",
+        "result_sheet_id": "anova-welch",
         "format": "markdown",
         "path": "anova-methods.md"
       }
@@ -126,7 +126,9 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
 curvebook-cli batch anova-workflow.json --workdir . --json
 ```
 
-`one_way_anova` runs Welch's ANOVA, which replaces Tukey with Games–Howell. For equal-variance ANOVA with Tukey or Dunnett comparisons, use `ordinary_one_way_anova` as above. The reply names the test in `method` and the comparisons that ran in `executed_multiplicity_method`, and warns when they differ from the requested `multiplicity`.
+`one_way_anova` runs Welch's ANOVA with Games–Howell all-pairs follow-ups by default. For equal-variance ANOVA with Tukey or Dunnett comparisons, use `ordinary_one_way_anova` as shown in the secondary steps above (assuming equal variances). The reply names the test in `method` and the comparisons that ran in `executed_multiplicity_method`, and warns when they differ from the requested `multiplicity`.
+
+Setting `"significant_only": false` annotates all comparisons in the family with numeric *P* values. If you filter brackets to a subset, state how many comparisons out of the full family are shown on the figure (for example, *"3 of 6 comparisons shown"*) and state the selection rule in the caption. When compact letter displays are enabled, state in the figure caption that means sharing at least one letter are not significantly different under the named test and $\alpha$ (sharing a letter does not prove equivalence).
 
 ---
 
@@ -152,13 +154,24 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
     {
       "cmd": "fit.run",
       "params": {
+        "sheet_id": "fit-4pl-ols",
+        "source_sheet_id": "data-1",
+        "equation_id": "log_inhibitor_vs_response_4pl",
+        "identify_unstable_parameters": true,
+        "interpolate_unknowns": true,
+        "title": "4PL Dose-Response (All-Data OLS)"
+      }
+    },
+    {
+      "cmd": "fit.run",
+      "params": {
         "sheet_id": "fit-4pl-rout",
         "source_sheet_id": "data-1",
         "equation_id": "log_inhibitor_vs_response_4pl",
         "method": "rout",
         "identify_unstable_parameters": true,
         "interpolate_unknowns": true,
-        "title": "4PL Dose-Response (ROUT)"
+        "title": "4PL Dose-Response (ROUT Sensitivity)"
       }
     },
     {
@@ -183,7 +196,7 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
       "cmd": "graph.setRegressionOverlay",
       "params": {
         "sheet_id": "graph-ic50",
-        "result_sheet_id": "fit-4pl-rout",
+        "result_sheet_id": "fit-4pl-ols",
         "all_series": true,
         "show_confidence_band": true
       }
@@ -191,7 +204,7 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
     {
       "cmd": "analysis.exportJson",
       "params": {
-        "sheet_id": "fit-4pl-rout",
+        "sheet_id": "fit-4pl-ols",
         "path": "ic50-fit.json",
         "pretty": true
       }
@@ -199,7 +212,7 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
     {
       "cmd": "result.generateReport",
       "params": {
-        "result_sheet_id": "fit-4pl-rout",
+        "result_sheet_id": "fit-4pl-ols",
         "format": "markdown",
         "path": "ic50-methods.md"
       }
@@ -217,6 +230,8 @@ curvebook-cli batch dose-response-workflow.json --workdir . --json
 ```
 
 Set `replicates` to the number of replicate columns per compound. Columns are grouped in order, so `3` reads six Y columns as two compounds in triplicate.
+
+ROUT (`"method": "rout"`) flags *candidate* outliers (~1–3% false-flag rate on clean Gaussian datasets at $Q = 1\%$); always keep the all-data OLS fit alongside the ROUT sensitivity fit so you can compare the shift in estimate and confidence interval.
 
 For agonist curves, substitute `"log_agonist_vs_response_4pl"` for the 4PL `equation_id` (`"log_agonist_vs_response_5pl"` handles both rising and falling 5PL curves via the sign of `HillSlope`).
 
@@ -335,7 +350,7 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
         "sheet_id": "res-4pl",
         "source_sheet_id": "data-dose",
         "equation_id": "log_inhibitor_vs_response_4pl",
-        "method": "rout"
+        "identify_unstable_parameters": true
       }
     },
     {
@@ -343,8 +358,7 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
       "params": {
         "sheet_id": "res-anova",
         "source_sheet_id": "data-efficacy",
-        "kind": "ordinary_one_way_anova",
-        "multiplicity": "tukey"
+        "kind": "one_way_anova"
       }
     },
     {
@@ -379,7 +393,7 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
       "params": {
         "sheet_id": "graph-panel-b",
         "result_sheet_id": "res-anova",
-        "significant_only": true
+        "significant_only": false
       }
     },
     {

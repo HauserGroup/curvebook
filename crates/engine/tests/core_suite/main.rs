@@ -52,6 +52,7 @@ mod save_and_reopen_guard;
 mod sci_qol_workflows;
 mod services_and_declarative_patches;
 mod session_invariant_fuzzer;
+mod shipped_examples_guard;
 mod stat_oracle_smoke;
 mod statistical_analyses_and_validation;
 mod table_conversion_and_mutations;

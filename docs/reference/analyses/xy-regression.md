@@ -65,22 +65,22 @@ Use nonlinear regression to fit built-in pharmacology, kinetics, growth, and dos
 
 Key capabilities include:
 
-- **Fitting objectives & outlier handling:** Ordinary least squares (trust-region Levenberg–Marquardt), Poisson-deviance IRLS, robust Cauchy regression, or ROUT outlier detection (flagging or eliminating outliers at $Q = 1\%$, with an optional cleaned-data tab). Automation can set $Q \in (0, 50]\%$.
-- **Weighting & replicates:** Unweighted, $1/Y^2$, $1/Y$, $1/X^2$, or $1/\text{SD}^2$ weighting using observed $Y$ or predicted $Y$ via IRLS, plus general power $1/Y^k$ and $1/X$ through automation only. Fit individual replicates or row means.
+- **Fitting objectives & outlier handling:** Ordinary least squares (trust-region Levenberg–Marquardt), Poisson-deviance IRLS, robust Cauchy regression, or ROUT outlier detection (flagging or eliminating *candidate* outliers at $Q = 1\%$, with an optional cleaned-data tab). Automation can set $Q \in (0, 50]\%$. ROUT assumes the model, weighting, and independence hold and still produces false flags in ~1–3% of clean Gaussian datasets at $Q = 1\%$; parametric inference after data-driven elimination is post-selection/exploratory and should be compared against the all-data fit. Model comparisons (`Extra-SS F`, $\text{AIC}_c$) must use identical active observations across both models.
+- **Weighting & replicates:** Unweighted, $1/Y^2$, $1/Y$, $1/X^2$, or $1/\text{SD}^2$ weighting using observed $Y$ or predicted $Y$ via IRLS, plus general power $1/Y^k$ and $1/X$ through automation only. Avoid empirical $1/\text{SD}^2$ weighting when each $X$ has few replicates (prefer model-based $1/Y^2$ or $1/|Y|$). Fit individual replicates or row means.
 - **Constraints & parameter sharing:** Local, shared-global, constant, hooked-constant (linked from another result), column-title constant, or (automation only) per-dataset constant parameters, plus lower/upper bounds and relational inequality constraints (such as `KFast > KSlow`).
 - **Model comparison & interpolation:** Compare an alternative equation, test parameter invariance across datasets, compare a single global curve against separate curves, or test a parameter against a theoretical value using extra-sum-of-squares *F*, $\text{AIC}_c$, or likelihood-ratio tests. Interpolate unknowns from fitted curves with optional confidence and prediction bands.
 
 ### Reported outputs & interpretation
 
-- **Parameters and CIs:** Parameter estimates, SEs, Venzon–Moolgavkar profile-likelihood (default) or Wald CIs (including open bounds), dependency $R^2_j$, Hougaard's skewness $|g_1|$, and derived quantities (`EC50`, `KB`, `t_half`, `Span`, and analytical inflection points) with SEs and CIs propagated by monotone transformation or the delta method.
-- **Summary:** $N$, $K_{\text{free}}$, df, unweighted $R^2$, residual sum of squares, weighted sum of squares, $S_{y.x}$ (or RSDR), $\text{AIC}_c$, BIC, runs test (one-sided for too few runs, dropping zero residuals), replicate lack-of-fit test, residual normality tests, and Spearman homoscedasticity test. Optional extra goodness-of-fit rows add adjusted $R^2$, RMSE, and Willett–Singer weighted $R^2$; Poisson-deviance fits add negative log-likelihood, deviance, pseudo-$R^2$, and dispersion.
+- **Parameters and CIs:** Parameter estimates (with positive lognormal dose–response and binding constants parameterised on the log scale—such as `logEC50`, `logIC50`, `logKd`, `logKi`—and back-transformed to asymmetric CIs), SEs, Venzon–Moolgavkar profile-likelihood (default) or Wald CIs (including open bounds), dependency $R^2_j$, Hougaard's skewness $|g_1|$, and derived quantities (`EC50`, `KB`, `t_half`, `Span`, and analytical inflection points) with SEs and CIs propagated by monotone transformation or the delta method. Derived `EC50`/`IC50` values are *relative* to the fitted asymptotes unless absolute response targets are specified, and in 5PL models the location parameter $c$ is not $\text{EC}_{50}$.
+- **Summary:** $N$, $K_{\text{free}}$, df, unweighted $R^2$, residual sum of squares, weighted sum of squares, $S_{y.x}$ (or RSDR), $\text{AIC}_c$, BIC, runs test (one-sided for too few runs, dropping zero residuals), replicate lack-of-fit test, residual normality tests, and Spearman homoscedasticity test. Do not judge nonlinear fit quality by $R^2$ alone—pair $R^2$ with $S_{y.x}$, residual plots, runs test, and parameter correlations. Optional extra goodness-of-fit rows add adjusted $R^2$, RMSE, and Willett–Singer weighted $R^2$; Poisson-deviance fits add negative log-likelihood, deviance, pseudo-$R^2$, and dispersion.
 - **Additional tabs:** **Residuals**, **Covariance Matrix**, **Model Comparison**, **Interpolated Unknowns** (with `Extrapolated` flags), and **Diagnostics** (see [Uncertainty and diagnostics](../fitting.md#uncertainty-and-diagnostics)).
 
 See [Analysis Registry: `nonlinear-regression`](../registry/tables.html#analysis-kind-nonlinear-regression) for the complete table and scalar catalog.
 
 ### Assumptions, diagnostics & edge cases
 
-- **Identifiability & ambiguity:** A fit is flagged as ambiguous or unstable when the Jacobian is rank-deficient, parameter dependency exceeds `0.9999`, or a profile-likelihood bound reaches a plateau. The checklist also warns when dependency exceeds `0.99`, $|g_1| > 1.0$, or $R^2$ falls below a configured threshold.
+- **Identifiability & ambiguity:** A fit is flagged as ambiguous or unstable when the Jacobian is rank-deficient, parameter dependency exceeds `0.9999`, or a profile-likelihood bound reaches a plateau; ambiguous or rank-deficient fits omit invalid CIs, and 4PL asymptotes require concentrations extending beyond both bend points. The checklist also warns when dependency exceeds `0.99`, $|g_1| > 1.0$, or $R^2$ falls below a configured threshold.
 - **Robust regression:** Under robust Cauchy fitting, parametric covariance, confidence intervals, and bands are deliberately omitted.
 - **Pre-summarized data & safety caps:** [Pre-summarized XY subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N) are fitted using exact sufficient statistics. Custom equations enforce strict execution caps (`4,096` AST nodes and `50,000` ODE steps per point; see [Custom DSL and ODE caps](../fitting.md#custom-dsl-and-ode)).
 
@@ -171,7 +171,7 @@ See [Analysis Registry: `passing-bablok`](../registry/tables.html#analysis-kind-
 
 ### Assumptions, diagnostics & edge cases
 
-- **Linearity and bias checks:** Runs the Passing–Bablok Kolmogorov-type CUSUM linearity test. The checklist notes whether the slope CI excludes 1 (proportional bias) and whether the intercept CI excludes 0 (systematic bias).
+- **Linearity and bias checks:** Runs the Passing–Bablok Kolmogorov-type CUSUM linearity test. The checklist notes whether the slope CI excludes 1 (indicating proportional bias) or the intercept CI excludes 0 (indicating systematic bias); judge clinical or assay importance from the full interval bounds.
 - **Ties and sample limits:** Requires at least $n \ge 3$ complete pairs and raw (not pre-summarized) subcolumns. Exact duplicate points and slopes of $S_{ij} = −1$ are dropped symmetrically; the analysis fails if no valid slopes remain or only vertical ties remain.
 
 ### Defaults {#passing-bablok-defaults}
@@ -214,7 +214,7 @@ See [Analysis Registry: `fit-spline-lowess`](../registry/tables.html#analysis-ki
 
 ### Assumptions, diagnostics & edge cases
 
-- **Small-sample LOWESS warning:** The checklist warns when LOWESS runs on fewer than 20 active points and notes spline alternatives.
+- **Small-sample LOWESS warning:** The checklist warns when LOWESS runs on fewer than 20 active points because local regression neighborhoods contain few observations and estimates can be unstable.
 - **Tied $X$ values:** Natural cubic splines, Akima curves, and point-to-point curves collapse tied $X$ values to $(x_g, \bar{y}_g)$; Reinsch smoothing splines weight tied $X$ means by multiplicity. On pre-summarized XY tables, row means are used.
 - **Input validation:** Rejects non-finite inputs, fewer than 2 distinct $X$ values, out-of-range spans or df, and non-XY tables.
 
@@ -310,7 +310,7 @@ Supported operations are:
 ### Reported outputs & interpretation
 
 - **Summary:** Operation, point count, start/end *X*, min/max *Y*, and end *Y*.
-- **Curve Values** (preview capped at `10,000` rows) and **Analyzable Data:** A full derived XY table you can graph directly or pass into regression or AUC analyses.
+- **Curve Values** (preview capped at `10,000` rows) and **Analyzable Data:** A full derived XY table you can graph directly or pass into AUC analyses. Smoothed curves (Savitzky–Golay, moving average, LOWESS) are for visual exploration or derivative/integral calculus only and should not be passed into linear or nonlinear regression (fit raw observations directly so residuals and standard errors remain valid).
 
 See [Analysis Registry: `curve-calculus`](../registry/tables.html#analysis-kind-curve-calculus) for linkable scalar keys.
 
