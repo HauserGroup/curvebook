@@ -299,3 +299,47 @@ fn qq_subset_filter_reranks_blom_quantiles() -> TestResult {
     assert!((z3 - expected_z3).abs() < 1e-2, "got {z3} vs {expected_z3} ({})", sc_sub.plotted_points[3].value_summary);
     Ok(())
 }
+
+#[test]
+fn diagnostic_plots_do_not_borrow_the_x_title_of_their_table() -> TestResult {
+    let mut ds = xy_sheet("xy-dose");
+    let TableArchetype::Xy(xy) = &mut ds.archetype else { panic!("XY table") };
+    xy.x_title = String::from("Dose (mg)");
+    let fit = fit_result("fit-dose", &ds, true);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit.clone())?;
+    for kind in [
+        DiagnosticPlotKind::NormalQqPlot,
+        DiagnosticPlotKind::ActualVsPredictedPlot,
+        DiagnosticPlotKind::ResidualVsRowPlot,
+        DiagnosticPlotKind::HomoscedasticityPlot,
+        DiagnosticPlotKind::ResidualPlot,
+    ] {
+        let mut gs = linked_diag_graph("g-dose", &ds, &fit.id, kind);
+        gs.spec.x_axis.title = String::from("Dose (mg)");
+        let texts = plain_texts(&compile_graph(&gs, &doc)?);
+        assert!(!texts.iter().any(|t| t == "Dose (mg)"), "{kind:?} does not draw the dose on X: {texts:?}");
+        gs.spec.x_axis.title = String::from("My own title");
+        let texts = plain_texts(&compile_graph(&gs, &doc)?);
+        assert!(texts.iter().any(|t| t == "My own title"), "{kind:?} lost a title the user typed: {texts:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn linear_regression_residuals_can_be_drawn_against_the_predictor() -> TestResult {
+    let ds = xy_sheet("xy-lin");
+    let spec = AnalysisSpec::new(SheetId::new("fit-lin"), ds.id.clone(), AnalysisKind::LinearRegression(Default::default()))?;
+    let fit = execute_fit_analysis(&spec, &ds, &Default::default())?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit.clone())?;
+    let mut gs = linked_diag_graph("g-lin", &ds, &fit.id, DiagnosticPlotKind::ResidualPlot);
+    gs.spec.residual_x_axis = Some(curvebook_doc::ResidualPlotXAxis::Predictor);
+    let scene = compile_graph(&gs, &doc)?;
+    let (lo, hi) = scene.resolved_x_domain.expect("x domain");
+    // X runs from 1 to 6, the fitted values from about 2 to 12.
+    assert!(lo <= 1.0 && (6.0..9.0).contains(&hi), "residuals are not drawn against X: ({lo}, {hi})");
+    Ok(())
+}

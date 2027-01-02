@@ -482,13 +482,23 @@ pub(super) fn is_default_or_preset_dsl(src: &str) -> bool {
         || trimmed == PRESET_ODE_SRC
 }
 
-fn sync_dsl_draft_to_fit(spec: &curvebook_doc::AnalysisSpec, state: &mut FitModalEguiState, intents: &mut PendingUiIntents, clear_rules: bool) {
+/// Parameter rules and constraints that belong to one equation text.
+pub type DslRules = (Vec<curvebook_doc::ParameterRule>, Vec<curvebook_doc::RelationalConstraint>);
+
+/// Write the equation draft to the fit. `new_rules` replaces the parameter rules; `None` keeps them.
+fn sync_dsl_draft_to_fit(
+    spec: &curvebook_doc::AnalysisSpec,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+    new_rules: Option<DslRules>,
+) {
+    let clear_rules = new_rules.is_some();
     let compiled_params = super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft).ok().map(|c| c.param_names);
     edit_fit_draft(spec, intents, |fit| {
         fit.custom_dsl = Some(state.custom_equation_draft.clone());
-        if clear_rules {
-            fit.parameter_rules.clear();
-            fit.relational_constraints.clear();
+        if let Some((rules, constraints)) = new_rules {
+            fit.parameter_rules = rules;
+            fit.relational_constraints = constraints;
         }
         if clear_rules || compiled_params.is_some() {
             super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
@@ -597,9 +607,13 @@ pub(super) fn render_custom_dsl_editor(
     ]) {
         if !is_default_or_preset_dsl(&state.custom_equation_draft) && state.custom_equation_draft.trim() != preset_src.trim() {
             state.previous_dsl_draft_before_preset = Some(state.custom_equation_draft.clone());
+            state.previous_dsl_rules_before_preset = match &spec.kind {
+                curvebook_doc::AnalysisKind::NonlinearRegression(fit) => (fit.parameter_rules.clone(), fit.relational_constraints.clone()),
+                _ => DslRules::default(),
+            };
         }
         state.custom_equation_draft = String::from(preset_src);
-        sync_dsl_draft_to_fit(spec, state, intents, true);
+        sync_dsl_draft_to_fit(spec, state, intents, Some(DslRules::default()));
     }
 
     if state.previous_dsl_draft_before_preset.is_some() {
@@ -626,7 +640,8 @@ pub(super) fn render_custom_dsl_editor(
         });
         if restore_clicked && let Some(prev) = state.previous_dsl_draft_before_preset.take() {
             state.custom_equation_draft = prev;
-            sync_dsl_draft_to_fit(spec, state, intents, true);
+            let rules = std::mem::take(&mut state.previous_dsl_rules_before_preset);
+            sync_dsl_draft_to_fit(spec, state, intents, Some(rules));
         }
     }
 
@@ -669,7 +684,7 @@ pub(super) fn render_custom_dsl_editor(
         .inner;
     saved_scroll.restore(form.ui);
     if edit_resp.changed() {
-        sync_dsl_draft_to_fit(spec, state, intents, false);
+        sync_dsl_draft_to_fit(spec, state, intents, None);
     }
 
     // 3. Compile status line + surfaced non-fatal warnings
@@ -887,8 +902,15 @@ fn render_dsl_function_picker(
 
     if let Some(entry) = clicked_entry {
         state.dsl_selected_fn = Some(String::from(entry.id));
+        if matches!(entry.kind, DslInsertKind::OdeTemplate)
+            && !is_default_or_preset_dsl(&state.custom_equation_draft)
+            && state.custom_equation_draft.trim() != entry.insert.trim()
+            && let curvebook_doc::AnalysisKind::NonlinearRegression(fit) = &spec.kind
+        {
+            state.previous_dsl_rules_before_preset = (fit.parameter_rules.clone(), fit.relational_constraints.clone());
+        }
         apply_dsl_insert_entry(&mut state.custom_equation_draft, &mut state.previous_dsl_draft_before_preset, entry);
-        sync_dsl_draft_to_fit(spec, state, intents, false);
+        sync_dsl_draft_to_fit(spec, state, intents, None);
     }
 }
 

@@ -40,6 +40,7 @@ pub(crate) fn compile_multivariate_or_diagnostic_graph_with_typography(
             .push(ChartWarning::new("missing_source_sheet", format!("primary data sheet '{}' not found", graph.spec.primary_source_sheet_id)));
     }
 
+    let graph = &*diagnostics::without_inherited_x_title(graph, doc);
     match graph.spec.kind {
         GraphKind::MultipleVariables => multivariate::compile_multiple_variables(graph, doc, scene, typography),
         GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap) => diagnostics::compile_heatmap(graph, doc, scene, typography),

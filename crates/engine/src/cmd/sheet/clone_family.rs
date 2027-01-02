@@ -170,6 +170,9 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
+            if let Some(caption) = &mut copy.spec.caption {
+                caption.remap_sheet_ids(&BTreeMap::from([(id.clone(), new_id.clone())]));
+            }
             ctx.session.doc.add_graph_sheet(copy)?;
         }
         SheetSection::Layouts => {

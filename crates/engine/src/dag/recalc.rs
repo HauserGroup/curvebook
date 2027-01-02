@@ -843,11 +843,12 @@ fn stamp_recalculated_provenance(computed: &mut ResultSheet, target: &ResultShee
         computed.legacy_advisory_origin = None;
         return;
     }
+    // A result that is new, or was emptied by a failed run, holds nothing an older build computed.
     let had_prior_output = !(target.producer_revision.is_none()
         && target.legacy_advisory_origin.is_none()
         && target.tabs.is_empty()
         && target.scalars.is_empty()
-        && matches!(target.status, ResultStatus::Dirty));
+        && matches!(target.status, ResultStatus::Dirty | ResultStatus::Failed { .. }));
     computed.producer_revision = Some(crate::preflight_audit::current_producer_revision());
     computed.legacy_advisory_origin = if let Some(existing_origin) = target.legacy_advisory_origin.clone() {
         Some(existing_origin)

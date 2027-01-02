@@ -153,8 +153,8 @@ impl ResolvedSurvivalStatusCoding {
         Self { event, censored, treat_other_as, legacy_strict }
     }
 
-    /// Resolve effective status coding for a [`curvebook_doc::SurvivalTable`], honoring the table's
-    /// stored integer codes when the analysis spec uses defaults.
+    /// Resolve effective status coding for a [`curvebook_doc::SurvivalTable`]. Each code the analysis
+    /// leaves unset is the table's own stored code, whatever else the analysis sets (`CB-2121`).
     #[must_use]
     pub fn for_survival_table(
         table: &curvebook_doc::SurvivalTable,
@@ -163,18 +163,9 @@ impl ResolvedSurvivalStatusCoding {
     ) -> Self {
         let has_typed_override = status_codes.is_some_and(|sc| sc.event.is_some() || sc.censored.is_some());
         let use_table_defaults = !has_typed_override && treat_other_as == SurvivalOtherValuePolicy::Exclude;
-        if use_table_defaults {
-            Self {
-                event: SurvivalStatusCode::Number(table.event_code as f64),
-                censored: SurvivalStatusCode::Number(table.censored_code as f64),
-                treat_other_as,
-                legacy_strict: true,
-            }
-        } else {
-            let mut resolved = Self::from_spec(status_codes, treat_other_as);
-            resolved.legacy_strict = false;
-            resolved
-        }
+        let event = status_codes.and_then(|sc| sc.event.clone()).unwrap_or(SurvivalStatusCode::Number(table.event_code as f64));
+        let censored = status_codes.and_then(|sc| sc.censored.clone()).unwrap_or(SurvivalStatusCode::Number(table.censored_code as f64));
+        Self { event, censored, treat_other_as, legacy_strict: use_table_defaults }
     }
 
     /// Return `true` when either configured code matches text tokens.

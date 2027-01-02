@@ -392,6 +392,14 @@ mod tests {
             value_summary: String::from("1"),
         });
 
+        // CB-2120: a dense scatter layer's clip must follow the plot frame through crop and scale.
+        scene.raster_layers.push(crate::RasterLayer::new("dense", 0, 1, scene.plot_rect_pt, Some(scene.plot_rect_pt), 300));
+        for moved in [crop_scene_to_content(&scene, 4.0), scale_scene_uniformly_to_width_pt(&scene, 800.0)] {
+            assert_ne!(moved.plot_rect_pt, scene.plot_rect_pt);
+            assert_eq!(moved.raster_layers[0].clip, Some(moved.plot_rect_pt));
+        }
+        scene.raster_layers.clear();
+
         let ink = scene_ink_bounds_pt(&scene).expect("ink bounds");
         assert!(ink.width < 400.0 && ink.height < 300.0, "background must not inflate ink box: {ink:?}");
 

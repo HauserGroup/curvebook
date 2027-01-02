@@ -715,3 +715,26 @@ fn calculation_provenance_mixed_version_preservation_advisories_and_explicit_rec
     assert_eq!(failed_rs.producer_revision, None, "failed recalculation must clear producer_revision");
     assert!(failed_rs.scalars.is_empty(), "failed recalculation must clear scalar hooks");
 }
+
+/// `CB-2141`: a result that failed for lack of data and then runs again was computed by this build.
+#[test]
+fn a_result_refilled_after_a_failure_has_no_earlier_version_notice() {
+    use curvebook_engine::{assess_result_producer_provenance, current_producer_revision};
+    let mut s = create_three_group_column_session();
+    s.execute("stats.run", json!({ "sheet_id": "t", "source_sheet_id": "col3", "kind": "ordinary_anova" })).expect("anova");
+    let filled = s.document().data_sheet(&SheetId::new("col3")).expect("col3").clone();
+    let curvebook_doc::TableArchetype::Column(table) = &filled.archetype else { panic!("column table") };
+    let (rows, cols) = (table.data_sets[0].cells.len(), table.data_sets.len());
+    for blank in [true, false] {
+        for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
+            let value = if blank { None } else { table.data_sets[col].cells[row][0].active_number() };
+            s.execute("table.setCell", json!({ "sheet_id": "col3", "row": row, "col": col, "value": value })).expect("set cell");
+        }
+        s.execute("project.recalculate", json!({})).expect("recalculate");
+        let failed = matches!(s.document().result_sheet(&SheetId::new("t")).expect("t").status, curvebook_doc::ResultStatus::Failed { .. });
+        assert_eq!(failed, blank);
+    }
+    let result = s.document().result_sheet(&SheetId::new("t")).expect("t");
+    assert_eq!(result.producer_revision, Some(current_producer_revision()));
+    assert!(assess_result_producer_provenance(result).advisories.is_empty());
+}

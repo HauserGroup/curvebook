@@ -235,11 +235,19 @@ fn collect_targets_from_payload(payload: &serde_json::Value, sheets: &mut Vec<Sh
     }
 }
 
+/// File that belonged to a document before a command replaced the whole document.
+#[derive(Debug, Clone)]
+pub(crate) struct ReplacedFile {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) fingerprint: Option<FileFingerprint>,
+}
+
 #[derive(Debug, Clone)]
 struct UndoEntryInner {
     payload: UndoPayload,
-    file_path: Option<PathBuf>,
-    file_fingerprint: Option<FileFingerprint>,
+    /// Set only when the step opened or created another document. Undoing any other step keeps the
+    /// current file: the project may have been saved under a new name since the edit.
+    replaced_file: Option<ReplacedFile>,
     cell_slots: usize,
     checkpoint_bytes: usize,
     cp_verified: bool,
@@ -249,7 +257,7 @@ struct UndoEntryInner {
 impl PartialEq for UndoEntryInner {
     fn eq(&self, other: &Self) -> bool {
         self.payload == other.payload
-            && self.file_path == other.file_path
+            && self.replaced_file.as_ref().map(|f| &f.path) == other.replaced_file.as_ref().map(|f| &f.path)
             && self.cell_slots == other.cell_slots
             && self.checkpoint_bytes == other.checkpoint_bytes
             && self.metadata == other.metadata
@@ -260,20 +268,13 @@ impl PartialEq for UndoEntryInner {
 pub(crate) struct UndoEntry(Arc<UndoEntryInner>);
 
 impl UndoEntry {
-    pub(crate) fn from_snapshot(
-        doc: ProjectDocument,
-        file_path: Option<PathBuf>,
-        file_fingerprint: Option<FileFingerprint>,
-        cp_verified: bool,
-        metadata: UndoMetadata,
-    ) -> Self {
-        Self::from_snapshot_with_omitted(doc, file_path, file_fingerprint, cp_verified, false, false, metadata)
+    pub(crate) fn from_snapshot(doc: ProjectDocument, replaced_file: Option<ReplacedFile>, cp_verified: bool, metadata: UndoMetadata) -> Self {
+        Self::from_snapshot_with_omitted(doc, replaced_file, cp_verified, false, false, metadata)
     }
 
     pub(crate) fn from_snapshot_with_omitted(
         doc: ProjectDocument,
-        file_path: Option<PathBuf>,
-        file_fingerprint: Option<FileFingerprint>,
+        replaced_file: Option<ReplacedFile>,
         cp_verified: bool,
         omit_checkpoints: bool,
         omit_image_assets: bool,
@@ -283,8 +284,7 @@ impl UndoEntry {
         let checkpoint_bytes = document_checkpoint_bytes(&doc);
         Self(Arc::new(UndoEntryInner {
             payload: UndoPayload::Snapshot(Box::new(UndoSnapshot { doc, omit_checkpoints, omit_image_assets })),
-            file_path,
-            file_fingerprint,
+            replaced_file,
             cell_slots,
             checkpoint_bytes,
             cp_verified,
@@ -292,18 +292,10 @@ impl UndoEntry {
         }))
     }
 
-    pub(crate) fn from_cell_delta(
-        delta: SingleCellDelta,
-        file_path: Option<PathBuf>,
-        file_fingerprint: Option<FileFingerprint>,
-        checkpoint_bytes: usize,
-        cp_verified: bool,
-        metadata: UndoMetadata,
-    ) -> Self {
+    pub(crate) fn from_cell_delta(delta: SingleCellDelta, checkpoint_bytes: usize, cp_verified: bool, metadata: UndoMetadata) -> Self {
         Self(Arc::new(UndoEntryInner {
             payload: UndoPayload::CellDelta(delta),
-            file_path,
-            file_fingerprint,
+            replaced_file: None,
             cell_slots: 1,
             checkpoint_bytes,
             cp_verified,
@@ -337,11 +329,6 @@ impl UndoEntry {
         match inner.payload {
             UndoPayload::Snapshot(snap) => {
                 let UndoSnapshot { doc: prev_doc, omit_checkpoints, omit_image_assets } = *snap;
-                let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
-                    (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
-                    (None, None) => true,
-                    _ => false,
-                };
                 let kept_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut doc.checkpoints));
                 let kept_image_assets = omit_image_assets.then(|| std::mem::take(&mut doc.image_assets));
                 let current_doc = std::mem::replace(doc, prev_doc);
@@ -351,13 +338,20 @@ impl UndoEntry {
                 if let Some(assets) = kept_image_assets {
                     doc.image_assets = assets;
                 }
-                let current_path = std::mem::replace(file_path, inner.file_path);
-                let current_fp = if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint) };
+                let replaced_file = inner.replaced_file.map(|previous| {
+                    let same_path = match (file_path.as_deref(), previous.path.as_deref()) {
+                        (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    let path = std::mem::replace(file_path, previous.path);
+                    let fingerprint = if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, previous.fingerprint) };
+                    ReplacedFile { path, fingerprint }
+                });
                 Ok((
                     Self::from_snapshot_with_omitted(
                         current_doc,
-                        current_path,
-                        current_fp,
+                        replaced_file,
                         current_cp_verified,
                         omit_checkpoints,
                         omit_image_assets,
@@ -402,29 +396,11 @@ impl UndoEntry {
                 }
                 std::mem::swap(&mut doc.active_sheet_id, &mut delta.active_sheet_id);
                 std::mem::swap(&mut doc.family_anchor_sheet_id, &mut delta.family_anchor_sheet_id);
-                let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
-                    (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
-                    (None, None) => true,
-                    _ => false,
-                };
-                let current_path = std::mem::replace(file_path, inner.file_path.take());
-                let current_fp =
-                    if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint.take()) };
-                inner.file_path = current_path;
-                inner.file_fingerprint = current_fp;
                 let prev_cp_verified = inner.cp_verified;
                 inner.cp_verified = current_cp_verified;
                 Ok((Self(Arc::new(inner)), prev_cp_verified))
             }
         }
-    }
-
-    /// Refresh retained file path/fingerprint metadata on an undo entry produced by a background
-    /// worker when the live session was saved concurrently (`CB-1369`).
-    pub(crate) fn sync_file_metadata(&mut self, file_path: &Option<PathBuf>, file_fingerprint: &Option<FileFingerprint>) {
-        let inner = Arc::make_mut(&mut self.0);
-        inner.file_path.clone_from(file_path);
-        inner.file_fingerprint.clone_from(file_fingerprint);
     }
 }
 
@@ -625,8 +601,6 @@ mod tests {
                 active_sheet_id: None,
                 family_anchor_sheet_id: None,
             },
-            None,
-            None,
             0,
             false,
             UndoMetadata {

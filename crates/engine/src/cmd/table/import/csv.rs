@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
 use super::super::convert::{
-    PreselectedCells, SourceRemapMeta, remap_dependents_after_replace_import, remap_dependents_on_append_columns,
+    PreselectedCells, SourceRemapMeta, carry_study_design_after_replace, remap_dependents_after_replace_import, remap_dependents_on_append_columns,
     validate_outbound_links_before_replace_import,
 };
 use super::super::{
@@ -354,11 +354,6 @@ fn import_replace_linked_csv(
     let archetype = empty_archetype_for_linked_replace(kind, *subcolumn_mode)?;
     let mut imported = DataSheet::new(id.clone(), title, archetype)?;
     imported.info_sheet_id = info_id.cloned();
-    if let Some(mut sd) = doc.data_sheet(id).and_then(|ds| ds.study_design.clone()) {
-        let new_cols = imported.archetype.column_count();
-        sd.map_columns(|c| (c < new_cols).then_some(c));
-        imported.study_design = Some(sd);
-    }
 
     let mut source = LinkSource::ExternalDelimitedFile {
         path: path.to_owned(),
@@ -405,6 +400,7 @@ fn import_replace_linked_csv(
     let previous_ds = doc.data_sheet(id).cloned();
     if let Some(before) = previous_ds.as_ref() {
         validate_outbound_links_before_replace_import(doc, id, before, &imported)?;
+        carry_study_design_after_replace(before, &mut imported);
     }
     if let (Some(iid), Some(updated_info)) = (info_id, info_copy)
         && let Some(slot) = doc.info_sheet_mut(iid)
@@ -500,10 +496,8 @@ pub(super) fn import_into_existing_sheet(
             imported.info_sheet_id = info_id;
             None
         };
-        if let Some(mut sd) = previous_ds.as_ref().and_then(|ds| ds.study_design.clone()) {
-            let new_cols = imported.archetype.column_count();
-            sd.map_columns(|c| (c < new_cols).then_some(c));
-            imported.study_design = Some(sd);
+        if let Some(before) = previous_ds.as_ref() {
+            carry_study_design_after_replace(before, &mut imported);
         }
         let after_for_remap = previous_ds.is_some().then(|| imported.clone());
         if let Some(slot) = doc.data_sheet_mut(id) {

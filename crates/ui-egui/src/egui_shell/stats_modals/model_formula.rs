@@ -419,6 +419,7 @@ pub(super) fn render_stat_mv_data_tab(
                             mv_status_column: sc,
                             mv_group_column: gc,
                             mv_group_columns: gcs,
+                            reference_group,
                             ..
                         }) = &mut next.kind
                         {
@@ -470,7 +471,8 @@ pub(super) fn render_stat_mv_data_tab(
                                 }
                             }
                             if *gc != prev_group.0 || *gcs != prev_group.1 {
-                                // The control and pairs were levels of the previous cohort column(s).
+                                // The reference, control and pairs were levels of the previous cohort column(s).
+                                *reference_group = None;
                                 super::reset_level_numbers(multiplicity);
                                 next.level_numbering.clear();
                             }
@@ -564,6 +566,7 @@ pub(super) fn render_survival_design(
                     spec,
                     status_codes: status_codes.as_ref(),
                     treat_other_as: *treat_other_as,
+                    table_codes: survival_table_codes(doc, spec),
                 },
                 intents,
             );
@@ -717,6 +720,7 @@ pub(super) fn render_survival_design(
                     spec,
                     status_codes: status_codes.as_ref(),
                     treat_other_as: *treat_other_as,
+                    table_codes: survival_table_codes(doc, spec),
                 },
                 intents,
             );
@@ -825,6 +829,16 @@ struct SurvivalStatusCoding<'a> {
     spec: &'a AnalysisSpec,
     status_codes: Option<&'a SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
+    /// Event and censored codes used for a field left blank.
+    table_codes: (i64, i64),
+}
+
+/// Codes that apply when the analysis sets none: the survival table's own, else 1 and 0.
+fn survival_table_codes(doc: &ProjectDocument, spec: &AnalysisSpec) -> (i64, i64) {
+    match spec.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).map(|ds| &ds.archetype) {
+        Some(TableArchetype::Survival(t)) => (t.event_code, t.censored_code),
+        _ => (1, 0),
+    }
 }
 
 struct SurvivalCodeInputSpec<'a> {
@@ -884,7 +898,9 @@ fn render_survival_status_coding(
     coding: &SurvivalStatusCoding<'_>,
     intents: &mut PendingUiIntents,
 ) {
-    let SurvivalStatusCoding { locale_preset, spec, status_codes, treat_other_as } = *coding;
+    let SurvivalStatusCoding { locale_preset, spec, status_codes, treat_other_as, table_codes } = *coding;
+    let (event_hint, censored_hint) = (table_codes.0.to_string(), table_codes.1.to_string());
+    let (table_event, table_censored) = (table_codes.0 as f64, table_codes.1 as f64);
     let locale = form.tokens.locale;
     form.section_title_with_tooltip(tr(locale, "stat_params.surv.status_coding_title"), tr(locale, "stat_params.surv.status_coding_tooltip"));
     let mut next_event: Option<Option<SurvivalStatusCode>> = None;
@@ -898,7 +914,7 @@ fn render_survival_status_coding(
                 salt: ("surv_event_code", spec.id.as_str()),
                 widget_id: "edit.surv.event_code",
                 label: tr(locale, "stat_params.surv.event_code"),
-                hint: "1",
+                hint: &event_hint,
                 typed: status_codes.and_then(|sc| sc.event.as_ref()),
             },
         );
@@ -910,18 +926,18 @@ fn render_survival_status_coding(
                 salt: ("surv_censored_code", spec.id.as_str()),
                 widget_id: "edit.surv.censored_code",
                 label: tr(locale, "stat_params.surv.censored_code"),
-                hint: "0",
+                hint: &censored_hint,
                 typed: status_codes.and_then(|sc| sc.censored.as_ref()),
             },
         );
     });
     let eff_ev = match &next_event {
-        Some(typ) => typ.clone().unwrap_or(SurvivalStatusCode::Number(1.0)),
-        None => SurvivalStatusCodes::effective_event(status_codes),
+        Some(typ) => typ.clone().unwrap_or(SurvivalStatusCode::Number(table_event)),
+        None => status_codes.and_then(|sc| sc.event.clone()).unwrap_or(SurvivalStatusCode::Number(table_event)),
     };
     let eff_cen = match &next_censored {
-        Some(typ) => typ.clone().unwrap_or(SurvivalStatusCode::Number(0.0)),
-        None => SurvivalStatusCodes::effective_censored(status_codes),
+        Some(typ) => typ.clone().unwrap_or(SurvivalStatusCode::Number(table_censored)),
+        None => status_codes.and_then(|sc| sc.censored.clone()).unwrap_or(SurvivalStatusCode::Number(table_censored)),
     };
     if eff_ev.conflicts_with(&eff_cen) {
         state.numeric_field_errors.insert(String::from("edit.surv.code_conflict"), String::from(tr(locale, "stat_params.surv.codes_must_differ")));

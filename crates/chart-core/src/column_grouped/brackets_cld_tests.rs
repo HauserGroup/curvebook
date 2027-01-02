@@ -441,3 +441,98 @@ fn cld_caption_on_252pt_figure_stays_at_least_5pt() {
     assert!(!caption_fonts.is_empty(), "expected rendered CLD caption");
     assert!(caption_fonts.iter().all(|&pt| pt >= 5.0), "CLD caption font must be >= 5.0 pt on 252 pt figure: {caption_fonts:?}");
 }
+
+#[test]
+fn horizontal_pairwise_brackets_stay_distinct_and_ordered_when_crowded() {
+    use curvebook_doc::CartesianOrientation;
+
+    let mut doc = ProjectDocument::new("Horizontal Crowded Brackets").expect("doc");
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 4, 4).expect("column table");
+    let names = ["Vehicle", "Low", "Mid", "High"];
+    let vals = [[10.0, 11.0, 9.0, 10.5], [18.0, 19.0, 17.5, 18.5], [28.0, 29.0, 27.0, 28.5], [38.0, 39.0, 37.5, 38.5]];
+    for c in 0..4 {
+        tbl.data_sets[c].title = names[c].to_owned();
+        for r in 0..4 {
+            tbl.data_sets[c].cells[r][0] = Cell::number(vals[c][r]);
+        }
+    }
+    let ds_id = SheetId::new("d-horiz-crowd");
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Crowded", TableArchetype::Column(tbl)).expect("ds")).expect("add ds");
+
+    let rs_id = SheetId::new("r-horiz-crowd");
+    let mut rs =
+        ResultSheet::new(AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec"))
+            .expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    let pairs = [(0, 1), (1, 2), (0, 2), (0, 3)];
+    for &(a, b) in &pairs {
+        rs.pairwise_comparisons.push(PairwiseComparisonRecord {
+            group_a: a,
+            group_b: b,
+            label_a: names[a].to_owned(),
+            label_b: names[b].to_owned(),
+            raw_p_or_q: 0.0012,
+            significant: true,
+            is_fdr_q: false,
+            estimate_diff: Some(10.0),
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
+        });
+    }
+    doc.add_result_sheet(rs).expect("add rs");
+
+    let ds = doc.data_sheet(&ds_id).expect("ds");
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-horiz-crowd", ds).expect("graph");
+    graph.spec.orientation = CartesianOrientation::Horizontal;
+    graph.spec.figure_style = FigureStyle::unified_v1();
+    graph.spec.canvas_size_pt = SizePt::new(240.0, 180.0);
+    for &(a, b) in &pairs {
+        graph.spec.comparisons.push(PairwiseBracketSpec {
+            result_sheet_id: rs_id.clone(),
+            group_a: a,
+            group_b: b,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::NumericPOrQ,
+            hide_if_non_significant: false,
+            stroke_width_pt: 0.0, // design-token-exempt: unit test fixture
+            font_size_pt: 0.0,    // design-token-exempt: unit test fixture
+            bracket_step_pt: None,
+            cells: None,
+        });
+    }
+
+    let scene = compile_graph(&graph, &doc).expect("compile");
+
+    // Extract horizontal square brackets: (bar_x, y_lo, y_hi)
+    let mut bars: Vec<(f64, f64, f64)> = Vec::new();
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } = prim
+            && path.commands.len() == 4
+            && let (PathCmd::MoveTo(p0), PathCmd::LineTo(p1), PathCmd::LineTo(p2), PathCmd::LineTo(p3)) =
+                (&path.commands[0], &path.commands[1], &path.commands[2], &path.commands[3])
+            && (p1.x - p2.x).abs() < 1e-6
+            && p1.x > p0.x + 1.0
+            && p2.x > p3.x + 1.0
+        {
+            bars.push((p1.x, p1.y.min(p2.y), p1.y.max(p2.y)));
+        }
+    }
+    assert_eq!(bars.len(), pairs.len(), "expected {} horizontal brackets, got {bars:?}", pairs.len());
+
+    // Overlapping brackets must never collapse onto the same vertical line.
+    for i in 0..bars.len() {
+        for j in (i + 1)..bars.len() {
+            let (xi, y_lo_i, y_hi_i) = bars[i];
+            let (xj, y_lo_j, y_hi_j) = bars[j];
+            let y_overlaps = y_hi_i >= y_lo_j - 2.0 && y_lo_i <= y_hi_j + 2.0;
+            if y_overlaps {
+                assert!(
+                    (xi - xj).abs() > 1.0,
+                    "overlapping horizontal brackets {i} (x={xi:.2}, y=[{y_lo_i:.2},{y_hi_i:.2}]) and {j} (x={xj:.2}, y=[{y_lo_j:.2},{y_hi_j:.2}]) must not collapse onto one line"
+                );
+            }
+        }
+    }
+}

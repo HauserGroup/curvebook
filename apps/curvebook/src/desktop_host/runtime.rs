@@ -1262,7 +1262,14 @@ impl DesktopHostRuntime {
 
         for id in ordered {
             self.persist_window_preferences(id);
-            let outcome = self.handle_window_close_requested(id, false)?;
+            let outcome = match self.handle_window_close_requested(id, false) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    // Bring the window that could not close to the front: the error is about that one.
+                    let _ = self.focus_window(id);
+                    return Err(err);
+                }
+            };
             if matches!(outcome.close_disposition, Some(CloseDisposition::PromptUnsaved { .. })) {
                 return Ok(outcome);
             }

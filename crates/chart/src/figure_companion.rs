@@ -7,11 +7,11 @@
 
 use std::fmt::Write as _;
 
-use curvebook_doc::{CaptionBindingTarget, CaptionSpanKind, CaptionSpanReviewState, GraphSheet, ProjectDocument};
+use curvebook_doc::{BracketLabelMode, CaptionBindingTarget, CaptionSpanKind, CaptionSpanReviewState, GraphSheet, ProjectDocument};
 use curvebook_math::format_exact_float;
 use serde::{Deserialize, Serialize};
 
-use crate::{ChartScene, ExactPointValue, FigureDescription, SignedSeriesGap, omission_reason_label};
+use crate::{ChartScene, ExactPointValue, FigureCaptionFacts, FigureDescription, SignedSeriesGap, omission_reason_label};
 
 /// Portable accessible companion bound to a single figure revision (`R38.14`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,38 +44,21 @@ impl FigureCompanion {
     pub fn build(graph: &GraphSheet, scene: &ChartScene, doc: &ProjectDocument, revision: u64) -> Self {
         let desc = FigureDescription::from_graph(graph, scene, doc);
         let mut caption_parts = Vec::new();
-        if !desc.caption.trim().is_empty() {
-            caption_parts.push(desc.caption.clone());
+        let caption = edited_caption(graph, scene, doc).unwrap_or(desc.caption);
+        if !caption.trim().is_empty() {
+            caption_parts.push(caption);
         }
-        // Append comparison-subset disclosure (`R38.13`) when present on the compiled scene.
-        let primary_res = graph
-            .spec
-            .comparisons
-            .iter()
-            .find(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)))
-            .and_then(|b| doc.result_sheet(&b.result_sheet_id));
-        let any_live_ref = graph.spec.comparisons.iter().any(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
-        let shown_live = count_displayed_live_brackets(graph, doc);
-        if any_live_ref {
-            let rule = graph
-                .spec
-                .comparison_selection_rule
-                .as_deref()
-                .or_else(|| graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only"));
-            let disclosure = crate::column_grouped::describe_comparison_family_disclosure(shown_live, primary_res, rule);
-            if let Some(lbl) = disclosure.label
-                && !caption_parts.iter().any(|p| p.contains(&lbl))
-            {
-                caption_parts.push(format!("{lbl}."));
-            }
+        // Repeat the comparison-subset disclosure (`R38.13`) the figure itself shows.
+        let disclosure = scene.comparison_disclosure.clone().or_else(|| undrawn_comparison_disclosure(graph, doc));
+        if let Some(lbl) = disclosure
+            && !caption_parts.iter().any(|p| p.contains(&lbl))
+        {
+            caption_parts.push(format!("{lbl}."));
         }
         let caption = if caption_parts.is_empty() { graph.title.clone() } else { caption_parts.join(" ") };
         let standalone_labels_restored = caption_lost_required_fact(graph, &caption);
 
         let mut description = desc.overview;
-        if let Some(reason) = desc.empty_view_reason {
-            let _ = write!(description, " {reason}");
-        }
         if !desc.signed_comparisons.is_empty() {
             let first_gaps: Vec<String> = desc
                 .signed_comparisons
@@ -135,7 +118,7 @@ impl FigureCompanion {
                 let xs = v.x.map(format_exact_float).unwrap_or_default();
                 let ys = v.y.map(format_exact_float).unwrap_or_default();
                 let om = v.omission_reason.map(omission_reason_label).unwrap_or("");
-                let _ = writeln!(out, "{}\t{}\t{xs}\t{ys}\t{}\t{}\t{om}", v.series_label, v.row_index, v.excluded, v.visible);
+                let _ = writeln!(out, "{}\t{}\t{xs}\t{ys}\t{}\t{}\t{om}", v.series_label, v.row_index + 1, v.excluded, v.visible);
             }
         }
         out
@@ -148,7 +131,7 @@ fn count_displayed_live_brackets(graph: &GraphSheet, doc: &ProjectDocument) -> u
         .comparisons
         .iter()
         .filter(|b| {
-            if matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)) {
+            if matches!(b.label_mode, BracketLabelMode::Custom(_)) {
                 return false;
             }
             let res_opt = doc.result_sheet(&b.result_sheet_id);
@@ -170,6 +153,49 @@ fn count_displayed_live_brackets(graph: &GraphSheet, doc: &ProjectDocument) -> u
             true
         })
         .count()
+}
+
+/// Comparison disclosure for figure families that store comparisons without drawing the badge.
+fn undrawn_comparison_disclosure(graph: &GraphSheet, doc: &ProjectDocument) -> Option<String> {
+    let any_live_ref = graph.spec.comparisons.iter().any(|b| !matches!(b.label_mode, BracketLabelMode::Custom(_)));
+    if !any_live_ref {
+        return None;
+    }
+    let source = graph
+        .spec
+        .comparisons
+        .iter()
+        .find(|b| !matches!(b.label_mode, BracketLabelMode::Custom(_)))
+        .and_then(|b| doc.result_sheet(&b.result_sheet_id));
+    let rule = graph
+        .spec
+        .comparison_selection_rule
+        .as_deref()
+        .or_else(|| graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only"));
+    let shown = count_displayed_live_brackets(graph, doc);
+    crate::column_grouped::describe_comparison_family_disclosure(shown, source, rule).label
+}
+
+/// Caption as the author edited it, with linked facts at their current values, or `None` when the
+/// caption is automatic. Required facts the edited caption no longer mentions are added at the end.
+fn edited_caption(graph: &GraphSheet, scene: &ChartScene, doc: &ProjectDocument) -> Option<String> {
+    let edited = graph.spec.caption.as_ref().filter(|c| !c.auto_generated && !c.spans.is_empty())?;
+    let facts = FigureCaptionFacts::resolve(graph, scene, doc);
+    let keyed = facts.keyed_clauses(graph);
+    let mut caption = edited.render_with_resolver(&|key, binding| {
+        // A fact that no longer exists is left out, and a count is never given to another group.
+        let Some(live) = keyed.iter().find(|k| k.key == key) else { return Some(String::new()) };
+        match (binding, live.group) {
+            (CaptionBindingTarget::Group { expected_label: Some(expected), .. }, Some((_, g))) if *expected != g.label => {
+                Some(String::from("[source removed]"))
+            }
+            _ => Some(live.rendered_english.clone()),
+        }
+    });
+    for k in keyed.iter().filter(|k| k.required_qualification && !edited.spans.iter().any(|s| s.clause_key() == Some(k.key.as_str()))) {
+        let _ = write!(caption, " {}", k.rendered_english);
+    }
+    Some(caption.trim().to_owned())
 }
 
 /// Returns `true` when `graph`'s editable caption lost a required fact (poisoned `Broken` live

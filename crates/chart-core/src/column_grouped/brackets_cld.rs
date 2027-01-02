@@ -11,7 +11,7 @@ use curvebook_palette::Rgba8;
 use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet, format_cld_caption};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt_with_typography};
 
-use super::bracket_geometry::{bracket_leg_height, emit_bracket_geometry_with_leg_len, emit_horizontal_bracket_geometry, nominal_bracket_leg_len};
+use super::bracket_geometry::{bracket_leg_height, emit_bracket_geometry_with_leg_len, nominal_bracket_leg_len, render_horizontal_pairwise_brackets};
 use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values, row_display_label};
 use crate::scene::{ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use crate::xy::{compute_central_tendency, expand_doc_text, primary_info_sheet_id};
@@ -649,43 +649,6 @@ pub(super) fn render_cld_labels_oriented(
                 }
             }
         }
-    }
-}
-
-fn render_horizontal_pairwise_brackets(
-    scene: &mut ChartScene,
-    bounds: &[RenderedSlotBound],
-    resolved: Vec<ResolvedBracket>,
-    max_bar_x: f64,
-    typography: &ExportTypography,
-) {
-    let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
-    for br in resolved {
-        let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
-        let data_right_x = bounds
-            .iter()
-            .filter(|b| b.cat_pt >= br.x_lo - 1.0 && b.cat_pt <= br.x_hi + 1.0)
-            .map(|b| b.val_ext_pt)
-            .fold(scene.plot_rect_pt.x, f64::max);
-        let label_w = metrics.width_pt.max(br.font_size_pt);
-        let min_step = br.step_pt.max(label_w + 8.0);
-        let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
-        for &(p0, p1, p_right) in &placed {
-            if p1 >= br.x_lo - 2.0 && p0 <= br.x_hi + 2.0 {
-                bar_x = bar_x.max(p_right + min_step);
-            }
-        }
-        bar_x = crate::clamp_f64_safe(bar_x, scene.plot_rect_pt.x + 8.0, (max_bar_x - label_w).max(scene.plot_rect_pt.x + 8.0));
-        emit_horizontal_bracket_geometry(&mut scene.primitives, &br, bar_x);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: br.label,
-            anchor_pt: PointPt::new(bar_x + 4.0, 0.5 * (br.x_lo + br.x_hi) + br.font_size_pt * 0.35),
-            anchor: TextAnchor::Start,
-            font_size_pt: br.font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-        placed.push((br.x_lo, br.x_hi, bar_x + label_w + 4.0));
     }
 }
 

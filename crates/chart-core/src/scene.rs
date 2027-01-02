@@ -721,6 +721,10 @@ pub struct ChartScene {
     /// User-typed custom bracket labels (`BracketLabelMode::Custom`) rendered in this scene (`F4.6`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_bracket_labels: Vec<String>,
+    /// Comparison-family disclosure for the brackets actually drawn, so captions repeat the badge
+    /// instead of counting brackets again (in-memory only).
+    #[serde(skip)]
+    pub comparison_disclosure: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct_labels: Vec<DirectLabelMeta>,
     /// In-memory primitive ranges per rendered graph annotation (never serialized; primitives are
@@ -789,6 +793,7 @@ impl ChartScene {
             resolved_x_domain: None,
             resolved_y_domain: None,
             custom_bracket_labels: Vec::new(),
+            comparison_disclosure: None,
             direct_labels: Vec::new(),
             annotation_spans: Vec::new(),
             legend_entries: Vec::new(),

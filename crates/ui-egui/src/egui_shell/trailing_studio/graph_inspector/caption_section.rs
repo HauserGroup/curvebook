@@ -4,11 +4,12 @@
 //! `Removed placeholder`) and review status (`Needs review`, `Dismissed`, `Source missing`) with
 //! explicit AccessKit labels so screen readers announce provenance on focus.
 
-use curvebook_chart::{CaptionClause, FigureCaptionFacts, compile_graph, render_clause_english};
-use curvebook_doc::{CaptionBindingTarget, CaptionSpan, CaptionSpanKind, CaptionSpanReviewState, GraphSheet, ProjectDocument};
+use curvebook_chart::{FigureCaptionFacts, compile_graph};
+use curvebook_doc::{CaptionBindingTarget, CaptionSpan, CaptionSpanKind, CaptionSpanReviewState, GraphSheet, ProjectDocument, SheetId};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+use crate::UiApp;
 use crate::egui_shell::trailing_studio::TrailingStudioContext;
 use crate::egui_shell::trailing_studio::helpers::{StudioButtonSpec, studio_full_button, studio_subheader_with_tooltip};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ui_kit, widgets};
@@ -60,6 +61,13 @@ fn humanize_clause_key(clause_key: &str, binding: Option<&CaptionBindingTarget>)
         if let Some(label) = rest.strip_suffix(":excluded") {
             return format!("Excluded marks for {label}");
         }
+        // Series that share a title carry a trailing ` (2)` after the layer.
+        if let Some((label, copy)) = rest.rsplit_once(":active ") {
+            return format!("Visible points for {label} {copy}");
+        }
+        if let Some((label, copy)) = rest.rsplit_once(":excluded ") {
+            return format!("Excluded marks for {label} {copy}");
+        }
         return format!("Visible points for {rest}");
     }
     if clause_key.starts_with("reconciliation:") {
@@ -77,60 +85,25 @@ fn humanize_clause_key(clause_key: &str, binding: Option<&CaptionBindingTarget>)
 fn live_linked_clause_values(doc: &ProjectDocument, gs: &GraphSheet) -> Option<BTreeMap<String, String>> {
     let scene = compile_graph(gs, doc).ok()?;
     let facts = FigureCaptionFacts::resolve(gs, &scene, doc);
-    let primary_id = gs.spec.primary_source_sheet_id.as_str();
-    let mut map = BTreeMap::new();
-    for clause in &facts.clauses {
-        match clause {
-            CaptionClause::FigureTitle { .. } => {
-                map.insert(String::from("figure_title"), render_clause_english(clause));
-            }
-            CaptionClause::AxisScaleNotice { axis, .. } => {
-                map.insert(format!("axis_scale:{axis}"), render_clause_english(clause));
-            }
-            CaptionClause::UnitUnknown { axis } => {
-                map.insert(format!("unit_unknown:{axis}"), render_clause_english(clause));
-            }
-            CaptionClause::GroupCounts { groups, .. } => {
-                for (idx, g) in groups.iter().enumerate() {
-                    map.insert(format!("group_count:{idx}"), format!("{} (n = {})", g.label, g.count));
-                }
-            }
-            CaptionClause::SelectionRule { .. } => {
-                map.insert(format!("selection_rule:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::ExecutedAdjustment { .. } => {
-                map.insert(format!("adjustment:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::Normalization(prov) => {
-                if !matches!(prov, curvebook_chart::NormalizationProvenance::None) {
-                    map.insert(format!("normalization:{primary_id}"), render_clause_english(clause));
-                }
-            }
-            CaptionClause::FitMembership { result_sheet_id, .. } => {
-                map.insert(format!("fit_membership:{result_sheet_id}"), render_clause_english(clause));
-            }
-            CaptionClause::StaleResultNotice { result_sheet_id, .. } => {
-                map.insert(format!("stale_notice:{result_sheet_id}"), render_clause_english(clause));
-            }
-            CaptionClause::DisplayAccounting { series_label, layer, .. } => {
-                let lk = match layer {
-                    curvebook_chart::DisplayLayerKind::ActivePoints => "active",
-                    curvebook_chart::DisplayLayerKind::ExcludedPoints => "excluded",
-                };
-                map.insert(format!("display_accounting:{series_label}:{lk}"), render_clause_english(clause));
-            }
-            CaptionClause::OmissionReconciliation { .. } => {
-                map.insert(format!("reconciliation:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::DispersionRule { .. } => {
-                map.insert(format!("dispersion_rule:{primary_id}"), render_clause_english(clause));
-            }
-            CaptionClause::NestedSummary { .. } => {
-                map.insert(format!("nested_summary:{primary_id}"), render_clause_english(clause));
-            }
+    Some(facts.keyed_clauses(gs).into_iter().map(|keyed| (keyed.key, keyed.rendered_english)).collect())
+}
+
+/// Current text of the linked caption entries. Compiling the graph is too slow to repeat every frame,
+/// so the text is kept until the document changes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LiveCaptionCache {
+    key: Option<(SheetId, u64)>,
+    values: Option<BTreeMap<String, String>>,
+}
+
+impl LiveCaptionCache {
+    fn values(&mut self, mutation_seq: u64, doc: &ProjectDocument, gs: &GraphSheet) -> Option<&BTreeMap<String, String>> {
+        if !self.key.as_ref().is_some_and(|(id, seq)| *id == gs.id && *seq == mutation_seq) {
+            self.key = Some((gs.id.clone(), mutation_seq));
+            self.values = live_linked_clause_values(doc, gs);
         }
+        self.values.as_ref()
     }
-    Some(map)
 }
 
 /// Localize a generated `LinkedClause` via the `caption.*` catalog templates without ever
@@ -194,8 +167,9 @@ fn ownership_badge(locale: &str, span: &CaptionSpan, linked_is_stale: bool) -> (
 /// Render the Live Caption section inside the Graph Inspector `Annotations` tab.
 pub(super) fn render_live_caption_section(
     ui: &mut egui::Ui,
-    doc: &ProjectDocument,
+    app: &UiApp,
     gs: &GraphSheet,
+    cache: &mut LiveCaptionCache,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -230,7 +204,7 @@ pub(super) fn render_live_caption_section(
         widgets::dim_name(ui, tr(locale, "caption_editor.automatic_hint"));
     }
 
-    let live_values = live_linked_clause_values(doc, gs);
+    let live_values = cache.values(app.mutation_seq(), app.document(), gs);
 
     for (idx, span) in caption.spans.iter().enumerate() {
         let linked_is_stale = match &span.kind {
@@ -239,7 +213,7 @@ pub(super) fn render_live_caption_section(
                     false
                 } else if last_value.is_none() {
                     true
-                } else if let Some(live_map) = &live_values {
+                } else if let Some(live_map) = live_values {
                     match live_map.get(clause_key.as_str()) {
                         Some(live_text) => last_value.as_deref() != Some(live_text.as_str()),
                         None => true,
@@ -258,7 +232,7 @@ pub(super) fn render_live_caption_section(
                     format!("[{badge}] {plain_name}: {}", tr(locale, "caption_editor.badge.source_missing"))
                 } else if last_value.is_none() {
                     format!("[{badge}] {plain_name} ({})", tr(locale, "caption_editor.label.withheld"))
-                } else if let Some(live_text) = live_values.as_ref().and_then(|m| m.get(clause_key.as_str()))
+                } else if let Some(live_text) = live_values.and_then(|m| m.get(clause_key.as_str()))
                     && linked_is_stale
                 {
                     let localized = render_localized_linked_clause(locale, clause_key, Some(live_text.as_str()));
@@ -504,5 +478,31 @@ pub(super) fn render_live_caption_section(
         .with_command_id(Some("graph.editCaption")),
     ) {
         intents.push_engine("graph.editCaption", json!({ "sheet_id": gs.id.as_str(), "action": "reset" }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LiveCaptionCache;
+    use crate::UiApp;
+    use curvebook_doc::SheetId;
+    use serde_json::json;
+
+    /// `CB-2144`: the graph is compiled once per document change, not on every frame.
+    #[test]
+    fn live_caption_text_is_computed_once_per_document_change() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 1, "rows": 3, "auto_graph": false })).expect("d");
+        app.execute_command("graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d", "title": "First" })).expect("g");
+        let first = app.document().graph_sheet(&SheetId::new("g")).expect("graph").clone();
+        let mut renamed = first.clone();
+        renamed.title = String::from("Second");
+        renamed.spec.title = String::from("Second");
+        let seq = app.mutation_seq();
+        let mut cache = LiveCaptionCache::default();
+        let mut title = |seq, graph| cache.values(seq, app.document(), graph).and_then(|m| m.get("figure_title")).cloned().expect("title");
+        assert!(title(seq, &first).contains("First"));
+        assert!(title(seq, &renamed).contains("First"), "the same document state must not compile the graph again");
+        assert!(title(seq + 1, &renamed).contains("Second"), "a change must refresh the text");
     }
 }

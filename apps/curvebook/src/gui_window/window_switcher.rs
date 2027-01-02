@@ -5,7 +5,7 @@
 
 use curvebook_ui_egui::egui_shell::Tokens;
 use curvebook_ui_egui::egui_shell::ui_kit::{self, ButtonRole, ButtonSpec, ButtonWidth};
-use curvebook_ui_egui::{NoticeKey, NoticeSeverity, ZLayer, i18n};
+use curvebook_ui_egui::{ZLayer, i18n};
 use eframe::egui;
 
 use super::CurveBookNativeApp;
@@ -70,9 +70,7 @@ impl CurveBookNativeApp {
             }
             match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: target_id, force: false }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => {
-                    self.set_window_notice(target_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))))
-                }
+                Err(err) => self.report_close_failure(target_id, &err),
             }
             ctx.request_repaint();
         }

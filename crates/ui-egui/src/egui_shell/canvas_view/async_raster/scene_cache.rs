@@ -154,10 +154,12 @@ fn compute_sheet_content_rev_recursive(
     if let Some(gs) = doc.graph_sheet(sheet_id) {
         for group in &doc.axis_link_groups {
             if group.members.iter().any(|gid| gid == sheet_id) {
-                for peer in &group.members {
-                    if peer != sheet_id {
-                        deps.push(peer.clone());
-                    }
+                // Hash peers here instead of recursing: linked graphs depend on each other, and a peer
+                // visited from inside this graph would be cached without this graph's data.
+                for peer in group.members.iter().filter(|peer| *peer != sheet_id) {
+                    let _ = w.write_all(peer.as_str().as_bytes());
+                    w.write_u64(hash_single_sheet_payload(doc, peer));
+                    deps.extend(doc.upstream_dependencies(peer));
                 }
             }
         }
@@ -180,6 +182,7 @@ fn compute_sheet_content_rev_recursive(
     }
     deps.sort();
     deps.dedup();
+    deps.retain(|dep| dep != sheet_id);
     w.write_u64(deps.len() as u64);
     for dep in deps {
         let _ = w.write_all(dep.as_str().as_bytes());

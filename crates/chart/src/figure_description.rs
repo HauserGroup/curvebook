@@ -144,7 +144,7 @@ impl FigureDescription {
         let exact_values = collect_exact_values(graph, doc);
         let visible_total = scene.display_accounting.iter().fold(0_usize, |acc, d| acc.saturating_add(d.visible_count));
         let is_empty_view = if scene.display_accounting.is_empty() {
-            scene.plotted_points.is_empty() && exact_values.iter().all(|v| !v.visible)
+            scene.plotted_points.is_empty() && exact_values.iter().all(|v| !v.visible) && !draws_unlisted_values(graph, doc)
         } else {
             visible_total == 0
         };
@@ -264,18 +264,41 @@ fn scale_domain_omission(val: f64, scale: AxisScale) -> Option<DisplayOmissionRe
     }
 }
 
+/// Axis the series is drawn against (right Y axis when bound to it and present).
+fn series_y_axis(graph: &GraphSheet, s_idx: usize) -> &AxisSpec {
+    let on_right = graph.spec.series.get(s_idx).is_some_and(|s| s.bind_to_right_y2);
+    graph.spec.y2_axis.as_ref().filter(|_| on_right).unwrap_or(&graph.spec.y_axis)
+}
+
 fn collect_exact_values(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<ExactPointValue> {
     let mut out = Vec::new();
+    let hidden = crate::PointOverrideIndex::new(&graph.spec);
     for (s_idx, series) in graph.spec.series.iter().enumerate() {
         let Some(ds) = doc.resolve_source_data_sheet(&series.source_sheet_id) else {
             continue;
         };
-        collect_series_exact_values(graph, s_idx, series.data_set_index, ds, &mut out);
+        collect_series_exact_values(graph, &hidden, s_idx, series.data_set_index, ds, &mut out);
     }
     out
 }
 
-fn collect_series_exact_values(graph: &GraphSheet, s_idx: usize, col_idx: usize, ds: &DataSheet, out: &mut Vec<ExactPointValue>) {
+/// Whether the graph draws from a table type whose values [`collect_exact_values`] does not list, so
+/// that an empty list does not mean an empty figure.
+fn draws_unlisted_values(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
+    graph.spec.series.iter().filter_map(|s| doc.resolve_source_data_sheet(&s.source_sheet_id)).any(|ds| {
+        !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Column(_) | TableArchetype::Grouped(_))
+            && ds.archetype.allocated_cell_slots() > 0
+    })
+}
+
+fn collect_series_exact_values(
+    graph: &GraphSheet,
+    hidden: &crate::PointOverrideIndex<'_>,
+    s_idx: usize,
+    col_idx: usize,
+    ds: &DataSheet,
+    out: &mut Vec<ExactPointValue>,
+) {
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
             let Some(col) = xy.data_sets.get(col_idx) else {
@@ -288,13 +311,14 @@ fn collect_series_exact_values(graph: &GraphSheet, s_idx: usize, col_idx: usize,
                 let x_raw = x_cell.and_then(|c| c.as_f64()).or_else(|| xy.raw_x_value_at(r));
                 let x_excluded = x_cell.is_some_and(|c| c.excluded);
                 let y_cells: &[Cell] = if iter_all_subcols { row.as_slice() } else { row.first().map_or(&[], std::slice::from_ref) };
-                for y_cell in y_cells {
+                for (subcol, y_cell) in y_cells.iter().enumerate() {
                     let y_raw = y_cell.as_f64();
                     if y_raw.is_none() && !y_cell.excluded && (iter_all_subcols || x_raw.is_none()) {
                         continue;
                     }
                     let excluded = y_cell.excluded || x_excluded;
-                    let (visible, omission_reason) = classify_xy_point(graph, x_raw, y_raw, excluded);
+                    let (visible, omission_reason) =
+                        classify_xy_point(graph, s_idx, x_raw, y_raw, excluded, !excluded && hidden.is_point_hidden(s_idx, r, Some(subcol)));
                     out.push(ExactPointValue {
                         row_index: r,
                         series_index: s_idx,
@@ -308,14 +332,19 @@ fn collect_series_exact_values(graph: &GraphSheet, s_idx: usize, col_idx: usize,
                 }
             }
         }
-        TableArchetype::Column(t) => collect_column_exact_values(graph, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out),
-        TableArchetype::Grouped(t) => collect_column_exact_values(graph, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out),
+        TableArchetype::Column(t) => {
+            collect_column_exact_values(graph, hidden, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out)
+        }
+        TableArchetype::Grouped(t) => {
+            collect_column_exact_values(graph, hidden, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out)
+        }
         _ => {}
     }
 }
 
 fn collect_column_exact_values(
     graph: &GraphSheet,
+    hidden: &crate::PointOverrideIndex<'_>,
     s_idx: usize,
     cols: &[curvebook_doc::DataSetColumn],
     col_idx: usize,
@@ -326,13 +355,16 @@ fn collect_column_exact_values(
         return;
     };
     let label = series_display_label(graph, s_idx, &col.title);
+    // In a summary table only the first subcolumn is a Y value; the others hold its SD, N or limits.
     for (r, row) in col.cells.iter().enumerate() {
         let cells: &[Cell] = if pre_summarized { row.first().map_or(&[], std::slice::from_ref) } else { row.as_slice() };
-        for cell in cells {
+        for (subcol, cell) in cells.iter().enumerate() {
             let Some(val) = cell.as_f64() else {
                 continue;
             };
-            let (visible, omission_reason) = if let Some(reason) = check_axis_omission(val, &graph.spec.y_axis) {
+            let (visible, omission_reason) = if !cell.excluded && hidden.is_point_hidden(s_idx, r, Some(subcol)) {
+                (false, Some(DisplayOmissionReason::PointHidden))
+            } else if let Some(reason) = check_axis_omission(val, series_y_axis(graph, s_idx)) {
                 (false, Some(reason))
             } else if cell.excluded {
                 if crate::should_draw_excluded_points(&graph.spec) { (true, None) } else { (false, Some(DisplayOmissionReason::ExcludedHidden)) }
@@ -353,14 +385,24 @@ fn collect_column_exact_values(
     }
 }
 
-fn classify_xy_point(graph: &GraphSheet, x_raw: Option<f64>, y_raw: Option<f64>, excluded: bool) -> (bool, Option<DisplayOmissionReason>) {
+fn classify_xy_point(
+    graph: &GraphSheet,
+    s_idx: usize,
+    x_raw: Option<f64>,
+    y_raw: Option<f64>,
+    excluded: bool,
+    hidden: bool,
+) -> (bool, Option<DisplayOmissionReason>) {
     let (Some(x), Some(y)) = (x_raw, y_raw) else {
         return (false, Some(DisplayOmissionReason::NonFinite));
     };
     if !x.is_finite() || !y.is_finite() {
         return (false, Some(DisplayOmissionReason::NonFinite));
     }
-    if let Some(reason) = check_axis_omission(x, &graph.spec.x_axis).or_else(|| check_axis_omission(y, &graph.spec.y_axis)) {
+    if hidden {
+        return (false, Some(DisplayOmissionReason::PointHidden));
+    }
+    if let Some(reason) = check_axis_omission(x, &graph.spec.x_axis).or_else(|| check_axis_omission(y, series_y_axis(graph, s_idx))) {
         return (false, Some(reason));
     }
     if excluded {
@@ -585,7 +627,7 @@ mod tests {
         gs.spec.y_axis.segments = vec![AxisSegment { scale: AxisScale::Log10, ..AxisSegment::default() }];
 
         // Excluded 0 on log Y axis must be omitted (not visible).
-        let (vis, reason) = classify_xy_point(&gs, Some(1.0), Some(0.0), true);
+        let (vis, reason) = classify_xy_point(&gs, 0, Some(1.0), Some(0.0), true, false);
         assert!(!vis && reason == Some(DisplayOmissionReason::NonPositiveOnLogAxis), "got ({vis}, {reason:?})");
 
         // Opposite-sign replicates average to mean = 10 vs 2 -> gap = +8.
@@ -595,6 +637,27 @@ mod tests {
         assert!((gaps[0].signed_diff - 8.0).abs() < 1e-12, "expected diff of means +8, got {}", gaps[0].signed_diff);
         let sent = format_largest_gap_sentence(&gaps).expect("sentence");
         assert!(sent.contains("difference of means; descriptive only"), "{sent}");
+
+        // CB-2124: a `[mean, SD, N]` row contributes its mean, not the average of the three cells.
+        let mut summary = XyTable::new(SubcolumnMode::MeanSdN, 2, 1).expect("summary xy");
+        summary.x_cells = vec![vec![Cell::number(1.0)]].into();
+        summary.data_sets[0].cells[0] = [10.0, 2.0, 6.0].map(Cell::number).to_vec();
+        summary.data_sets[1].cells[0] = [4.0, 1.0, 60.0].map(Cell::number).to_vec();
+        let mut summary_doc = ProjectDocument::default();
+        summary_doc.add_data_sheet(DataSheet::new(SheetId::new("xy-fd"), "XY", TableArchetype::Xy(summary)).expect("ds")).expect("add");
+        let (summary_gaps, _) = compute_signed_xy_comparisons(&gs, &summary_doc, None, Some("mM"));
+        assert_eq!(summary_gaps.iter().map(|g| g.signed_diff).collect::<Vec<_>>(), [6.0]);
+
+        // CB-2125: visibility follows the axis a series is drawn on and hidden-point overrides.
+        gs.spec.y_axis.segments = vec![AxisSegment { min: Some(0.0), max: Some(5.0), ..AxisSegment::default() }];
+        let visible = |gs: &GraphSheet| collect_exact_values(gs, &doc).iter().map(|v| (v.series_index, v.visible)).collect::<Vec<_>>();
+        assert_eq!(visible(&gs), [(0, false), (0, false), (1, true), (1, true)]);
+        gs.spec.series[0].bind_to_right_y2 = true;
+        gs.spec.y2_axis = Some(AxisSpec::linear("Signal (AU)"));
+        gs.spec.point_overrides =
+            vec![curvebook_doc::PointStyleOverride { series_index: 1, point_index: 0, subcol: Some(1), hidden: true, ..Default::default() }];
+        assert_eq!(visible(&gs), [(0, true), (0, true), (1, true), (1, false)]);
+        gs.spec.series[0].bind_to_right_y2 = false;
 
         // Cross-axis (y vs y2) without matching units withholds gaps.
         gs.spec.series[1].bind_to_right_y2 = true;
@@ -649,5 +712,33 @@ mod tests {
         let grp_vals = collect_exact_values(&gs_grp, &doc);
         assert_eq!(grp_vals.len(), 1, "must not emit SEM/N subcolumns: {grp_vals:?}");
         assert_eq!(grp_vals[0].y, Some(20.0));
+    }
+
+    /// CB-2154: SD and N of a summary table are not Y observations.
+    #[test]
+    fn exact_values_of_a_summary_table_list_only_its_means() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, ContingencyTable};
+        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 1).expect("table");
+        table.subcolumn_mode = SubcolumnMode::MeanSdN;
+        table.data_sets[0].cells[0] = [10.0, 2.0, 6.0].map(Cell::number).to_vec();
+        table.data_sets[1].cells[0] = [14.0, 3.0, 7.0].map(Cell::number).to_vec();
+        let ds = DataSheet::new(SheetId::new("sum"), "Sum", TableArchetype::Column(table)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add");
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g"), &ds).expect("gs");
+        let listed: Vec<_> = collect_exact_values(&gs, &doc).iter().map(|v| v.y).collect();
+        assert_eq!(listed, [Some(10.0), Some(14.0)]);
+
+        // CB-2155: a table type without an exact-value list is not an empty figure.
+        let mut table = ContingencyTable::new(2, 2).expect("2x2");
+        for (i, cell) in table.data_sets.iter_mut().flat_map(|d| d.cells.iter_mut().flatten()).enumerate() {
+            *cell = Cell::number(5.0 + i as f64);
+        }
+        let counts = DataSheet::new(SheetId::new("counts"), "Counts", TableArchetype::Contingency(table)).expect("ds");
+        doc.add_data_sheet(counts.clone()).expect("add");
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g2"), &counts).expect("gs");
+        let scene = crate::compile_graph(&gs, &doc).expect("scene");
+        let description = FigureDescription::from_graph(&gs, &scene, &doc);
+        assert_eq!(description.empty_view_reason, None);
     }
 }

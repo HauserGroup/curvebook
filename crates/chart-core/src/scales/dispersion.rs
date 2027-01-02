@@ -763,6 +763,16 @@ fn dispersion_subtitle_layout(
         (title_bottom + font_size_pt + 1.5).clamp_or_lo(font_size_pt + 2.0, (scene.height_pt - 4.0).max(font_size_pt + 2.0))
     };
 
+    // The comparison badge stands in the top right corner, where an untitled figure has its subtitle.
+    let badge_bottom = scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("[Comparisons:") => {
+            let badge_left = t.anchor_pt.x - measure_text_pt_with_typography(&t.rich, t.font_size_pt, typography, None).width_pt;
+            (0.5 * (scene.width_pt + measured_w) + 4.0 > badge_left).then_some(t.anchor_pt.y + t.font_size_pt * 0.25)
+        }
+        _ => None,
+    });
+    let baseline_y = badge_bottom.map_or(baseline_y, |bottom| baseline_y.max(bottom + font_size_pt));
+
     Some(DispersionSubtitleLayout { rich, font_size_pt, measured_w, baseline_y })
 }
 
@@ -905,5 +915,102 @@ mod tests {
         scene.primitives.push(ScenePrimitive::PushGroup { id: String::from("error-bars") });
         let y = dispersion_subtitle_bottom_y(&g, &doc, &style, topo, &scene).expect("subtitle bottom y");
         assert!(y.is_finite() && y > 0.0);
+    }
+
+    #[test]
+    fn untitled_dispersion_subtitle_moves_below_comparison_badge() {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, Cell, FigureStyle, OneWayAnovaSpec, PairwiseBracketSpec,
+            PairwiseComparisonRecord, ResultSheet, ResultStatus, SizePt,
+        };
+
+        let mut doc = ProjectDocument::new("BadgeOverlap").expect("doc");
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).expect("col");
+        let names = ["Control", "Low", "High"];
+        let vals = [[10.0, 11.0, 9.5, 10.5, 10.2], [18.0, 19.0, 17.5, 18.5, 18.2], [25.0, 26.0, 24.5, 25.5, 25.2]];
+        for c in 0..3 {
+            col.data_sets[c].title = names[c].to_owned();
+            for r in 0..5 {
+                col.data_sets[c].cells[r][0] = Cell::number(vals[c][r]);
+            }
+        }
+        let ds_id = SheetId::new("d-badge");
+        doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Badge", TableArchetype::Column(col)).expect("ds")).expect("add ds");
+
+        let rs_id = SheetId::new("r-badge");
+        let mut rs =
+            ResultSheet::new(AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec"))
+                .expect("rs");
+        rs.status = ResultStatus::UpToDate;
+        for (a, b, sig) in [(0, 1, true), (1, 2, false), (0, 2, false)] {
+            rs.pairwise_comparisons.push(PairwiseComparisonRecord {
+                group_a: a,
+                group_b: b,
+                label_a: names[a].to_owned(),
+                label_b: names[b].to_owned(),
+                raw_p_or_q: if sig { 0.002 } else { 0.4 },
+                significant: sig,
+                is_fdr_q: false,
+                estimate_diff: Some(8.0),
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
+            });
+        }
+        doc.add_result_sheet(rs).expect("add rs");
+
+        let ds = doc.data_sheet(&ds_id).expect("ds");
+        let mut graph = GraphSheet::new_uninitialized_for_data("g-badge", ds).expect("graph");
+        graph.spec.title = String::new();
+        graph.spec.figure_style = FigureStyle::unified_v1();
+        graph.spec.canvas_size_pt = SizePt::new(220.0, 180.0);
+        graph.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+        graph.spec.comparisons.push(PairwiseBracketSpec {
+            result_sheet_id: rs_id,
+            group_a: 0,
+            group_b: 1,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::SummaryStars,
+            hide_if_non_significant: true,
+            stroke_width_pt: 0.0, // design-token-exempt: unit test fixture
+            font_size_pt: 0.0,    // design-token-exempt: unit test fixture
+            bracket_step_pt: None,
+            cells: None,
+        });
+
+        let scene = crate::compile_graph(&graph, &doc).expect("compile");
+        let topo = ExportTypography::bundled_only();
+
+        let badge = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("[Comparisons:") => Some(t),
+                _ => None,
+            })
+            .expect("expected [Comparisons: ...] badge");
+        let subtitle = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("Error bars:") => Some(t),
+                _ => None,
+            })
+            .expect("expected dispersion subtitle");
+
+        let badge_m = measure_text_pt_with_typography(&badge.rich, badge.font_size_pt, topo, None);
+        let sub_m = measure_text_pt_with_typography(&subtitle.rich, subtitle.font_size_pt, topo, None);
+        let badge_left = badge.anchor_pt.x - badge_m.width_pt;
+        let sub_right = subtitle.anchor_pt.x + 0.5 * sub_m.width_pt;
+        let badge_bottom = badge.anchor_pt.y + badge.font_size_pt * 0.25;
+        let sub_top = subtitle.anchor_pt.y - sub_m.ascent_pt;
+
+        assert!(
+            sub_right < badge_left || sub_top >= badge_bottom,
+            "dispersion subtitle '{}' (x_right={sub_right:.2}, y_top={sub_top:.2}) must not overlap comparison badge '{}' (x_left={badge_left:.2}, y_bottom={badge_bottom:.2})",
+            subtitle.rich.plain_text(),
+            badge.rich.plain_text()
+        );
     }
 }

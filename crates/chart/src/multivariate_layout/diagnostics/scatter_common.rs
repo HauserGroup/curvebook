@@ -1,6 +1,8 @@
 //! Shared diagnostic scatter, axis-frame, reference-line, polyline, and whisker helpers.
 
-use curvebook_doc::{GraphSheet, GraphSpec, ProjectDocument};
+use std::borrow::Cow;
+
+use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, GraphSpec, ProjectDocument, TableArchetype};
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::RichText;
 
@@ -43,6 +45,28 @@ pub(super) fn emit_empty_diagnostic(scene: &mut ChartScene, code: &'static str, 
     scene.warnings.push(ChartWarning::new(code, message));
     draw_empty_open_frame(scene);
     Ok(())
+}
+
+/// Drop the X title that a new graph takes from its table when the plot draws something else on X
+/// (quantiles, fitted values, effect sizes), so that the plot's own default title is used.
+pub(in crate::multivariate_layout) fn without_inherited_x_title<'a>(graph: &'a GraphSheet, doc: &ProjectDocument) -> Cow<'a, GraphSheet> {
+    let GraphKind::Diagnostic(kind) = graph.spec.kind else {
+        return Cow::Borrowed(graph);
+    };
+    if matches!(kind, DiagnosticPlotKind::EstimationPlot | DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap) {
+        return Cow::Borrowed(graph);
+    }
+    let table_title = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id).and_then(|ds| match &ds.archetype {
+        TableArchetype::Xy(xy) => Some(xy.x_title.as_str()),
+        TableArchetype::Survival(s) => Some(s.time_title.as_str()),
+        _ => None,
+    });
+    if table_title.is_none_or(|t| t.trim().is_empty() || t == "X" || t != graph.spec.x_axis.title) {
+        return Cow::Borrowed(graph);
+    }
+    let mut own = graph.clone();
+    own.spec.x_axis.title = String::from("X");
+    Cow::Owned(own)
 }
 
 pub(super) fn apply_default_axis_titles(

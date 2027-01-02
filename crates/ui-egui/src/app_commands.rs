@@ -504,6 +504,8 @@ impl UiApp {
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
         self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
         self.egui_views.trailing_studio.buffered = Default::default();
+        self.egui_views.trailing_studio.study_design.discard_draft();
+        self.egui_views.trailing_studio.graph_inspector.live_caption = Default::default();
         self.egui_views.trailing_studio.layout.panel_size_draft = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();

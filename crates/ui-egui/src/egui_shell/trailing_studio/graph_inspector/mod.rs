@@ -79,6 +79,7 @@ pub struct BracketCustomLabelDraft {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphInspectorEguiState {
+    pub(crate) live_caption: caption_section::LiveCaptionCache,
     pub data_advanced_open: bool,
     pub axes_advanced_open: bool,
     pub annotations_advanced_open: bool,
@@ -200,6 +201,7 @@ pub struct GraphInspectorEguiState {
 impl Default for GraphInspectorEguiState {
     fn default() -> Self {
         Self {
+            live_caption: Default::default(),
             data_advanced_open: false,
             axes_advanced_open: false,
             annotations_advanced_open: false,

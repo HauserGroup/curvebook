@@ -197,8 +197,11 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
             Some(t.rows.iter().any(|row| matches!(row.get(col), Some(ResultCell::Number { .. }))))
         };
         let undefined = res.is_computed_readable() && res.tabs.iter().find_map(eta_cell) == Some(false);
-        runs.push(plain(if undefined {
+        let constant = res.tabs.iter().any(|t| t.footnotes.iter().any(|f| f.starts_with("The response does not vary")));
+        runs.push(plain(if undefined && constant {
             UNDEFINED_EFFECT_SIZES
+        } else if undefined {
+            " Effect sizes are not reported, because they could not be computed for this design (for example when a combination of factor levels has no data)."
         } else if is_reml {
             " Effect sizes are not reported for REML mixed-effects fits."
         } else if is_shrinkage_fallback {
@@ -632,6 +635,68 @@ mod tests {
             let sp_txt = generate_methods_report(&doc, &SheetId::new(id), ReportFormat::PlainText)?;
             assert!(sp_txt.contains(expected), "2-way selected_pairs control_factor={ctrl_factor} must say '{expected}': {sp_txt}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn factorial_empty_cell_effect_size_text_does_not_claim_constant_response() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{ResultCell, ResultStatus, ResultTab, ResultTabKind};
+
+        let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2)?;
+        let mut doc = ProjectDocument::new("FactorialEmptyCell")?;
+        doc.add_data_sheet(DataSheet::new("g-empty", "GEmpty", TableArchetype::Grouped(grp))?)?;
+
+        let empty_cell_spec = AnalysisSpec::new(
+            "fac-empty-cell",
+            "g-empty",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec { compute_effect_sizes: true, ..FactorialAnovaSpec::default() }),
+        )?;
+        let mut empty_cell_res = ResultSheet::new(empty_cell_spec)?;
+        empty_cell_res.status = ResultStatus::UpToDate;
+        empty_cell_res.tabs.push(ResultTab {
+            id: String::from("anova-table"),
+            title: String::from("ANOVA table"),
+            kind: ResultTabKind::AnovaTable,
+            column_headers: vec![String::from("Source"), String::from("Partial eta squared")],
+            row_labels: vec![String::from("Row Factor")],
+            rows: vec![vec![ResultCell::Text(String::from("Row Factor")), ResultCell::Empty]],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(empty_cell_res)?;
+
+        let empty_txt = generate_methods_report(&doc, &SheetId::new("fac-empty-cell"), ReportFormat::PlainText)?;
+        assert!(
+            !empty_txt.contains("response does not vary"),
+            "blank effect sizes from an empty cell must not claim the response does not vary: {empty_txt}"
+        );
+        assert!(
+            empty_txt.contains("could not be computed for this design"),
+            "blank effect sizes from an empty cell must explain they could not be computed for this design: {empty_txt}"
+        );
+
+        let const_spec = AnalysisSpec::new(
+            "fac-constant",
+            "g-empty",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec { compute_effect_sizes: true, ..FactorialAnovaSpec::default() }),
+        )?;
+        let mut const_res = ResultSheet::new(const_spec)?;
+        const_res.status = ResultStatus::UpToDate;
+        const_res.tabs.push(ResultTab {
+            id: String::from("anova-table"),
+            title: String::from("ANOVA table"),
+            kind: ResultTabKind::AnovaTable,
+            column_headers: vec![String::from("Source"), String::from("Partial eta squared")],
+            row_labels: vec![String::from("Row Factor")],
+            rows: vec![vec![ResultCell::Text(String::from("Row Factor")), ResultCell::Empty]],
+            footnotes: vec![String::from("The response does not vary across observations.")],
+        });
+        doc.add_result_sheet(const_res)?;
+
+        let const_txt = generate_methods_report(&doc, &SheetId::new("fac-constant"), ReportFormat::PlainText)?;
+        assert!(
+            const_txt.contains("because the response does not vary"),
+            "constant-response factorial fit must still report the constant-response reason: {const_txt}"
+        );
         Ok(())
     }
 }

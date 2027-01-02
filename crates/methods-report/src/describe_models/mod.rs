@@ -399,6 +399,7 @@ fn append_custom_status_coding_run(
     runs: &mut Vec<TextRun>,
     status_codes: Option<&curvebook_doc::SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
+    source_ds: Option<&DataSheet>,
 ) {
     let has_typed = status_codes.is_some_and(|sc| !sc.is_empty());
     if has_typed || treat_other_as != SurvivalOtherValuePolicy::Exclude {
@@ -407,8 +408,13 @@ fn append_custom_status_coding_run(
             Some(curvebook_doc::SurvivalStatusCode::Number(v)) => format_exact_float(*v),
             None => String::from(default),
         };
-        let ev = fmt_code(status_codes.and_then(|sc| sc.event.as_ref()), "1");
-        let cen = fmt_code(status_codes.and_then(|sc| sc.censored.as_ref()), "0");
+        // Codes the analysis leaves unset are the survival table's own.
+        let (table_ev, table_cen) = match source_ds.map(|ds| &ds.archetype) {
+            Some(TableArchetype::Survival(t)) => (t.event_code.to_string(), t.censored_code.to_string()),
+            _ => (String::from("1"), String::from("0")),
+        };
+        let ev = fmt_code(status_codes.and_then(|sc| sc.event.as_ref()), &table_ev);
+        let cen = fmt_code(status_codes.and_then(|sc| sc.censored.as_ref()), &table_cen);
         let other_lbl = match treat_other_as {
             SurvivalOtherValuePolicy::Exclude => "excluded",
             SurvivalOtherValuePolicy::Censor => "treated as right-censored",
@@ -718,7 +724,7 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
     if !covariate_profiles.is_empty() {
         runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
     }
-    append_custom_status_coding_run(&mut runs, status_codes, treat_other_as);
+    append_custom_status_coding_run(&mut runs, status_codes, treat_other_as, source_ds);
     para(runs)
 }
 
@@ -760,7 +766,17 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             let mut runs = vec![plain(format!(
                 "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode} (pointwise CIs omitted as unavailable at S(t) = 0 and S(t) = 1 where boundary Greenwood variance is indeterminate or zero).{comparison_sentence}"
             ))];
-            if let Some(ref_grp) = reference_group {
+            // Explicit pairs set their own direction, and a single cohort has no hazard ratio.
+            let has_tab = |id: &str| res.tabs.iter().any(|t| t.id == id);
+            let free_direction = multiplicity.selected_pairs.is_none();
+            let reference_sets_direction = if up_to_date {
+                has_tab("hazard-ratio") || (free_direction && has_tab("survival-pairwise"))
+            } else {
+                !is_single_cohort && !paired_multi_endpoints && (free_direction || est_cohorts == Some(2))
+            };
+            if let Some(ref_grp) = reference_group
+                && reference_sets_direction
+            {
                 let ref_label = match ref_grp {
                     curvebook_doc::StableGroupRef::Level { label } => label.trim().to_owned(),
                     curvebook_doc::StableGroupRef::Column { index } => column_title_at(source_ds, *index),
@@ -783,7 +799,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 push_labeled_code(&mut runs, ", status=", column_title_at(source_ds, *sc), "");
                 push_labeled_code(&mut runs, ", group=", g_lbl, ".");
             }
-            append_custom_status_coding_run(&mut runs, status_codes.as_ref(), *treat_other_as);
+            append_custom_status_coding_run(&mut runs, status_codes.as_ref(), *treat_other_as, source_ds);
             append_km_optional_blocks(&mut runs, res, est_cohorts, is_single_cohort, *ratio_median_ci, *compute_rmst, *rmst_horizon);
             if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
                 runs.push(plain(format!(

@@ -390,6 +390,23 @@ fn tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_
         assert!(chk.explanation.contains("1 rows omitted with blank/missing subject ID"), "got {}", chk.explanation);
     }
 
+    // `CB-2140`: an excluded row without a subject ID is one omitted row, not two.
+    let mut anonymous = ordered_rows.to_vec();
+    anonymous.push(("", "Pre", Some(1.0), true));
+    let tg = TwoGroupSpec {
+        method: TwoGroupMethod::PairedT,
+        mv_group_column: Some(1),
+        mv_response_column: Some(2),
+        subject_variable: Some(0),
+        ..TwoGroupSpec::default()
+    };
+    let omitted = |rows: &[_]| {
+        let sheet = make_mv_sheet(rows);
+        let spec = AnalysisSpec::new(SheetId::new("r-anon"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+        run_two_group_analysis(&sheet, &spec, &tg).unwrap().paired_observation_accounting().unwrap().rows_omitted()
+    };
+    assert_eq!(omitted(&anonymous), omitted(&ordered_rows) + 1);
+
     // Reversing direction flips the paired mean difference sign cleanly.
     let tg_fwd = TwoGroupSpec {
         method: TwoGroupMethod::PairedT,

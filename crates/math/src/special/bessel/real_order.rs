@@ -29,7 +29,7 @@ use std::f64::consts::{EULER_GAMMA, FRAC_2_PI, LN_2, PI};
 
 use super::integer::{
     FRAC_1_SQRT_2PI, INV_RESCALE_LIMIT, LN_RESCALE_LIMIT, MAX_RECURRENCE_ORDER, MAX_SERIES_ITERS, POW2_DN, POW2_STEP, RESCALE_LIMIT, bessel_i,
-    bessel_i_scaled, bessel_j, bessel_k, bessel_k_scaled, bessel_y, hankel_phase_nu0,
+    bessel_i_scaled, bessel_j, bessel_k, bessel_k_scaled, bessel_y, hankel_phase_nu0, miller_start,
 };
 use crate::error::MathError;
 use crate::special::gamma::{gamma, ln_gamma, zeta_minus_one_table};
@@ -679,12 +679,13 @@ fn bessel_y_pos(nu: f64, x: f64) -> Result<f64, MathError> {
         }
         let (n, mu) = split_order(nu, "bessel_y_upward")?;
         let (y_mu, y_mu1) = temme_y_pair(mu, x)?;
-        return bessel_y_upward(n, mu, x, y_mu, y_mu1);
+        return cylinder_upward(n, mu, x, y_mu, y_mu1);
     }
     Ok(bessel_jy_pos(nu, x)?.1)
 }
 
-fn bessel_y_upward(n: u32, mu: f64, x: f64, y_mu: f64, y_mu1: f64) -> Result<f64, MathError> {
+/// Upward recurrence `C_{nu+1} = (2 nu / x) C_nu - C_{nu-1}` (DLMF §10.6.1) from orders `mu` and `mu + 1`.
+fn cylinder_upward(n: u32, mu: f64, x: f64, y_mu: f64, y_mu1: f64) -> Result<f64, MathError> {
     if n == 0 {
         return Ok(y_mu);
     }
@@ -717,6 +718,12 @@ fn bessel_jy_pos(nu: f64, x: f64) -> Result<(f64, f64), MathError> {
         return Ok((j, y));
     }
     let (n, mu) = split_order(nu, "bessel_jy_pos")?;
+    if miller_start(0, x) > MAX_CF1_ITERS as f64 && nu < x {
+        // CF1 needs about `x` steps. Upward recurrence (DLMF §10.6.1) is stable for both functions
+        // while the order stays below `x` (DLMF §10.74(iv)).
+        let (low, high) = (hankel_j_y_real(mu, x)?, hankel_j_y_real(mu + 1.0, x)?);
+        return Ok((cylinder_upward(n, mu, x, low.0, high.0)?, cylinder_upward(n, mu, x, low.1, high.1)?));
+    }
     let (h, isign) = bessel_j_cf1(nu, x)?;
 
     // Initialize unnormalized (J_nu, J'_nu) at O(1) scale with sign(rjl1) == isign.
@@ -762,7 +769,7 @@ fn bessel_jy_pos(nu: f64, x: f64) -> Result<(f64, f64), MathError> {
     } else {
         (alpha.ln() + rjl1.abs().ln() - ln_down_scale).exp().copysign(rjl1)
     };
-    let y_nu = bessel_y_upward(n, mu, x, y_mu, y_mu1)?;
+    let y_nu = cylinder_upward(n, mu, x, y_mu, y_mu1)?;
     Ok((j_nu, y_nu))
 }
 
