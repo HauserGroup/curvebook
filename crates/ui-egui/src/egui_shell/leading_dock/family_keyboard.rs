@@ -63,6 +63,9 @@ pub(super) fn sync_family_item_keyboard_focus(
         state.family_keyboard_focus_sync_pending = false;
         focus_family_item(ui, resp, state);
     } else if resp.has_focus() {
+        if resp.gained_focus() && ui.ctx().input(|i| i.key_pressed(Key::Tab)) {
+            state.family_focus_ring_visible = true;
+        }
         lock_family_item_arrows(ui, resp.id);
         state.last_focused_family_item_id = Some(resp.id);
     }
@@ -244,23 +247,32 @@ pub(super) fn handle_family_keyboard(ui: &egui::Ui, ctx: FamilyKeyboardCtx<'_>, 
 
     let down = consume_bare_key(ui, Key::ArrowDown);
     let up = consume_bare_key(ui, Key::ArrowUp);
-    if down || up {
+    let home = consume_bare_key(ui, Key::Home);
+    let end = consume_bare_key(ui, Key::End);
+    if down || up || home || end {
         let cur_idx = state.family_focus_cursor.as_ref().and_then(|c| targets.iter().position(|t| t == c));
-        let next_idx = match (cur_idx, down) {
-            (Some(i), true) => (i + 1) % targets.len(),
-            (Some(i), false) => {
-                if i == 0 {
-                    targets.len() - 1
-                } else {
-                    i - 1
+        let next_idx = if home {
+            0
+        } else if end {
+            targets.len() - 1
+        } else {
+            match (cur_idx, down) {
+                (Some(i), true) => (i + 1) % targets.len(),
+                (Some(i), false) => {
+                    if i == 0 {
+                        targets.len() - 1
+                    } else {
+                        i - 1
+                    }
                 }
+                (None, true) => 0,
+                (None, false) => targets.len() - 1,
             }
-            (None, true) => 0,
-            (None, false) => targets.len() - 1,
         };
         if let Some(target) = targets.get(next_idx).cloned() {
             state.family_focus_cursor = Some(target.clone());
             state.family_keyboard_focus_sync_pending = true;
+            state.family_focus_ring_visible = true;
             ui.ctx().request_repaint();
             if let FamilyFocusTarget::Row(id) = target {
                 state.family_scroll_to_sheet = Some(id.clone());

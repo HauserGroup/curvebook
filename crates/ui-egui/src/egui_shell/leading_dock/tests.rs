@@ -622,3 +622,83 @@ fn every_other_row_is_a_reorder_target_and_the_last_row_reaches_the_end_of_the_s
     }
     Ok(())
 }
+
+#[test]
+fn family_focus_ring_visible_stays_false_on_pointer_click_and_turns_true_on_keyboard_nav() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-1", "title": "Assay", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true, "auto_info": false }),
+    )?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-1", "mode": "navigator" }))?;
+    app.family_open = true;
+    app.nav.active_pane = ActiveWorkspacePane::FamilyStrip;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+    let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+        viewport_w_pt: 1280.0,
+        viewport_h_pt: 800.0,
+        empty_workspace: false,
+        navigator_open: true,
+        inspector_open: false,
+        family_open: true,
+        leading_user_collapsed: false,
+        trailing_user_collapsed: false,
+        leading_width_override_pt: None,
+        trailing_width_override_pt: None,
+        host_draws_menu_bar: false,
+        is_rtl: false,
+    });
+    let mut state = LeadingDockEguiState::default();
+    assert!(!state.family_focus_ring_visible);
+
+    let step =
+        |ctx: &egui::Context, app: &UiApp, state: &mut LeadingDockEguiState, events: Vec<egui::Event>| -> (FrameInspectMeta, PendingUiIntents) {
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::new();
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = render_leading_dock(
+                    ui,
+                    app,
+                    state,
+                    LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false, family_focused: true },
+                    &mut meta,
+                    &mut intents,
+                );
+            });
+            out.textures_delta.clear();
+            (meta, intents)
+        };
+
+    // Initial render locates a family row.
+    let (meta, _) = step(&ctx, &app, &mut state, Vec::new());
+    let row = meta.entries.iter().find(|e| e.widget_id.starts_with("family.node.")).ok_or("missing family row")?;
+    let center = row.clipped_rect.center();
+
+    // Pointer click selects row & moves cursor, keeping `family_focus_ring_visible == false`.
+    state.family_focus_ring_visible = true;
+    let _ = step(
+        &ctx,
+        &app,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+    );
+    assert!(!state.family_focus_ring_visible, "pointer click must suppress focus ring");
+
+    // Keyboard ArrowDown moves cursor and turns `family_focus_ring_visible == true`.
+    let _ = step(
+        &ctx,
+        &app,
+        &mut state,
+        vec![egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+    );
+    assert!(state.family_focus_ring_visible, "keyboard navigation must reveal focus ring");
+    Ok(())
+}
