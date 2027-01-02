@@ -73,6 +73,12 @@ fn batch_manifest_rejects_legacy_and_future_schema_versions() {
         });
         let err = parse_batch_manifest(&manifest.to_string(), &resolver).err().unwrap();
         assert!(matches!(err, CliError::Schema(ref msg) if msg.contains("curvebook.batch.v1")), "unexpected error for `{bad_schema}`: {err:?}");
+        if bad_schema == "curvebook.batch.v2" {
+            assert!(
+                matches!(err, CliError::Schema(ref msg) if msg.contains("schema v2") && msg.contains("https://curvebook.org")),
+                "future batch manifest must report schema vN and direct user to curvebook.org: {err:?}"
+            );
+        }
     }
 
     let _ = std::fs::remove_dir_all(&dir);

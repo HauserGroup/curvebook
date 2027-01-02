@@ -652,7 +652,7 @@ impl CurveBookNativeApp {
                     return completed;
                 }
                 Err(err) => {
-                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
+                    self.set_window_host_error(window_id, &err, Some(notice_key_for_command(command_id)));
                     return false;
                 }
             }
@@ -691,7 +691,7 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 self.lifecycle.quit_in_progress = false;
-                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
+                self.set_window_host_error(window_id, &err, Some(notice_key_for_command(command_id)));
                 false
             }
         }

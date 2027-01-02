@@ -114,7 +114,7 @@ impl CurveBookNativeApp {
                         }
                     }
                     Err(err) => {
-                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                        self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                     }
                 }
             }
@@ -126,7 +126,7 @@ impl CurveBookNativeApp {
                     Ok(()) => self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save"))),
                     Err(err) => {
                         self.lifecycle.quit_in_progress = false;
-                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                        self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                     }
                 },
                 UnsavedCloseAction::DontSave => match self.runtime.close_window_abandoning_journal(window_id) {
@@ -186,19 +186,23 @@ impl CurveBookNativeApp {
         }
     }
 
+    pub(crate) fn set_window_host_error(&mut self, window_id: DesktopWindowId, err: &crate::desktop_host::DesktopHostError, key: Option<NoticeKey>) {
+        self.set_window_notice(window_id, NoticeSeverity::Error, err.to_string(), err.remediation(), key);
+    }
+
     pub(super) fn try_handle_native_file_command_with_params(
         &mut self,
         window_id: DesktopWindowId,
         command_id: &str,
         params: &serde_json::Value,
-    ) -> Option<Result<bool, String>> {
+    ) -> Option<Result<bool, crate::desktop_host::DesktopHostError>> {
         if !menu_action_triggers_native_file_dialog(command_id) {
             return None;
         }
         let outcome = match self.runtime.dispatch_native_file_command_with_params(window_id, command_id, params) {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return None,
-            Err(err) => return Some(Err(err.to_string())),
+            Err(err) => return Some(Err(err)),
         };
         if outcome.opened_window_id.is_some() || self.active_window_id() != window_id {
             self.on_active_window_switched();
@@ -325,7 +329,7 @@ impl CurveBookNativeApp {
                 Err(err) => {
                     self.clear_pending_post_save_action_for(window_id);
                     self.lifecycle.quit_in_progress = false;
-                    self.set_window_status_banner(window_id, err);
+                    self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                 }
             },
             WriteConflictAction::Overwrite => match self.runtime.dispatch_native_save_overwrite(window_id, PathBuf::from(&prompt.path)) {
@@ -333,7 +337,7 @@ impl CurveBookNativeApp {
                 Err(err) => {
                     self.clear_pending_post_save_action_for(window_id);
                     self.lifecycle.quit_in_progress = false;
-                    self.set_window_status_banner(window_id, err);
+                    self.set_window_host_error(window_id, &err, Some(NoticeKey::Operation(String::from("project.save"))));
                 }
             },
         }
@@ -410,7 +414,7 @@ impl CurveBookNativeApp {
         }
     }
 
-    pub(super) fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), String> {
+    pub(super) fn handle_native_save(&mut self, window_id: DesktopWindowId, force_dialog: bool) -> Result<(), crate::desktop_host::DesktopHostError> {
         let cmd = if force_dialog { "file.save_as" } else { "project.save" };
         let _ = self.runtime.dispatch_native_file_command(window_id, cmd)?;
         Ok(())
@@ -456,6 +460,7 @@ impl CurveBookNativeApp {
         // a modal prompt so subsequent files are never imported behind an active modal (`GAP-07-04`).
         let mut target_window_id = window_id;
         let mut drop_errors: Vec<String> = Vec::new();
+        let mut first_remediation: Option<String> = None;
         for (idx, file) in dropped.iter().enumerate() {
             if idx > 0 && self.window_has_blocking_modal(target_window_id) {
                 let skipped: Vec<String> = dropped
@@ -482,6 +487,9 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
+                    if first_remediation.is_none() {
+                        first_remediation = err.remediation();
+                    }
                     drop_errors.push(err.to_string());
                 }
             }
@@ -491,7 +499,7 @@ impl CurveBookNativeApp {
                 target_window_id,
                 NoticeSeverity::Error,
                 drop_errors.join("; "),
-                None,
+                first_remediation,
                 Some(NoticeKey::Operation(String::from("file.drop"))),
             );
         } else {
