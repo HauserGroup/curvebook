@@ -469,4 +469,19 @@ mod tests {
         assert!(build_residual_diagnostic_rows(&obs, &pred[..3], &res, &ord).is_err());
         assert!(build_residual_diagnostic_rows(&[f64::NAN], &[0.0], &[0.0], &[1]).is_err());
     }
+
+    #[test]
+    fn residuals_tab_footnote_explains_row_column_is_observation_order() {
+        let rows = build_residual_diagnostic_rows(&[10.0, 12.0, 14.0], &[12.0, 12.0, 12.0], &[-2.0, 0.0, 2.0], &[1, 2, 3]).unwrap();
+        let def = ResidualDefinition::new(ResidualKind::PooledRaw, "One-way ANOVA").with_qq_reference_line_for_n(rows.len());
+        let tab = build_residuals_result_tab("residuals", "Residuals", &def, &rows);
+        assert!(tab.column_headers.iter().any(|h| h == "Row"));
+        assert!(
+            tab.footnotes
+                .iter()
+                .any(|f| f.contains("\"Row\" counts the analyzed observations in order") && f.contains("differ from the row in the data table")),
+            "residuals tab footnote must explain that Row counts analyzed observations in order: {:?}",
+            tab.footnotes
+        );
+    }
 }

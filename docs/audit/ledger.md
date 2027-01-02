@@ -349,33 +349,33 @@ Each fix carries a test that failed on the old code. See [the run file](runs/202
 - **Trigger / Impact:** The text says Low was the control when High was used.
 - **Suggested Fix:** The text resolves the reference the same way. Test: `the_methods_text_names_the_reference_group_that_was_used`.
 
-### CB-2161 — Factorial text says the response does not vary when a cell is empty (open)
+### CB-2161 — Factorial text says the response does not vary when a cell is empty (fixed)
 - **Severity:** `P2` · Pass 1
 - **Location:** `crates/methods-report/src/describe_groups/factorial.rs`
 - **Evidence:** Any blank effect size gave that sentence.
 - **Trigger / Impact:** A two-way ANOVA with an empty cell gets a false statement.
-- **Suggested Fix:** Use the sentence only for a constant response. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+- **Suggested Fix:** Use the sentence only for a constant response. Test: `factorial_empty_cell_effect_size_text_does_not_claim_constant_response`.
 
-### CB-2162 — "Row" in ANOVA and ANCOVA residual tables is a running count (open)
+### CB-2162 — "Row" in ANOVA and ANCOVA residual tables is a running count (fixed)
 - **Severity:** `P3` · Pass 1
 - **Location:** `crates/stats-core/src/residuals.rs`
 - **Evidence:** `row_order` counts analyzed observations.
 - **Trigger / Impact:** After blank rows it points at the wrong row of the data.
-- **Suggested Fix:** A footnote says what the number is. Carrying the real row is the full fix. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+- **Suggested Fix:** A footnote says what the number is. Carrying the real row is the full fix. Test: `residuals_tab_footnote_explains_row_column_is_observation_order`.
 
-### CB-2163 — Significance brackets overprint on horizontal graphs (open)
+### CB-2163 — Significance brackets overprint on horizontal graphs (fixed)
 - **Severity:** `P2` · Pass 1
 - **Location:** `crates/chart-core/src/column_grouped/brackets_cld.rs`
 - **Evidence:** The step added the label width twice, and the limit then put several brackets on one line.
 - **Trigger / Impact:** Three or more comparisons cannot be read.
-- **Suggested Fix:** Smaller steps, and brackets squeezed in order when space runs out. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+- **Suggested Fix:** Smaller steps, and brackets squeezed in order when space runs out. Test: `horizontal_pairwise_brackets_stay_distinct_and_ordered_when_crowded`.
 
-### CB-2164 — Comparison badge overprints the error-bar line (open)
+### CB-2164 — Comparison badge overprints the error-bar line (fixed)
 - **Severity:** `P3` · Pass 1
 - **Location:** `crates/chart-core/src/scales/dispersion.rs`
 - **Evidence:** Both stand at the top of an untitled figure.
 - **Trigger / Impact:** "N of M comparisons shown" and "Error bars: 95% CI" overlap.
-- **Suggested Fix:** The error-bar line moves below the badge. The change is in and existing suites pass, but no test of its own has been written or seen to fail on the old code.
+- **Suggested Fix:** The error-bar line moves below the badge. Test: `untitled_dispersion_subtitle_moves_below_comparison_badge`.
 
 ### CB-2165 — Box and violin graphs of mean/SD tables do not name their bars (open)
 - **Severity:** `P2` · Pass 1
