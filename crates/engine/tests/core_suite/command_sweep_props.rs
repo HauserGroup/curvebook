@@ -281,7 +281,6 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("graph.addAnnotation", json!({ "sheet_id": "gr-1", "kind": "text", "text": "Peak", "x_pt": 180.0, "y_pt": 60.0 })),
             ("graph.applyStyle", json!({ "sheet_id": "gr-col", "style": { "palette": "PaulTolMuted", "frame_preset": "PlainBoxed" } })),
             ("graph.applyStyleFrom", json!({ "sheet_id": "gr-col", "donor_sheet_id": "gr-1" })),
-            ("graph.updateFigureStyle", json!({ "sheet_id": "gr-col" })),
             ("graph.linkAxes", json!({ "axis": "y", "sheet_ids": ["gr-1", "gr-col"], "group_id": "sweep-link-y", "name": "Shared Y" })),
             ("graph.unlinkAxes", json!({ "sheet_id": "gr-col", "axis": "y" })),
             ("graph.dismissAdvisory", json!({ "sheet_id": "gr-col", "code": "advisory_angle_encoding" })),
@@ -634,7 +633,6 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
         | "graph.addComparisonBrackets"
         | "graph.applyStyle"
         | "graph.applyStyleFrom"
-        | "graph.updateFigureStyle"
         | "graph.dismissAdvisory"
         | "graph.restoreAdvisories"
         | "graph.setDirectLabelOffset" => vec![

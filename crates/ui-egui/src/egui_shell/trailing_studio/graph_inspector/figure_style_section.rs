@@ -1,7 +1,7 @@
 //! Graph-level `FigureStyle` override and reset section (`F2.7`) rendered inside
 //! the Graph Inspector `Canvas` tab.
 
-use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphKind, GraphSheet};
+use curvebook_doc::{FigureStyle, GraphKind, GraphSheet};
 use curvebook_math::SafeClamp;
 use egui::Id;
 use serde_json::json;
@@ -107,29 +107,7 @@ pub(super) fn render_figure_style_section(
     }
 
     ui.add_space(gap);
-    let profile_key = match gs.spec.figure_style.profile {
-        FigureStyleProfile::UnifiedV1 => "inspector.graph.figure_style.profile_unified",
-        FigureStyleProfile::LegacyV1 => "inspector.graph.figure_style.profile_legacy",
-    };
-    widgets::dim_name(ui, tr(locale, profile_key));
-
-    if gs.spec.figure_style.profile == FigureStyleProfile::LegacyV1 {
-        ui.add_space(gap);
-        if studio_full_button(
-            ui,
-            tokens,
-            meta,
-            &StudioButtonSpec::new(
-                "inspector.graph.figure_style.upgrade_unified",
-                tr(locale, "inspector.graph.figure_style.upgrade_unified"),
-                tr(locale, "inspector.graph.figure_style.upgrade_unified.tooltip"),
-                ctx_in.enabled,
-            )
-            .with_command_id(Some("graph.updateFigureStyle")),
-        ) {
-            intents.push_engine("graph.updateFigureStyle", json!({ "sheet_id": gs.id.as_str() }));
-        }
-    }
+    widgets::dim_name(ui, tr(locale, "inspector.graph.figure_style.profile_unified"));
 
     let resolved = curvebook_chart::resolve_figure_style(app.document(), &gs.spec);
 
@@ -321,11 +299,7 @@ pub(super) fn render_figure_style_section(
         .with_command_id(Some("graph.setSpec"))
         .with_disabled_reason((ctx_in.enabled && !has_overrides).then_some(tr(locale, "inspector.graph.figure_style.reset.disabled"))),
     ) {
-        let clean_style = match gs.spec.figure_style.profile {
-            FigureStyleProfile::UnifiedV1 => FigureStyle::unified_v1(),
-            FigureStyleProfile::LegacyV1 => FigureStyle::legacy_v1(),
-        };
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": clean_style } }));
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": FigureStyle::unified_v1() } }));
     }
 }
 

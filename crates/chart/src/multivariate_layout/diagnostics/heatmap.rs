@@ -130,7 +130,6 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
         &mut scene.warnings,
     );
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut lbl_spec = graph.spec.heatmap_labels;
     let total_cells = n_rows.saturating_mul(n_cols);
     let annotate_cells = lbl_spec.annotate_cells && total_cells <= MAX_HEATMAP_ANNOTATED_CELLS;
@@ -178,7 +177,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
         let grid = RectPt::new(r.x + dendro_w, r.y, (r.width - dendro_w).max(20.0), r.height);
         // Names that do not fit side by side are slanted, as on any other graph.
         let slant = slant_for_colliding_names(lbl_spec, &label_metrics.resolved_col_labels, grid.width / (n_cols as f64), typography);
-        match slant.filter(|_| !legacy_v1) {
+        match slant {
             Some(angle) => lbl_spec.column_angle = angle,
             None => break (label_metrics, r, dendro_w, grid),
         }
@@ -197,7 +196,6 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
             col_order: &col_order,
             color: &color_spec,
             lbl_spec,
-            keep_all_names: legacy_v1,
             max_gap_frac: 0.4,
             cell_border_alpha: 160,
             cell_text: HeatmapCellTextStyle {
@@ -219,7 +217,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
                 rich: RichText::plain(cue.clone()),
                 anchor_pt: PointPt::new(grid.x + grid.width * 0.5, cue_y),
                 anchor: TextAnchor::Middle,
-                font_size_pt: style.heatmap_header_pt,
+                font_size_pt: style.dense_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(85, 92, 102),
             }));

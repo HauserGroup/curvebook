@@ -9,8 +9,8 @@
 use std::path::PathBuf;
 
 use curvebook_doc::{
-    AnalysisKind, BracketLabelMode, CURRENT_SCHEMA_VERSION, ChecklistStatus, GraphAxisScale, GraphKind, GraphicalDataObject, LineConnectionKind,
-    MultiplicityMethod, MultivariatePlotMode, OneWayMethod, ProjectDocument, ResultStatus, TableArchetype,
+    AnalysisKind, BracketLabelMode, CURRENT_SCHEMA_VERSION, GraphAxisScale, GraphKind, GraphicalDataObject, LineConnectionKind, MultiplicityMethod,
+    MultivariatePlotMode, OneWayMethod, ProjectDocument, ResultStatus, TableArchetype,
 };
 use curvebook_engine::examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, build_example_session_with_mode};
 use curvebook_engine::services::load_project_from_path;
@@ -19,15 +19,6 @@ fn audit_results_philosophy(label: &str, doc: &ProjectDocument, violations: &mut
     for rs in &doc.result_sheets {
         if !matches!(rs.status, ResultStatus::UpToDate) {
             violations.push(format!("{label}: result sheet `{}` has non-UpToDate status {:?}", rs.title(), rs.status));
-        }
-        for item in &rs.checklist {
-            if item.status == ChecklistStatus::Pass {
-                violations.push(format!(
-                    "{label}: result sheet `{}` checklist item `{}` uses deprecated ChecklistStatus::Pass (SP7.3)",
-                    rs.title(),
-                    item.assumption
-                ));
-            }
         }
         if let AnalysisKind::OneWayAnova(spec) = &rs.analysis.kind {
             if spec.method == OneWayMethod::OrdinaryAnova {

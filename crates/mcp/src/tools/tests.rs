@@ -811,7 +811,6 @@ fn is_readonly_ui_catalog_command_classifies_readonly_and_mutating_commands() {
     use super::live_control::is_readonly_ui_catalog_command;
 
     assert!(is_readonly_ui_catalog_command("ui.screenshot"));
-    assert!(is_readonly_ui_catalog_command("ui.result.applyRemediation"));
     assert!(is_readonly_ui_catalog_command("ui.result.inspectDiagnostics"));
     assert!(!is_readonly_ui_catalog_command("file.new"));
     assert!(!is_readonly_ui_catalog_command("edit.undo"));

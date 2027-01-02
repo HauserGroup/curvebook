@@ -12,18 +12,11 @@ use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bound
 pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBarSpec>);
 
 /// Omit the app-chosen 95% CI error bar at `n <= 3` in the default group-graph view (`F4.1`, `SP2.2`),
-/// without overriding user-chosen error bars or saved `LegacyV1` figures.
-pub(crate) fn should_omit_default_small_n_error_bar(
-    gdo: &GraphicalDataObject,
-    eb: &ErrorBarSpec,
-    n: usize,
-    has_stack_group: bool,
-    legacy_v1: bool,
-) -> bool {
+/// without overriding user-chosen error bars.
+pub(crate) fn should_omit_default_small_n_error_bar(gdo: &GraphicalDataObject, eb: &ErrorBarSpec, n: usize, has_stack_group: bool) -> bool {
     let is_stacked =
         has_stack_group && (eb.small_n == SmallNErrorBars::BeforeSchema16 || matches!(gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    !legacy_v1
-        && !is_stacked
+    !is_stacked
         && eb.is_omitted_at(n)
         && matches!(gdo, GraphicalDataObject::BarWithReplicates { replicate_overlay: Some(_), .. } | GraphicalDataObject::AlignedDotPlot { .. })
 }
@@ -34,23 +27,22 @@ pub(super) fn omission_hides_bar(item: &CategorySlotItem, active_eb: Option<&Err
     active_eb.is_none() && item.y_error_bars.is_some_and(|eb| eb.small_n == SmallNErrorBars::BeforeSchema16)
 }
 
-pub(super) fn effective_raw_error_bars(item: &CategorySlotItem, n: usize, legacy_v1: bool) -> Option<&ErrorBarSpec> {
+pub(super) fn effective_raw_error_bars(item: &CategorySlotItem, n: usize) -> Option<&ErrorBarSpec> {
     let eb = item.y_error_bars.as_ref()?;
-    (!should_omit_default_small_n_error_bar(&item.gdo, eb, n, item.stack_group.is_some(), legacy_v1)).then_some(eb)
+    (!should_omit_default_small_n_error_bar(&item.gdo, eb, n, item.stack_group.is_some())).then_some(eb)
 }
 
 pub(super) fn effective_raw_error_bars_for_graph<'a>(
     item: &'a CategorySlotItem,
     n: usize,
-    graph: &curvebook_doc::GraphSheet,
+    _graph: &curvebook_doc::GraphSheet,
 ) -> Option<&'a ErrorBarSpec> {
-    effective_raw_error_bars(item, n, matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1))
+    effective_raw_error_bars(item, n)
 }
 
 pub(super) fn resolve_summary_and_eb<'a>(
     item: &'a CategorySlotItem,
     summary: SummaryMeasure,
-    legacy_v1: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<SummaryEb<'a>> {
     match &item.payload {
@@ -58,7 +50,7 @@ pub(super) fn resolve_summary_and_eb<'a>(
         ExtractedKind::Raw(obs) => {
             let vals = raw_values(obs);
             let c = compute_central_tendency(&vals, summary, warnings)?;
-            let eb_eff = effective_raw_error_bars(item, vals.len(), legacy_v1);
+            let eb_eff = effective_raw_error_bars(item, vals.len());
             let (lo, hi) = eb_eff.map_or((c, c), |eb| compute_raw_error_bounds(&vals, c, summary, eb.metric, 0.05, warnings));
             Some((c, lo, hi, obs.clone(), eb_eff))
         }
@@ -270,7 +262,6 @@ pub(super) struct SegmentedViolinContourCfg<'a> {
     pub right_scale: f64,
     pub val_axis: &'a SegmentedAxis,
     pub is_horizontal: bool,
-    pub legacy_v1: bool,
     pub clip: RectPt,
 }
 
@@ -287,14 +278,7 @@ where
 
     let flush = |scene: &mut ChartScene, seg_idx: usize, right_pts: &mut Vec<PointPt>, left_pts: &mut Vec<PointPt>, emit_path: &mut F| {
         if right_pts.len() >= 2 {
-            let path = if cfg.legacy_v1 {
-                let mut contour = Vec::with_capacity(right_pts.len() + left_pts.len());
-                contour.extend_from_slice(right_pts);
-                contour.extend(left_pts.iter().rev().copied());
-                Path2D::polygon(&contour)
-            } else {
-                crate::curve_geom::build_fitted_violin_path(right_pts, left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
-            };
+            let path = crate::curve_geom::build_fitted_violin_path(right_pts, left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT);
             let seg_clip = cfg.val_axis.segment_clip_rect(cfg.clip, seg_idx);
             emit_path(scene, path, seg_clip);
         }

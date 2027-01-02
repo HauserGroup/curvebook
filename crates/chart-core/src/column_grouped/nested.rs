@@ -363,7 +363,6 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         total_units = total_units.saturating_add(n_units);
 
         let style = resolve_series_style(graph, g_idx, table.groups.len());
-        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
         let mut hides_bar = false;
         let draws_y_error_bars = matches!(
@@ -385,9 +384,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
                 single_unit_omitted_err = true;
             }
             effective_err = None;
-        } else if effective_err
-            .as_ref()
-            .is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1))
+        } else if effective_err.as_ref().is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false))
         {
             // A bar saved before schema v16 is drawn without its fill here, so it shows points only.
             hides_bar = effective_err.is_some_and(|eb| eb.small_n == SmallNErrorBars::BeforeSchema16);
@@ -596,8 +593,7 @@ pub fn nested_graph_unit_summary_for_sheet(graph: &GraphSheet, sheet: &curvebook
     let base_raw = nested_graph_unit_summary(graph, table)?;
     let total_observations: usize =
         table.groups.iter().flat_map(|g| g.cells.iter()).flat_map(|row| row.iter()).filter(|cell| cell.active_number().is_some()).count();
-    let is_legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let base = if !is_legacy_v1 && total_observations > 0 {
+    let base = if total_observations > 0 {
         if base_raw.contains("points are unit means") {
             base_raw.replace("points are unit means", "large points are unit means; small points are individual observations")
         } else {

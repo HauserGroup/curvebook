@@ -19,7 +19,6 @@ mod estimation_plot_sources;
 mod export_typography;
 mod forest_plot;
 mod histogram_chart;
-mod legacy_scene_equivalence;
 mod nested_unit_summary;
 mod point_brushing_preflight;
 mod protrusion_layout_and_shared_legend;

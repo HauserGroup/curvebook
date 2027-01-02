@@ -1051,7 +1051,7 @@ Provides a single shared post-estimation path across linear, mixed, and generali
 
 ## Publication typography and rendering micro-craft (R41)
 
-Small, self-contained publication-craft PRs (~100–350 LOC each) that build on CurveBook's existing `EqualArea` markers, OpenType `tnum`/kerning shaping, `kurbo::fit_to_bezpath` cubic curve fitting, and vector export backends with zero new UI knobs and zero `.curvebook` schema bumps. Gate visual and metric refinements on `FigureStyleProfile::UnifiedV1` so `LegacyV1` scene equivalence remains intact.
+Small, self-contained publication-craft PRs (~100–350 LOC each) that build on CurveBook's existing `EqualArea` markers, OpenType `tnum`/kerning shaping, `kurbo::fit_to_bezpath` cubic curve fitting, and vector export backends with zero new UI knobs and zero `.curvebook` schema bumps.
 
 ### Before 1.0 (obvious wins)
 
@@ -1060,7 +1060,7 @@ Owner: open · Status: todo · Was: typography & rendering micro-craft audit 202
 
 - [ ] Add `#[serde(default)] pub tabular_nums: bool` to `PositionedText` (`crates/chart-core/src/scene.rs`) and replace hardcoded `tabular_nums: false` in `crates/text/src/glyph_paths/mod.rs` (`ExportTypographyResolver::shape_export_run`) and `crates/text/src/shaping/ot_shape.rs` measurement so measured width and outlined glyphs match.
 - [ ] Thread `tabular_nums` into embedded-font PDF shaping (`crates/pdf/src/writer/fonts.rs`, currently limited to `FontFamilyKind::GridTabular`), SVG live-text (`font-variant-numeric="tabular-nums"`), and the Vello rasterizer.
-- [ ] Enable `tabular_nums = true` under `UnifiedV1` for Y-axis ticks, colorbar ticks, survival number-at-risk rows, and embedded result/summary tables, preserving `LegacyV1` byte-for-byte.
+- [ ] Enable `tabular_nums = true` under `UnifiedV1` for Y-axis ticks, colorbar ticks, survival number-at-risk rows, and embedded result/summary tables.
 
 ### R41.2 Axis spine corner crispness at meeting origins and frame corners
 Owner: jsture · Status: done — #851 · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0

@@ -12,11 +12,6 @@ use crate::ids::{FloatingNote, HookSource, RectPt, SheetId, SizePt, extract_temp
 use crate::image::{CropInsetsPt, ImageBorderSpec};
 pub use crate::layout_grid::{GridPanelPlacement, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec};
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
-const fn is_legacy_profile(profile: &FigureStyleProfile) -> bool {
-    matches!(profile, FigureStyleProfile::LegacyV1)
-}
-
 /// Default grid gutter between adjacent rows or columns on a [`LayoutSpec`] in typographic points (`12.0 pt`, `F2.6`/`F6.3`).
 pub const DEFAULT_LAYOUT_GUTTER_PT: f64 = 12.0;
 
@@ -403,8 +398,8 @@ pub struct LayoutSpec {
     /// Ordered z-stack (back-to-front) of placed graphs, tables, and text callouts (`<= MAX_LAYOUT_ITEMS`).
     pub items: Vec<LayoutItem>,
     /// Layout style profile governing reading-order badges (`F6.5`), layout-level visual vocabulary (`F6.4`),
-    /// and grid-edge axis label sharing (`F6.6`). Saved pre-R24.6b layouts deserialize as `LegacyV1` (`F2.11`).
-    #[serde(default, skip_serializing_if = "is_legacy_profile")]
+    /// and grid-edge axis label sharing (`F6.6`).
+    #[serde(default)]
     pub style_profile: FigureStyleProfile,
     /// When `true` (default on new `UnifiedV1` layouts), inner panels on linked grid axes drop repeated
     /// axis titles and tick labels (`F6.6`).

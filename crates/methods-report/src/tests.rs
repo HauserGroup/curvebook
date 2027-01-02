@@ -203,7 +203,7 @@ fn r20_7_report_scope_parsing_and_methods_vs_full_report() -> Result<(), Box<dyn
     });
     res.checklist.push(ChecklistItem {
         assumption: String::from("Residual normality"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("W = 0.98")),
         explanation: String::from("Residuals passed normality screening."),
         remediation: None,

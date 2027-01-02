@@ -320,16 +320,6 @@ const UI_COMMANDS_PRIMARY: &[UiCommandSpec] = &[
         headless: HeadlessReach::Partial(&["result.generateReport"]),
     },
     UiCommandSpec {
-        id: "ui.result.applyRemediation",
-        label: "Diagnostic Remediation (Disabled)",
-        shortcut: "",
-        params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
-        summary: "Deprecated under diagnostics-only policy; does not create sibling analyses or mutate the project.",
-        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.",
-        rank: ActionRank::Overflow,
-        headless: HeadlessReach::NeedsWindow,
-    },
-    UiCommandSpec {
         id: "ui.result.inspectDiagnostics",
         label: "Inspect Diagnostics",
         shortcut: "",
@@ -558,16 +548,6 @@ const UI_COMMANDS_PRIMARY: &[UiCommandSpec] = &[
         beginner: "Copy visual styling from an existing graph onto the active graph sheet.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["graph.applyStyleFrom"]),
-    },
-    UiCommandSpec {
-        id: "ui.graph.updateFigureStyle",
-        label: "Update to Current Figure Style",
-        shortcut: "",
-        params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"all_graphs\":\"optional bool\"}",
-        summary: "Upgrade the active graph or layout (or all legacy graphs and layouts) to the current UnifiedV1 publication figure style.",
-        beginner: "Updates legacy saved figures and layouts to the current unified publication style while preserving custom overrides.",
-        rank: ActionRank::Overflow,
-        headless: HeadlessReach::Engine(&["graph.updateFigureStyle"]),
     },
     UiCommandSpec {
         id: "ui.layout.composer.open",

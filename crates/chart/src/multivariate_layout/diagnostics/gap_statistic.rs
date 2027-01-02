@@ -107,9 +107,8 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
     {
         // Whole numbers only, as many as have room.
         let style = crate::resolve_figure_style(doc, &graph.spec);
-        let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let pt_per_k = 0.7 * scene.width_pt / (k_max - k_min + 1.0);
-        seg.major_tick_interval = Some(if legacy_v1 { 1.0 } else { (1.6 * style.tick_pt / pt_per_k).ceil().max(1.0) });
+        seg.major_tick_interval = Some((1.6 * style.tick_pt / pt_per_k).ceil().max(1.0));
     }
 
     let (x_axis, y_axis) = layout_diag_xy_frame(
@@ -139,16 +138,12 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         };
         let style = crate::resolve_figure_style(doc, &graph.spec);
         let paper = scene.background.unwrap_or(Rgba8::WHITE);
-        let label_color = if matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
-            accent
-        } else {
-            accent.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK)
-        };
+        let label_color = accent.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(k_text),
             anchor_pt: PointPt::new(lbl_x, r.y + 11.0),
             anchor,
-            font_size_pt: style.threshold_label_pt,
+            font_size_pt: style.annotation_pt,
             rotation_deg: 0.0,
             color: label_color,
         }));

@@ -487,11 +487,10 @@ fn graph_inspector_and_modals_audit_hygiene_regressions() -> TestRes {
 }
 
 #[test]
-fn canvas_inspector_restores_dismissed_advisories_and_upgrades_legacy_figure_style() -> TestRes {
+fn canvas_inspector_restores_dismissed_advisories_and_shows_figure_style() -> TestRes {
     let (mut app, xy_id) = seed_xy_app(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]);
-    exec(&mut app, "graph.create", json!({ "sheet_id": "g-adv", "data_sheet_id": xy_id.as_str(), "title": "Legacy Advisory Graph", "kind": "xy" }))?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-adv", "data_sheet_id": xy_id.as_str(), "title": "Advisory Graph", "kind": "xy" }))?;
     exec(&mut app, "graph.dismissAdvisory", json!({ "sheet_id": "g-adv", "code": "advisory_overplotting" }))?;
-    exec(&mut app, "graph.setSpec", json!({ "sheet_id": "g-adv", "spec": { "figure_style": { "profile": "LegacyV1" } } }))?;
     select_sheet_app_synced(&mut app, "g-adv")?;
     app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_driver(app, 1440.0, 860.0);
@@ -515,17 +514,18 @@ fn canvas_inspector_restores_dismissed_advisories_and_upgrades_legacy_figure_sty
         assert!(!btn.enabled && btn.disabled_reason.is_some(), "restore_advisories should disable with reason once empty");
     }
 
-    // 2. Upgrade LegacyV1 graph to UnifiedV1 via Figure Style disclosure.
+    // 2. Open Figure Style disclosure and verify UnifiedV1 controls render without legacy upgrade button.
     scroll_inspector_to(&mut driver, "inspector.graph.figure_style.toggle")?;
     driver.click_widget_id("inspector.graph.figure_style.toggle")?;
-    scroll_inspector_to(&mut driver, "inspector.graph.figure_style.upgrade_unified")?;
-    driver.click_widget_id("inspector.graph.figure_style.upgrade_unified")?;
+    assert!(
+        driver.frame_meta().find_by_widget_id("inspector.graph.figure_style.upgrade_unified").is_none(),
+        "Legacy upgrade button must not exist after LegacyV1 retirement"
+    );
     assert_eq!(
         driver.state().app.document().graph_sheet(&SheetId::new("g-adv")).map(|g| g.spec.figure_style.profile),
         Some(curvebook_doc::FigureStyleProfile::UnifiedV1),
-        "Update to Unified Style must upgrade LegacyV1 to UnifiedV1"
     );
-    assert_clean_frame(&driver, "canvas_restore_advisories_and_legacy_upgrade")
+    assert_clean_frame(&driver, "canvas_restore_advisories_and_figure_style")
 }
 
 #[test]

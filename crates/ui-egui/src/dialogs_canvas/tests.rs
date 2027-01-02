@@ -53,7 +53,7 @@ fn duplicate_prompt_and_checklist_counts_work() {
         explanation: String::from("Mild skew"),
         remediation: None,
     });
-    assert_eq!(ResultSheetViewState::checklist_summary_counts(&res), (0, 1, 0, 0));
+    assert_eq!(ResultSheetViewState::checklist_summary_counts(&res), (1, 0, 0));
     doc.add_result_sheet(res).expect("add result");
 
     let mut dialogs = CanvasDialogState::default();
@@ -160,14 +160,14 @@ fn assumption_banner_is_diagnostics_only_without_remediation_or_prescriptions() 
     assert!(!neutralized.limitation_note.to_ascii_lowercase().contains("exclude outlier"));
 
     // Inconclusive / small-N `ChecklistStatus::Info` items also surface diagnostics-only banners,
-    // whereas routine `Pass` items yield `None`.
+    // whereas routine `Info` items yield `None`.
     let anova_spec = AnalysisSpec::new("res-a", "d1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("anova spec");
     let mut anova_res = ResultSheet::new(anova_spec).expect("anova res");
     anova_res.checklist = vec![ChecklistItem {
-        assumption: String::from("Normality test power"),
-        status: ChecklistStatus::Pass,
+        assumption: String::from("Normality check (Shapiro-Wilk)"),
+        status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("p = 0.42")),
-        explanation: String::from("Passed Shapiro-Wilk."),
+        explanation: String::from("Consistent with Gaussian noise."),
         remediation: None,
     }];
     assert!(AssumptionDiagnosticBanner::from_result(&anova_res).is_none());

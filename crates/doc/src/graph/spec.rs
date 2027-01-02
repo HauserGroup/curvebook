@@ -656,8 +656,8 @@ pub struct GraphSpec {
     pub aspect_mode: AspectMode,
     /// Point-count threshold above which dense scatter/marker layers are marked for selective
     /// rasterization during vector export (`PDF`/`SVG`), keeping axes, ticks, text, and fitted
-    /// curves pure vector (`None` uses the automatic default threshold of `5,000` points under
-    /// `UnifiedV1` and stays off under `LegacyV1`; `Some(0)` explicitly disables it).
+    /// curves pure vector (`None` uses the automatic default threshold of `5,000` points;
+    /// `Some(0)` explicitly disables it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rasterize_dense_scatter_threshold: Option<usize>,
     /// Optional typed, source-bound live figure caption with preserved author prose, overridden

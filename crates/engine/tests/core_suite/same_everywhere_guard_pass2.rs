@@ -1135,12 +1135,6 @@ fn pass2_graph_layout_sheet_project_edit_invariants() {
             "size_pt",
         ),
         ("G11 graph.unlinkAxes axis without sheet_id", "graph.unlinkAxes", json!({ "group_id": "missing", "axis": "x" }), "axis"),
-        (
-            "G12 graph.updateFigureStyle all_graphs=true + sheet_id",
-            "graph.updateFigureStyle",
-            json!({ "all_graphs": true, "sheet_id": "g_col" }),
-            "all_graphs",
-        ),
         ("G13 graph.setAxes on PartsOfWhole", "graph.setAxes", json!({ "sheet_id": "g_pow", "axis": "y", "title": "Pct" }), "partsofwhole"),
         ("G13 graph.setAxes y2_axis on Survival", "graph.setAxes", json!({ "sheet_id": "g_surv", "y2_axis": { "title": "Right" } }), "y2_axis"),
         (

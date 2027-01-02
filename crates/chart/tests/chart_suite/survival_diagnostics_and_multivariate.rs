@@ -1766,7 +1766,7 @@ fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestR
 #[test]
 fn bubble_size_scale_all_five_f5_1_cases_and_size_guide() -> TestResult {
     use curvebook_chart::scales::{BubbleMarkKind, BubbleSizeScale, NO_SIZE_STROKE_COLOR, ZERO_DOT_RADIUS_PT};
-    use curvebook_doc::{ColorChannelMapping, FigureStyleProfile, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+    use curvebook_doc::{ColorChannelMapping, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
 
     // 1. Unit-level mapping invariants across all 5 F5.1 cases.
     let scale = BubbleSizeScale::from_values([Some(100.0), Some(25.0), Some(-25.0), Some(0.0), Some(0.1), None], 3.0, 12.0);
@@ -1879,20 +1879,12 @@ fn bubble_size_scale_all_five_f5_1_cases_and_size_guide() -> TestResult {
         "all-zero bubbles must use zero dot (clamped meta hit radius 3.0, never midpoint 7.5): {:?}",
         scene_zero.plotted_points
     );
-
-    // 4. LegacyV1 preserves legacy sizing (no missing_bubble_size warning, no size guide).
-    let mut gs_legacy = gs.clone();
-    gs_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    let scene_legacy = compile_graph(&gs_legacy, &doc)?;
-    assert!(!scene_legacy.warnings.iter().any(|w| w.code == "missing_bubble_size"));
-    assert!(!plain_texts(&scene_legacy).iter().any(|t| t == "No size"));
     Ok(())
 }
 
 #[test]
 fn excluded_points_render_as_open_grey_marks_across_families_f4_3() -> TestResult {
     use curvebook_chart::EXCLUDED_POINT_STROKE_COLOR;
-    use curvebook_doc::FigureStyleProfile;
 
     let count_excluded_marks = |scene: &ChartScene| -> usize {
         scene
@@ -1922,13 +1914,9 @@ fn excluded_points_render_as_open_grey_marks_across_families_f4_3() -> TestResul
     let sc_col = compile_graph(&gs_col, &doc_col)?;
     assert_eq!(count_excluded_marks(&sc_col), 1, "Column UnifiedV1 must draw 1 open grey excluded mark");
 
-    let mut gs_col_hide = gs_col.clone();
+    let mut gs_col_hide = gs_col;
     gs_col_hide.spec.hide_excluded_points = true;
     assert_eq!(count_excluded_marks(&compile_graph(&gs_col_hide, &doc_col)?), 0, "hide_excluded_points suppresses mark");
-
-    let mut gs_col_leg = gs_col;
-    gs_col_leg.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
-    assert_eq!(count_excluded_marks(&compile_graph(&gs_col_leg, &doc_col)?), 0, "LegacyV1 omits excluded mark (F2.11)");
 
     // 2. Grouped table: excluded replicate draws as open grey mark.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 1, 1)?;

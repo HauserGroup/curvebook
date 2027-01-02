@@ -1,6 +1,6 @@
 //! Reading order, grid position, and printed badge of every panel on a layout page.
 
-use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet};
+use curvebook_doc::{LayoutItem, LayoutSheet};
 
 use super::layout_vocab::{LiveGraphMeta, compute_column_bands, compute_reading_order_and_rows};
 use super::protrusions::{ResolvedGridAssignments, resolve_grid_assignments};
@@ -43,12 +43,11 @@ fn ranks_of(reading_order: &[usize]) -> Vec<usize> {
 /// Resolve reading order from where panels are drawn: solved grid cells under an enabled protrusion
 /// grid (`CB-2020`), otherwise the stored bounds (`F6.5`).
 pub(super) fn resolve_panel_order(layout: &LayoutSheet, metas: &[LiveGraphMeta<'_>]) -> PanelOrder {
-    let is_legacy = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
     let bounds: Vec<RectPt> = metas.iter().map(|m| m.bounds).collect();
-    let (mut reading_order, row_indices) = compute_reading_order_and_rows(&bounds, is_legacy);
+    let (mut reading_order, row_indices) = compute_reading_order_and_rows(&bounds);
     let col_indices = compute_column_bands(&bounds);
     let mut reading_rank_of = ranks_of(&reading_order);
-    let grid = (!is_legacy && layout.spec.protrusion_grid.enabled && layout.spec.protrusion_grid.validate().is_ok())
+    let grid = (layout.spec.protrusion_grid.enabled && layout.spec.protrusion_grid.validate().is_ok())
         .then(|| resolve_grid_assignments(layout, metas, &row_indices, &col_indices, &reading_rank_of));
     if let Some(grid) = &grid {
         reading_order.sort_by_key(|&idx| (grid.panel_rows.get(idx).copied(), grid.panel_cols.get(idx).copied(), idx));

@@ -657,14 +657,6 @@ fn hiding_or_excluding_observation_removes_marker_error_bar_and_line_vertex() ->
         "connecting line must not retain vertex at hidden row 1 x={:.2}: {hid_lines:?}",
         row1_pt.x
     );
-    let mut gs_hidden_legacy = gs_hidden.clone();
-    gs_hidden_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let legacy_hid_scene = compile_graph(&gs_hidden_legacy, &doc_base)?;
-    assert_eq!(
-        stroked_segments_with_color(&legacy_hid_scene, line_color, true).len(),
-        2,
-        "LegacyV1 must preserve legacy bridging across hidden row 1 (F2.11)"
-    );
 
     // Subcase B: Cell::excluded_number on all replicates of row 2 removes its marker, error bar, and line vertex.
     let (doc_excl, _ds_excl, gs_excl) = make_xy_doc(true)?;
@@ -717,15 +709,6 @@ fn hiding_or_excluding_observation_removes_marker_error_bar_and_line_vertex() ->
         })
         .count();
     assert_eq!(hidden_grey_strokes, 0, "hide_excluded_points=true must suppress open grey excluded marks");
-
-    let mut gs_excl_legacy = gs_excl.clone();
-    gs_excl_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let legacy_excl_scene = compile_graph(&gs_excl_legacy, &doc_excl)?;
-    assert_eq!(
-        stroked_segments_with_color(&legacy_excl_scene, line_color, true).len(),
-        2,
-        "LegacyV1 must preserve legacy bridging across excluded row 2 (F2.11)"
-    );
 
     // Subcase C: Column chart cell exclusion removes the excluded point from plotted_points and summary bar height.
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4)?;
@@ -1113,7 +1096,7 @@ fn selective_raster_layer_marks_dense_scatter_only_and_preserves_vector_curves_a
 }
 
 #[test]
-fn dense_scatter_uses_automatic_threshold_and_preserves_legacy_v1() -> TestResult {
+fn dense_scatter_uses_automatic_threshold() -> TestResult {
     let n = curvebook_chart::DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD;
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, n)?;
     for r in 0..n {
@@ -1133,14 +1116,9 @@ fn dense_scatter_uses_automatic_threshold_and_preserves_legacy_v1() -> TestResul
     assert_eq!(unified_scene.raster_layers[0].primitive_len(), n);
 
     // Some(0) explicitly disables selective rasterization.
-    let mut disabled = gs.clone();
+    let mut disabled = gs;
     disabled.spec.rasterize_dense_scatter_threshold = Some(0);
     assert!(compile_graph(&disabled, &doc)?.raster_layers.is_empty());
-
-    // LegacyV1 preserves F2.11 behavior with None.
-    let mut legacy = gs;
-    legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    assert!(compile_graph(&legacy, &doc)?.raster_layers.is_empty());
     Ok(())
 }
 
@@ -1273,15 +1251,6 @@ fn fitted_support_splits_extrapolation_marks_dashed_boundary_and_extrapolated_ec
     assert!(
         sc_dashed.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "extrap.")),
         "dashed series must mark the extrapolation boundary explicitly with 'extrap.' label"
-    );
-
-    // 4. Saved LegacyV1 graph with a dashed connecting line keeps its non-ambiguous fitted curve solid (F2.11).
-    let mut gs_legacy = gs_dashed.clone();
-    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
-    assert!(
-        !sc_legacy.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "extrap.")),
-        "LegacyV1 graph with dashed connecting line must keep non-ambiguous fitted curve interior solid"
     );
     Ok(())
 }

@@ -140,7 +140,7 @@ fn build_project() -> ProjectDocument {
     res.checklist = vec![
         ChecklistItem {
             assumption: "Normality of residuals (Shapiro-Wilk)".into(),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: Some("W = 0.97, p = 0.62".into()),
             explanation: "Consistent with Gaussian.".into(),
             remediation: None,
@@ -235,7 +235,7 @@ fn result_viewer_checklist_and_constant_hook_picker_work() {
     let res = doc.result_sheet(&"res-anova".into()).unwrap();
     assert!(app.canvas_dialogs.result_view.select_tab_by_id(res, "comparisons"));
     assert_eq!(app.canvas_dialogs.result_view.active_tab(res).map(|t| t.id.as_str()), Some("comparisons"));
-    assert_eq!(ResultSheetViewState::checklist_summary_counts(res), (1, 1, 0, 0));
+    assert_eq!(ResultSheetViewState::checklist_summary_counts(res), (1, 0, 1));
     app.canvas_dialogs.result_view.checklist_filter = curvebook_ui_egui::dialogs_canvas::ChecklistSeverityFilter::WarningsAndViolations;
     assert_eq!(app.canvas_dialogs.result_view.visible_checklist(res).len(), 1);
     assert_eq!(
@@ -838,7 +838,7 @@ fn legacy_pass_and_info_checklists_render_unflagged_in_ui_helpers() {
     rs.checklist = vec![
         ChecklistItem {
             assumption: String::from("Legacy normality check"),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: Some(String::from("W = 0.98, p = 0.74")),
             explanation: String::from("Saved by an earlier release."),
             remediation: None,
@@ -852,10 +852,11 @@ fn legacy_pass_and_info_checklists_render_unflagged_in_ui_helpers() {
         },
     ];
 
-    let roundtripped: ResultSheet = serde_json::from_str(&serde_json::to_string(&rs).unwrap()).unwrap();
-    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Pass);
+    let legacy_json = serde_json::to_string(&rs).unwrap().replacen("\"status\":\"Info\"", "\"status\":\"Pass\"", 1);
+    let roundtripped: ResultSheet = serde_json::from_str(&legacy_json).unwrap();
+    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Info);
     assert_eq!(roundtripped.checklist[1].status, ChecklistStatus::Info);
-    assert_eq!(ResultSheetViewState::checklist_summary_counts(&roundtripped), (1, 0, 0, 1));
+    assert_eq!(ResultSheetViewState::checklist_summary_counts(&roundtripped), (0, 0, 2));
     assert!(
         AssumptionDiagnosticBanner::from_result(&roundtripped).is_none(),
         "legacy Pass and routine Info items must not trigger an assumption warning banner"

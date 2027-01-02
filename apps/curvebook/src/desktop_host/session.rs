@@ -81,8 +81,7 @@ fn push_bounded_dirty_command(dirty_commands: &mut Vec<String>, label: String) {
 /// Return `true` when `ui_command_id` is guaranteed to touch only UI shell state and never mutate
 /// `Session` (`CB-1208`).
 pub(crate) fn is_pure_ui_command(ui_command_id: &str) -> bool {
-    (is_read_only_ui_command(ui_command_id) && ui_command_id != "ui.result.applyRemediation")
-        || matches!(ui_command_id, "ui.print.open" | "file.print" | "ui.screenshot")
+    is_read_only_ui_command(ui_command_id) || matches!(ui_command_id, "ui.print.open" | "file.print" | "ui.screenshot")
 }
 
 pub(crate) fn command_may_mutate_for_background_guard(command_id: &str) -> bool {

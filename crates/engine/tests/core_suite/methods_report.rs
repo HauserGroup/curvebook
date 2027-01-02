@@ -2214,7 +2214,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_reml_interior.status = ResultStatus::UpToDate;
     res_reml_interior.checklist.push(ChecklistItem {
         assumption: String::from("REML convergence and variance boundaries"),
-        status: ChecklistStatus::Pass,
+        status: ChecklistStatus::Info,
         diagnostic_metric: None,
         explanation: String::from("Converged to an interior stationary point."),
         remediation: None,

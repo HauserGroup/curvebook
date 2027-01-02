@@ -361,12 +361,7 @@ fn qol3_qol6_qol7_exclude_reason_report_and_remediation_sibling() {
         (init_res, init_undo, Some("res-t"))
     );
 
-    let mut app = h.driver.state().app.clone();
-    assert!(
-        dispatch_ui_command(&mut app, "ui.result.applyRemediation", &json!({ "result_sheet_id": "res-t" }))
-            .unwrap_err()
-            .contains("diagnostics_only_policy")
-    );
+    let app = h.driver.state().app.clone();
     assert_eq!(app.document().result_sheets.len(), init_res);
     assert!(
         matches!(app.document().result_sheet(&"res-t".into()).unwrap().analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::WelchT)
@@ -391,13 +386,7 @@ fn qol7_assumption_banner_reports_small_n_info_and_blocks_remediation_mutation()
 
     let inspected = dispatch_ui_command(&mut app, "ui.result.inspectDiagnostics", &json!({ "result_sheet_id": "res-t" })).unwrap().unwrap();
     assert_eq!((inspected["mutated"].as_bool(), inspected["tab_id"].as_str()), (Some(false), Some("diagnostics")));
-    let count = app.document().result_sheets.len();
-    assert!(
-        dispatch_ui_command(&mut app, "ui.result.applyRemediation", &json!({ "result_sheet_id": "res-t" }))
-            .unwrap_err()
-            .contains("diagnostics_only_policy")
-    );
-    assert_eq!(app.document().result_sheets.len(), count);
+    assert_eq!(app.document().result_sheets.len(), 1);
 }
 
 #[test]

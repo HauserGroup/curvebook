@@ -5,7 +5,7 @@
 #[path = "../../examples/figure_gallery_parts/fixtures.rs"]
 mod gallery_fixtures;
 
-use curvebook_chart::{ScenePrimitive, UNIFIED_V1_STYLE, compile_graph, legacy_figure_style_for_family, preflight_check_scene, resolve_figure_style};
+use curvebook_chart::{ScenePrimitive, UNIFIED_V1_STYLE, compile_graph, preflight_check_scene, resolve_figure_style};
 use curvebook_doc::{
     Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarMetric,
     ErrorBarSpec, FigureStrokeRoles, FigureStyle, FigureStyleProfile, FigureTypeRoles, GraphKind, GraphSheet, GraphicalDataObject, GroupedTable,
@@ -215,13 +215,6 @@ fn figure_style_cascade_resolves_profile_project_and_graph_layers() -> TestResul
     assert_eq!(unified.typography().title_pt, 12.0);
     assert_eq!(unified.typography().fit_summary_pt, 8.5);
 
-    // Switching profile to LegacyV1 yields frozen per-family legacy defaults.
-    gs.spec.figure_style = FigureStyle::legacy_v1();
-    let legacy = resolve_figure_style(&doc, &gs.spec);
-    assert_eq!(legacy, legacy_figure_style_for_family(GraphKind::Xy));
-    assert_eq!(legacy.profile, FigureStyleProfile::LegacyV1);
-    assert_eq!(legacy.arrow_pt, 1.25);
-
     // Project override applies beneath graph override (F2.7).
     gs.spec.figure_style = FigureStyle::unified_v1();
     doc.figure_style = Some(FigureStyle {
@@ -301,7 +294,7 @@ fn fd4_all_16_diagnostic_plot_kinds_pass_single_column_preflight() -> TestResult
 }
 
 #[test]
-fn f45_dispersion_and_whisker_labels_appear_in_unified_and_preserve_legacy_v1() -> TestResult {
+fn f45_dispersion_and_whisker_labels_appear_in_unified() -> TestResult {
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?;
     col.data_sets[0].title = String::from("Ctrl");
@@ -342,12 +335,6 @@ fn f45_dispersion_and_whisker_labels_appear_in_unified_and_preserve_legacy_v1() 
         let texts = scene_texts(&scene);
         assert!(texts.iter().any(|t| t.contains("Error bars:") && t.contains(expected)), "expected {expected} subtitle in {texts:?}");
         assert!(preflight_check_scene(&scene).is_empty(), "preflight must stay clean for {metric:?}");
-
-        // LegacyV1 omits the new dispersion subtitle to preserve F2.11 equivalence.
-        gs.spec.figure_style = FigureStyle::legacy_v1();
-        let legacy_scene = compile_graph(&gs, &doc)?;
-        let legacy_texts = scene_texts(&legacy_scene);
-        assert!(!legacy_texts.iter().any(|t| t.contains("Error bars:")), "LegacyV1 must not emit F4.5 subtitle");
     }
 
     for (whiskers, expected) in [
@@ -422,11 +409,6 @@ fn f47_monochrome_print_differentiates_line_dashes_across_xy_and_km() -> TestRes
         xy_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(s), .. } if s.dash == LineDashStyle::LongDash));
     assert!(xy_has_dashed, "second XY series should render with a dashed stroke in MonochromePrint");
     assert!(xy_has_long_dash, "third XY series should preserve explicit LongDash override");
-
-    // LegacyV1 keeps Solid for default series
-    xy_gs.spec.figure_style = FigureStyle::legacy_v1();
-    let legacy_xy_legend = curvebook_chart::scales::legend_entries_from_graph_spec(&xy_gs.spec, &doc);
-    assert_eq!(legacy_xy_legend[1].dash_style, Some(LineDashStyle::Solid));
 
     // Multi-cohort Kaplan-Meier survival curves under MonochromePrint
     let mut surv = SurvivalTable::new(2, 4)?;

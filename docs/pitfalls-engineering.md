@@ -148,7 +148,7 @@ Sections: [Rust](#rust) · [Git & PRs](#git-and-pull-requests) · [Build, CI & s
 - **Clip marks and curves at axis limits and breaks; do not drop or flatten them** (test shortened, broken, log, and reversed axes, and warn about omitted points).
 - **Preserve pre-BiDi logical UTF-8 slices for PDF `/ActualText`** rather than reconstructing strings from post-BiDi shaped glyph codepoints.
 - **Gate `consume_key` on `ActiveModalKind` and filter overlays by `ov.enabled`** ([pitfalls.md #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)).
-- **Pass explicit axis/style policy flags rather than `thread_local!` toggles** (`crates/chart-core/src/scales/`), and test scenes under current defaults as well as `LegacyV1` fixtures.
+- **Pass explicit axis/style policy flags rather than `thread_local!` toggles** (`crates/chart-core/src/scales/`), and test scenes under current defaults as well as migrated pre-v12 fixtures.
 
 ## Shell and agent tooling
 

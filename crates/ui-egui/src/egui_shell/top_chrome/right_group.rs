@@ -312,7 +312,7 @@ pub(crate) fn query_inline_search_items(
             let live_ok = live.ui_command_enabled(app, command_id);
             let route_ok = matches!(command_id.as_str(), "sheet.delete" | "ui.info.removeConstant")
                 || resolve_palette_route(app, command_id, *is_ui_command).is_some();
-            item.enabled = command_id != "ui.result.applyRemediation" && live_ok && route_ok;
+            item.enabled = live_ok && route_ok;
         }
     }
     items
