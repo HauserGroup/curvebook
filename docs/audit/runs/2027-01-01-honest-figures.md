@@ -201,7 +201,7 @@ P2, fixed. Volcano, Bland-Altman, forest, PCA, dendrogram and gap statistic plot
 ### F23: the names of a heatmap's rows and columns are printed over each other
 P3, fixed on 2027-01-02. In the first version, column names that do not fit side by side became slanted or vertical, but row names (from about 25 rows on a standard page) and very many column names still overlapped. Leaving out some of the names fixes it, but two older tests expect every name (`delta_heatmap_truncation_never_silently_reclusters_user_clustering`, `delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap`).
 
-Decision 3: every second or third name and so on is drawn, and a warning counts the missing ones. The two older tests keep all their assertions and draw their heatmaps on a page with room for every name.
+Decision 3: crowded names get smaller type, down to 5 pt, and slanted column names turn upright. When that is not enough, every second or third name and so on is drawn, and a warning counts the missing ones. The two older tests keep all their assertions and draw their heatmaps on a page with room for every name.
 
 ### F24: a pie from a column table drops negative values without a message
 P3, fixed. 40, 30, -10, 30 gave three slices that add up to 100 %. A parts-of-whole table with a negative value draws nothing and now says why.
@@ -228,7 +228,7 @@ P3, fixed. Found by the blind searcher. "100" and "1000" read as one number. One
 P3, fixed. Found by the blind searcher. Same fault as F16, other orientation and a legend below.
 
 ### F32: long names of the rows or columns of a page overlap
-P3, fixed. Found by the blind searcher. The type now gets smaller, down to 6 pt.
+P3, fixed. Found by the blind searcher. The type now gets smaller, down to 5 pt.
 
 ### F33: names in the table of numbers at risk are too faint
 P3, fixed. Found by the blind searcher. The fourth group of the default palette had a contrast of 1.7 to 1. The names now get a darker shade of their colour.
@@ -250,7 +250,7 @@ P2, fixed. Found by the reviewer. Smallest case: two groups called "Untreated co
 ### F38: the names of very many groups overlap
 P3, fixed on 2027-01-02. 24 columns at the standard page size printed their names over each other.
 
-Decision 3: a group plot never leaves out a name. The names stand upright, in type down to 6 pt when they are crowded. With far more groups than the page can hold they still overlap, and the check before export says so.
+Decision 3: a group plot never leaves out a name. The names stand upright, in type down to 5 pt when they are crowded. With far more groups than the page can hold they still overlap, and the check before export says so.
 
 ### Reported by the reviewer and left
 - The warning about hidden points in a before-after graph also counts points whose line is still partly visible.

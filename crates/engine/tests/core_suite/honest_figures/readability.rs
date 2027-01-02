@@ -331,6 +331,36 @@ fn names_of_many_rows_and_columns_do_not_overlap() {
     r.finish("many names", &[]);
 }
 
+/// Names are left out only when smaller type does not make room for them.
+#[test]
+fn a_heatmap_of_usual_size_shows_every_name() {
+    let mut r = Report::default();
+    for (cols, rows) in [(4, 6), (13, 6), (13, 14)] {
+        for angle in ["angled_45", "horizontal_0", "vertical_90"] {
+            let mut s = Session::new();
+            let names: Vec<String> = (1..=cols).map(|k| format!("Marker {k}")).collect();
+            // Long names of rows leave less width for the cells.
+            let row_names: Vec<String> = (1..=rows).map(|k| format!("Recovery {k}")).collect();
+            let value = |c: usize, i: usize| Some(((i * 7 + c * 13 + i * c) % 29) as f64);
+            grouped_table(&mut s, "d", &(0..cols).map(|c| vec![(0..rows).map(|i| value(c, i)).collect()]).collect::<Vec<_>>());
+            ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "d", "titles": names }));
+            ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": row_names }));
+            graph(&mut s, "g", "d", None, Some("diag.heatmap"));
+            ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g", "heatmap_labels": { "column_angle": angle } }));
+            let sc = scene(&s, "g");
+            let case = format!("{cols} columns, {rows} rows, {angle}");
+            r.cases += 1;
+            check_text(&mut r, &case, &sc);
+            let all: Vec<&String> = names.iter().chain(&row_names).collect();
+            let drawn = texts(&sc).iter().filter(|t| all.contains(&&t.rich.plain_text())).count();
+            if drawn != all.len() || sc.warnings.iter().any(|w| w.code == "heatmap_names_omitted") {
+                r.push("NAME_MISSING", case, format!("{drawn} of {} names; warnings: {}", all.len(), warning_list(&sc)));
+            }
+        }
+    }
+    r.finish("usual heatmaps", &[]);
+}
+
 /// A group without its name cannot be identified, so names of many groups stand upright instead.
 #[test]
 fn names_of_many_groups_stand_upright_and_are_all_there() {

@@ -355,8 +355,8 @@ pub(crate) struct CategoricalXMarginNeeds {
     pub extra_right_pt: f64,
 }
 
-/// Smallest type that names of groups are set in to keep them apart.
-const MIN_NAME_PT: f64 = 6.0;
+/// Smallest type that names of groups are set in to keep them apart: the print minimum of the preflight.
+const MIN_NAME_PT: f64 = 5.0;
 
 /// Determine whether horizontal categorical X-axis tick labels would collide and, if so,
 /// compute an automatic rotation angle (degrees, negative = slanted down-left) and the resulting
