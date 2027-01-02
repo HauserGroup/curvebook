@@ -532,6 +532,8 @@ impl UiApp {
         self.egui_views.trailing_studio.layout.panel_size_draft = None;
         self.egui_views.app_modals.decimal_format_popover = None;
         self.egui_views.app_modals.insert_col_rows_popover = None;
+        self.egui_views.top_chrome.preflight_popover_open = false;
+        self.egui_views.top_chrome.preflight_sheet_id = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();
     }

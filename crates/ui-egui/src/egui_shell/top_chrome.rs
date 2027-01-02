@@ -5,6 +5,7 @@
 mod dropdowns;
 mod icons;
 mod menu_parity;
+mod preflight_popover;
 mod right_group;
 mod tier2_buttons;
 mod tier2_groups;
@@ -49,6 +50,8 @@ pub struct TopChromeEguiState {
     pub palette_gallery_open: bool,
     pub graph_type_gallery_open: bool,
     pub graph_type_hover_option_id: Option<String>,
+    pub preflight_popover_open: bool,
+    pub preflight_sheet_id: Option<SheetId>,
     gallery_anchor: Option<Rect>,
     pub open_dropdown_id: Option<String>,
     pub active_in_window_menu: Option<String>,
@@ -69,6 +72,8 @@ impl TopChromeEguiState {
         self.palette_gallery_open = false;
         self.graph_type_gallery_open = false;
         self.graph_type_hover_option_id = None;
+        self.preflight_popover_open = false;
+        self.preflight_sheet_id = None;
         self.gallery_anchor = None;
         self.open_dropdown_id = None;
         self.active_in_window_menu = None;
@@ -81,6 +86,8 @@ impl TopChromeEguiState {
         self.palette_gallery_open = false;
         self.graph_type_gallery_open = false;
         self.graph_type_hover_option_id = None;
+        self.preflight_popover_open = false;
+        self.preflight_sheet_id = None;
         self.gallery_anchor = None;
         self.open_dropdown_id = None;
         self.active_in_window_menu = None;
@@ -275,6 +282,7 @@ pub(super) struct Tier1Anchors {
     pub(super) search_capsule: Option<Rect>,
     pub(super) palette_gallery: Option<Rect>,
     pub(super) graph_type_gallery: Option<Rect>,
+    pub(super) preflight: Option<Rect>,
     pub(super) dropdown_trigger: Option<Rect>,
 }
 
@@ -457,6 +465,13 @@ pub fn render_top_chrome(
         state.graph_type_gallery_open = false;
         state.graph_type_hover_option_id = None;
     }
+    if state.preflight_popover_open
+        && (app.document().active_sheet_id.as_ref() != state.preflight_sheet_id.as_ref()
+            || !matches!(detect_tier2_context(app), Tier2SheetContext::GraphSheet | Tier2SheetContext::LayoutSheet))
+    {
+        state.preflight_popover_open = false;
+        state.preflight_sheet_id = None;
+    }
 
     let popup_ctx = Tier1PopupsInput { app, tokens, enabled, search_recents: ctx_in.search_recents, live: ctx_in.live };
     if !enabled {
@@ -467,6 +482,8 @@ pub fn render_top_chrome(
         state.palette_gallery_open = false;
         state.graph_type_gallery_open = false;
         state.graph_type_hover_option_id = None;
+        state.preflight_popover_open = false;
+        state.preflight_sheet_id = None;
     } else {
         if state.search_dropdown_open
             && let Some(anchor) = tier1_anchors.search_capsule
@@ -495,6 +512,19 @@ pub fn render_top_chrome(
                 state.graph_type_hover_option_id = None;
             }
         }
+        if state.preflight_popover_open {
+            let anchor = tier1_anchors.preflight.or(state.gallery_anchor).unwrap_or_else(|| {
+                let fallback = report.tier2_rect_pt.or(report.tier1_rect_pt).unwrap_or_else(|| {
+                    let scr = ui.ctx().content_rect();
+                    Rect::from_min_size(egui::Pos2::new(scr.right() - 48.0, scr.top() + 4.0), Vec2::new(36.0, 28.0))
+                });
+                Rect::from_min_size(
+                    egui::Pos2::new((fallback.right() - 48.0).max(fallback.left()), fallback.top()),
+                    Vec2::new(36.0, fallback.height().min(36.0)),
+                )
+            });
+            preflight_popover::render_preflight_popover(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+        }
         if state.overflow_menu_open
             && let Some(anchor) = tier2_overflow.anchor
             && !tier2_overflow.items.is_empty()
@@ -514,6 +544,7 @@ pub fn render_top_chrome(
         || state.overflow_menu_open
         || state.palette_gallery_open
         || state.graph_type_gallery_open
+        || state.preflight_popover_open
         || state.open_dropdown_id.is_some()
         || state.search_dropdown_open;
     report

@@ -185,6 +185,12 @@ pub(super) fn render_tier2_overflow_popup(
                     intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(anchor) });
                     return;
                 }
+                if opt.command_id == "ui.canvas.preflight" {
+                    state.overflow_menu_open = false;
+                    state.gallery_anchor = Some(anchor);
+                    emit_dropdown_option_intent(input.app, opt, intents);
+                    return;
+                }
                 emit_dropdown_option_intent(input.app, opt, intents);
                 state.overflow_menu_open = false;
             } else {
@@ -239,6 +245,12 @@ pub(super) fn render_toolbar_dropdown_popup(
                 if opt.widget_id == "toolbar.insert_col_or_rows" {
                     state.open_dropdown_id = None;
                     intents.push(UiIntent::ToggleInsertColRowsPopover { anchor_rect: Some(anchor) });
+                    return;
+                }
+                if opt.command_id == "ui.canvas.preflight" {
+                    state.open_dropdown_id = None;
+                    state.gallery_anchor = Some(anchor);
+                    emit_dropdown_option_intent(input.app, opt, intents);
                     return;
                 }
                 emit_dropdown_option_intent(input.app, opt, intents);
