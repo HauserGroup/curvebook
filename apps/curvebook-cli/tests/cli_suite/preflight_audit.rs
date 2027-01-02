@@ -173,3 +173,64 @@ fn cli_audit_sanitizes_terminal_escape_sequences_in_text_and_markdown() -> TestR
     }
     Ok(())
 }
+
+#[test]
+fn cli_report_help_and_include_audit_end_to_end() -> TestResult {
+    // 1. `--help` advertises `--include-audit` so CLI agents discover it immediately.
+    let help = CliHarness::run_ok(&["report", "--help"], None)?;
+    for flag in ["--include-audit", "--sheet", "--format", "--scope", "--figure", "--out", "--workdir", "--json"] {
+        assert!(help.contains(flag), "`report --help` missing `{flag}`:\n{help}");
+    }
+
+    let pair = TempDirPair::new("cli-report-include-audit");
+    let proj_path = pair.workdir.join("study.curvebook");
+    fs::write(&proj_path, build_flagged_project_bytes()?).map_err(|e| e.to_string())?;
+    let wd_str = CliHarness::path_str(&pair.workdir)?;
+
+    // 2. Without `--include-audit`, report omits pre-flight audit notices.
+    let base_out = CliHarness::run(&["report", "study.curvebook", "--sheet", "t-01", "--workdir", wd_str])?;
+    assert!(base_out.status.success(), "report without audit failed: {}", String::from_utf8_lossy(&base_out.stderr));
+    let base_md = String::from_utf8_lossy(&base_out.stdout);
+    assert!(!base_md.contains("## Pre-flight Audit Notices"), "default report should omit audit section:\n{base_md}");
+
+    // 3. With `--include-audit`, report bundles analysis summary + sheet-scoped audit findings in one call.
+    let audit_out = CliHarness::run(&["report", "study.curvebook", "--sheet", "t-01", "--include-audit", "--workdir", wd_str])?;
+    assert!(audit_out.status.success(), "report --include-audit failed: {}", String::from_utf8_lossy(&audit_out.stderr));
+    let audit_md = String::from_utf8_lossy(&audit_out.stdout);
+    assert!(audit_md.contains("# CurveBook Analysis Summary"), "missing summary heading:\n{audit_md}");
+    assert!(audit_md.contains("## Pre-flight Audit Notices"), "missing audit section:\n{audit_md}");
+    assert!(audit_md.contains("AUDIT-04"), "missing AUDIT-04 in report:\n{audit_md}");
+
+    // 4. `--json` emits structured envelope with `include_audit: true` and inline `report`.
+    let json_out = CliHarness::run(&["report", "study.curvebook", "--sheet", "t-01", "--include-audit", "--json", "--workdir", wd_str])?;
+    assert!(json_out.status.success(), "report --include-audit --json failed: {}", String::from_utf8_lossy(&json_out.stderr));
+    let parsed: Value = serde_json::from_slice(&json_out.stdout).map_err(|e| format!("parse json: {e}"))?;
+    assert_eq!(parsed["ok"], json!(true));
+    assert_eq!(parsed["command_id"], json!("result.generateReport"));
+    assert_eq!(parsed["result"]["include_audit"], json!(true));
+    assert!(parsed["result"]["report"].as_str().is_some_and(|r| r.contains("AUDIT-04")));
+
+    // 5. Direct command parity (`result.generateReport --include-audit`).
+    let direct_out = CliHarness::run(&[
+        "result.generateReport",
+        "--in",
+        "study.curvebook",
+        "--result-sheet-id",
+        "t-01",
+        "--include-audit",
+        "--json",
+        "--workdir",
+        wd_str,
+    ])?;
+    assert!(direct_out.status.success(), "direct result.generateReport --include-audit failed: {}", String::from_utf8_lossy(&direct_out.stderr));
+    let direct_json: Value = serde_json::from_slice(&direct_out.stdout).map_err(|e| format!("parse direct json: {e}"))?;
+    assert_eq!(direct_json["result"]["include_audit"], json!(true));
+    assert_eq!(direct_json["result"]["report"], parsed["result"]["report"]);
+
+    // 6. `--workdir` escape is rejected with exit code 2.
+    let outside_file = pair.outside.join("outside.curvebook");
+    fs::write(&outside_file, build_flagged_project_bytes()?).map_err(|e| e.to_string())?;
+    let escaped = CliHarness::run(&["report", CliHarness::path_str(&outside_file)?, "--include-audit", "--workdir", wd_str])?;
+    assert_eq!(escaped.status.code(), Some(2), "outside path must fail with exit code 2");
+    Ok(())
+}

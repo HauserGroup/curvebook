@@ -180,6 +180,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.import.reshape.open"
             | "ui.result.copyMethodsReport"
             | "ui.result.applyRemediation"
+            | "ui.result.copyAiBundle"
             | "ui.result.inspectDiagnostics"
             | "ui.canvas.preflight"
             | "ui.brush.point"

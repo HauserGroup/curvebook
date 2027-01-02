@@ -104,9 +104,11 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         "edit.pasteGraphStyle" => Some(SheetTargetKind::ActiveGraph),
         "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => Some(SheetTargetKind::Layout),
         "ui.layout.distribute" => Some(SheetTargetKind::ActiveLayout),
-        "ui.editParams.open" | "ui.result.copyMethodsReport" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
-            Some(SheetTargetKind::Result)
-        }
+        "ui.editParams.open"
+        | "ui.result.copyMethodsReport"
+        | "ui.result.copyAiBundle"
+        | "ui.result.inspectDiagnostics"
+        | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
         "ui.result.appendClusterColumn" => Some(SheetTargetKind::ActiveResult),
         "ui.select.all"
         | "ui.select.row"
@@ -439,7 +441,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "analysis.run" | "stats.run" | "fit.run" | "transform.run" | "analysis.add" => {
             json!({ "source_sheet_id": data_str, "kind": "descriptive_stats" })
         }
-        "analysis.exportJson" | "analysis.exportCsv" | "ui.result.copyMethodsReport" | "ui.result.inspectDiagnostics" => {
+        "analysis.exportJson" | "analysis.exportCsv" | "ui.result.copyMethodsReport" | "ui.result.copyAiBundle" | "ui.result.inspectDiagnostics" => {
             json!({ "sheet_id": result_str })
         }
         "ui.result.appendClusterColumn" => json!({ "sheet_id": strict_result_str }),

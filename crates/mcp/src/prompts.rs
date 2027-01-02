@@ -484,7 +484,7 @@ fn build_import_audit_prompt(args: &Map<String, Value>) -> Result<PromptGetResul
          1. Import the file via `open_file` (`{{\"path\":\"{path}\"}}`) and review every entry in the returned `warnings` array for unsupported constructs, excluded cells, or metadata notes.\n\
          2. Inspect the imported project inventory with `inspect_project` (`{{\"detail\":\"standard\"}}`) to verify all data sheets, info sheets, analyses, graphs, and layouts.\n\
          3. Recompute all derived analyses via `run_command` with `project.recalculate` (`{{\"command_id\":\"project.recalculate\",\"params\":{{}}}}`), then inspect each analysis sheet via `inspect_project` (`include_cells: true`) or `result://<id>` to check status, exact P values, parameter CIs, and diagnostic checklists.\n\
-         4. Run `result.generateReport` on key result sheets if a structured audit summary is needed, and run `graph.preflightCheck` + `render_preview` on every graph sheet to confirm visual fidelity.\n\
+         4. Run `result.generateReport` (`include_audit: true`) on key result sheets for a single-call Markdown summary with settings, sample sizes/exclusions, result tables, assumption checklist, and pre-flight audit notices, and run `graph.preflightCheck` + `render_preview` on every graph sheet to confirm visual fidelity.\n\
          5. Save the verified project as a native `.curvebook` archive via `save_file` (`{{\"path\":\"...curvebook\",\"format\":\"curvebook\"}}`)."
     );
 

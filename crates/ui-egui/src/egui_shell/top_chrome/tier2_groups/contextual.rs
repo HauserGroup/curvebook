@@ -802,7 +802,7 @@ fn build_info_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     vec![sheet_group(ctx), change_group]
 }
 
-/// Results middle groups: `Sheet` (`3×2`), `Analysis` (`3×2`), `Interpret` (`1×2`), `Change` (`1×2`),
+/// Results middle groups: `Sheet` (`3×2`), `Analysis` (`3×2`), `Interpret` (`2×2`), `Change` (`1×2`),
 /// plus a trailing `Data` (`1×2`) group on clustering results so `Change` keeps pixel-identical
 /// coordinates across every Result sheet (`DP2.2`).
 fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
@@ -822,6 +822,13 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         UiActOpts::enabled(true).params(json!({ "preserve_tab": true })),
     );
     interpret_btn.action.tooltip = String::from("Open the Interpret panel for assumption checks and methods report");
+    let save_report_btn = b.eng_act(
+        "toolbar.save_methods_report",
+        IconId::InfoCircleDoc,
+        tr(locale, "menu.file.save_methods_report"),
+        "result.generateReport",
+        EngActOpts::new(stage_visible && on_result_sheet, json!({ "result_sheet_id": rs_id.as_ref().map_or("", SheetId::as_str) })),
+    );
     let copy_report_btn = b.ui_act(
         "toolbar.copy_methods_report",
         IconId::FileText,
@@ -830,12 +837,13 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         true,
         false,
     );
+    let copy_ai_btn = b.ui_act("toolbar.copy_for_ai", IconId::Robot, tr(locale, "toolbar.copy_for_ai"), "ui.result.copyAiBundle", true, false);
     let interpret_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Interpret,
         "toolbar.group.interpret",
         tr(locale, "results.interpret").to_owned(),
         IconId::ListChecks,
-        [vec![interpret_btn], vec![copy_report_btn]],
+        [vec![interpret_btn, save_report_btn], vec![copy_report_btn, copy_ai_btn]],
     );
     let tab_btn = b.eng_act(
         "toolbar.table_from_tab",
