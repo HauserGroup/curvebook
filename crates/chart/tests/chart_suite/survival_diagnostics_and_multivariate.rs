@@ -8,7 +8,7 @@ use curvebook_doc::{
     GraphSpec, GraphicalDataObject, GroupedArrangement, GroupedTable, HeatmapLabelSpec, MultipleRowTestsSpec, MultipleVariablesTable,
     MultiplicityMethod, MultiplicitySpec, MultivariateGraphEncoding, MultivariatePlotMode, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec,
     OneWayMethod, PairwiseBracketSpec, PairwiseComparisonRecord, ParameterRule, ParameterScope, ProjectDocument, ResultCell, ResultSheet,
-    ResultStatus, ResultTabKind, RocCiMethod, RocSpec, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable,
+    ResultStatus, ResultTabKind, RocCiMethod, RocSpec, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable,
     TableArchetype, VariableRole, WhiskerMethod, XyTable,
 };
 use curvebook_fit::execute_analysis as execute_fit_analysis;
@@ -1356,6 +1356,13 @@ fn assert_heatmap_rows_unclustered_in_table_order(scene: &ChartScene, n: usize) 
     assert!(rows.windows(2).all(|w| w[0].1 < w[1].1), "rows must stay in table order top to bottom");
 }
 
+/// A page with room for the names of `n` rows and columns, so that none is left out.
+fn with_room_for(mut gs: GraphSheet, n: usize) -> GraphSheet {
+    let side = 300.0 + 10.0 * n as f64;
+    gs.spec.canvas_size_pt = SizePt::new(side, side);
+    gs
+}
+
 /// Deterministic, non-constant pseudo-random `MultipleVariables` matrix `V0..V{ncols-1}` x `nrows`.
 fn pseudo_random_mv_sheet(id: &str, nrows: usize, ncols: usize) -> TestResult<DataSheet> {
     let mut mv = MultipleVariablesTable::new(ncols, nrows)?;
@@ -1414,7 +1421,7 @@ fn delta_heatmap_truncation_never_silently_reclusters_user_clustering() -> TestR
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds_cols.clone())?;
     doc.add_result_sheet(res_wide)?;
-    let sc_wide = compile_graph(&heatmap_graph_for(&ds_cols, "g-hm-wide")?, &doc)?;
+    let sc_wide = compile_graph(&with_room_for(heatmap_graph_for(&ds_cols, "g-hm-wide")?, n), &doc)?;
     assert!(sc_wide.warnings.iter().any(|w| w.code == "heatmap_cell_budget_exceeded"), "{:?}", sc_wide.warnings);
     assert!(
         plain_texts(&sc_wide).iter().any(|t| t == "Clustered: Manhattan / Complete (on all 300 variables; first 250 shown)"),
@@ -1439,7 +1446,7 @@ fn delta_heatmap_truncation_never_silently_reclusters_user_clustering() -> TestR
     let mut doc_tall = ProjectDocument::default();
     doc_tall.add_data_sheet(ds_rows.clone())?;
     doc_tall.add_result_sheet(res_tall)?;
-    let sc_tall = compile_graph(&heatmap_graph_for(&ds_rows, "g-hm-tall")?, &doc_tall)?;
+    let sc_tall = compile_graph(&with_room_for(heatmap_graph_for(&ds_rows, "g-hm-tall")?, 125), &doc_tall)?;
     assert!(sc_tall.warnings.iter().any(|w| w.code == "heatmap_clustering_not_shown_truncated"), "{:?}", sc_tall.warnings);
     assert!(!plain_texts(&sc_tall).iter().any(|t| t.starts_with("Clustered")), "no clustering cue for an unclustered display");
     assert_heatmap_rows_unclustered_in_table_order(&sc_tall, 125);
@@ -1508,7 +1515,7 @@ fn delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap() -> TestResult
     let mut doc_big = ProjectDocument::default();
     doc_big.add_data_sheet(ds_big.clone())?;
     doc_big.add_result_sheet(res_big.clone())?;
-    let mut gs_big = heatmap_graph_for(&ds_big, "g-corr-300")?;
+    let mut gs_big = with_room_for(heatmap_graph_for(&ds_big, "g-corr-300")?, 158);
     gs_big.spec.primary_source_sheet_id = res_big.id;
     let sc_big = compile_graph(&gs_big, &doc_big)?;
     let cap_warning = sc_big.warnings.iter().find(|w| w.code == "heatmap_cell_budget_exceeded").expect("cap warning");

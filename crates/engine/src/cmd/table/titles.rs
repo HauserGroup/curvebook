@@ -708,6 +708,9 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
     }
     let mv_chain = collect_mv_chain(doc, sheet_id);
     for rs in &mut doc.result_sheets {
+        if rs.frozen {
+            continue;
+        }
         if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| mv_chain.contains(src))
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, roles, .. }) =
                 &mut rs.analysis.kind
@@ -798,8 +801,9 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
     let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let downstream_formulas = collect_downstream_mv_formulas(doc, id);
         let downstream_role_names = collect_downstream_mv_role_names(doc, id);
-        let (old_mv_titles, row_renames, updated): (Option<Vec<String>>, Vec<(String, String)>, usize) = {
+        let (old_mv_titles, col_renames, row_renames, updated) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let mut col_renames: Vec<(usize, String)> = Vec::new();
             let mut row_renames: Vec<(String, String)> = Vec::new();
             let old: Option<Vec<String>> = match &ds.archetype {
                 TableArchetype::MultipleVariables(mv) => Some(mv.variables.iter().map(|v| v.title.clone()).collect()),
@@ -859,6 +863,7 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
                 for (offset, title) in titles.iter().enumerate() {
                     let col = start_col.checked_add(offset).ok_or_else(|| bad_input("column index overflow"))?;
                     set_group_title(&mut ds.archetype, col, title)?;
+                    col_renames.push((col, title.clone()));
                     updated = updated.saturating_add(1);
                 }
             } else if let Some(title) = p.title.as_deref() {
@@ -866,6 +871,7 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
                     bad_input("missing required `col` for single `title` update").with_remediation("Provide `col` (or pass a `titles` array).")
                 })?;
                 set_group_title(&mut ds.archetype, col, title)?;
+                col_renames.push((col, title.to_owned()));
                 updated = updated.saturating_add(1);
             }
             if let Some(row_titles) = p.row_titles {
@@ -880,10 +886,23 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             if updated == 0 {
                 return Err(bad_input(format!("{command_id} applied zero title updates")));
             }
-            (old, row_renames, updated)
+            (old, col_renames, row_renames, updated)
         };
         if let Some(old_titles) = old_mv_titles.as_deref() {
             propagate_mv_variable_renames(doc, id, old_titles);
+        }
+        if !col_renames.is_empty() {
+            for gs in &mut doc.graph_sheets {
+                if let Some(caption) = &mut gs.spec.caption {
+                    for (col, new_title) in &col_renames {
+                        let plotted_idx =
+                            if gs.spec.series.is_empty() { Some(*col) } else { gs.spec.series.iter().position(|s| s.data_set_index == *col) };
+                        if let Some(g_idx) = plotted_idx {
+                            caption.rename_group_label(id, g_idx, new_title);
+                        }
+                    }
+                }
+            }
         }
         if !row_renames.is_empty() {
             propagate_volcano_pinned_label_renames(doc, id, &row_renames);

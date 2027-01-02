@@ -31,12 +31,12 @@ Notable representation options across families:
 - **XY curves and trajectories:** Connecting lines run point to point. Through automation they can also be a staircase, a Fritsch–Carlson or Steffen monotonic cubic spline, or an Akima spline. XY graphs also support before–after connections, longitudinal spaghetti trajectories for individual replicates, and confidence or prediction bands around fitted curves.
 - **Theoretical distribution overlays:** Plot continuous Normal, Student *t*, Fisher *F*, and $\chi^2$ density curves with shaded tails, or discrete Binomial and Poisson PMF spikes, bars, and step-CDF curves.
 - **Column and Grouped options:** New Column, Grouped, and Nested graphs default to deterministic beeswarm scatter dot plots with a horizontal mean crossbar and 95% CI error bars (omitting default 95% CI error bars at $n \le 3$ so small groups show individual points and the mean mark without noisy intervals; if only some groups are that small, the caption says so, and an error bar you choose yourself is always drawn). Contingency tables keep count bars by default, and paired Column tables default to before–after lines. Both families support horizontal orientation (axis titles, scales, and limits turn with the graph), back-to-back stacked population pyramids, and two- or three-way designs. Bar-with-points, box-and-whisker (Tukey 1.5×IQR), violin (full or truncated with raw points), and raincloud representations remain available in **Change › Change Graph Type…**. Min–max and percentile whiskers (10–90, 5–95, 2.5–97.5, and 1–99) are available through automation only.
-- **Survival metrics:** Display percent survival, percent cumulative events, or fraction survival with Greenwood 95% confidence intervals (drawn as dashed lines by default) or SEM error bars, plus Cox PH baseline and covariate-profile overlays.
-- **Heatmaps and forest plots:** Heatmaps support continuous color ramps, row/column labels at 0°, 45°, or 90°, and parameter correlation matrices with a −1 to 1 colorbar. Forest plots accept regression estimates or pre-summarized study bounds (**Mean / Lower / Upper** or **Mean / -Err / +Err**), with optional pooled diamonds and reference lines.
+- **Survival metrics:** Display percent survival, percent cumulative events, or fraction survival with Greenwood 95% confidence intervals (drawn as dashed lines by default) or SEM error bars, plus Cox PH baseline and covariate-profile overlays. Survival plots should include the **Number at Risk** table over time so readers can judge sample size across follow-up.
+- **Heatmaps and forest plots:** Heatmaps support continuous color ramps, row/column labels at 0°, 45°, or 90°, and parameter correlation matrices with a −1 to 1 colorbar. Forest plots accept regression estimates or pre-summarized study bounds (**Mean / Lower / Upper** or **Mean / -Err / +Err**), with optional pooled diamonds and reference lines. A new forest plot uses the ratio scale, with the no-effect line at 1, when the estimate column is named after a ratio (such as "Hazard ratio" or "OR") and all its values are above zero. When a heatmap has no room for all row or column names even in smaller type, it shows every second or third name and so on, and a warning says how many are left out.
 - **Statistical diagnostic plots:**
   - **Volcano plots:** Plot fold change ($\log_{2}\text{FC}$ or raw group difference) against significance ($-\log_{10} P$, $-\log_{10}\text{adj.\ }P$, or $-\log_{10} q$) with configurable cutoffs, Okabe–Ito up/down/non-significant styling, optional Up/Down/NS hit counts, exact-zero *P*-value ceiling indicators (`▲`), non-overlapping feature labels with leader lines, and hybrid SVG/PDF output at omics scale.
   - **Bland–Altman plots:** Display mean bias and 95% limits of agreement against sample averages.
-  - **Estimation plots:** Support **Gardner–Altman** two-group views and **Cumming** multi-group layouts (Shared Control, Paired Repeated, and Adjacent Pairs), pairing raw observations with seeded BCa or percentile bootstrap effect distributions as shaded half-violins (Mean Difference, Median Difference, Hedges' *g*, and Cliff's delta) and optional matched-pair slope lines (Gardner & Altman 1986; Cumming 2012; Ho et al. 2019).
+  - **Estimation plots:** Support **Gardner–Altman** two-group views and **Cumming** multi-group layouts (Shared Control, Paired Repeated, and Adjacent Pairs), pairing raw observations with seeded BCa or percentile bootstrap effect distributions as shaded half-violins (Mean Difference, Median Difference, Hedges' *g*, and Cliff's delta) and optional matched-pair slope lines (Gardner & Altman 1986; Cumming 2012; Ho et al. 2019). Limits, scale, and breaks of the value axis apply to the panel with the values; the panel with the differences keeps its automatic axis.
   - **ROC and calibration:** ROC plots show sensitivity vs. $1 - \text{specificity}$ with a diagonal reference line and AUC label (from standalone ROC or multivariable logistic GLM). Actual vs. predicted plots include a $y = x$ identity line and Hosmer–Lemeshow calibration bins.
   - **Residuals, Q–Q and clustering:** Homoscedasticity plots show residual spread vs. fitted values; residual vs. row plots trace GLM or Cox–Snell residuals; normal and lognormal Q–Q plots compare sample values with Blom quantiles; gap statistic plots draw consensus K-means Gap curves with 1-SE bars and the optimal $k^*$; standalone **hierarchical dendrograms** render agglomerative merge trees with an optional cut-height line; and **PCA biplots** overlay PC1 vs. PC2 observation scores (colored by a grouping column) with scaled variable loading vectors.
 
@@ -46,12 +46,12 @@ Notable representation options across families:
 
 - **Series styling:** From **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), control each dataset's visibility, label, color, opacity, secondary Y-axis assignment, marker shape (circle, square, triangle, diamond), marker fill (filled, open, or half-filled), size, and line dash style. Choose the summary measure (mean, median, geometric mean) in **Change › Change Graph Type…**. Cross markers and exact RGBA colors are available through automation only. You can apply changes to one dataset or all datasets at once. Switching between point-based graph types (scatter, scatter with line, aligned dots, raincloud, or before–after), re-showing hidden markers, or switching a series from bars to points preserves each series' distinct marker shape instead of resetting every series to a circle.
 - **Positioning and overlays:** Show individual replicate trajectories, nudge XY series horizontally in data units (included in automatic axis bounds; nudging in points is available through automation only), and adjust bar width and border thickness. Raw data points and fitted curves have independent visibility toggles so a fit to a filtered subset can be drawn without duplicate markers.
-- **Error bars:** New graphs default to a two-sided **95% CI** error bar. In the default group-graph view (bar with replicates or dot plot), the default 95% CI bar is omitted automatically when $n \le 3$ so small groups show individual points and a center mark without an error bar (explicitly chosen error bars and legacy saved figures are preserved). Six error-bar metrics are available, each with configurable direction (both, upper only, lower only) and line thickness (end caps and stroke patterns through automation only):
-  - **95% CI (default):** Two-sided 95% Student-*t* confidence interval around the mean.
-  - **SD:** $\pm 1\text{ SD}$ ($n - 1$ denominator).
-  - **SEM:** $\pm 1\text{ SEM} = \text{SD}/\sqrt{n}$.
-  - **IQR:** Asymmetric $[Q_1, Q_3]$ quartiles.
-  - **Range:** Full minimum-to-maximum interval.
+- **Error bars:** New graphs default to a two-sided **95% CI** error bar. In the default group-graph view (individual points with a mean crossbar), the default 95% CI bar is omitted automatically when $n \le 3$ so small groups show individual points and a center mark without an error bar (explicitly chosen error bars and legacy saved figures are preserved). Six error-bar metrics are available, each with configurable direction (both, upper only, lower only) and line thickness (end caps and stroke patterns through automation only):
+  - **95% CI (default):** Two-sided 95% Student-*t* confidence interval around the mean (precision of the estimated mean, not a prediction interval for individual observations).
+  - **SD:** $\pm 1\text{ SD}$ ($n - 1$ denominator; data spread).
+  - **SEM:** $\pm 1\text{ SEM} = \text{SD}/\sqrt{n}$ (precision of the estimated mean).
+  - **IQR:** Asymmetric $[Q_1, Q_3]$ quartiles (data spread).
+  - **Range:** Full minimum-to-maximum interval (data spread).
   - **Explicit subcolumns:** Pre-summarized bounds read from **Mean / SD**, **Mean / SEM**, **Mean / SD / N**, **Mean / SEM / N**, **Mean / %CV / N**, **Mean / -Err / +Err**, **Mean / Lower / Upper**, or **Median / Q1 / Q3**.
   On log scales, zero or negative lower error bounds clamp to the axis floor and are recorded in scale diagnostics.
 - **Per-point overrides:** Use **Change › Format Selected Points…** to highlight, restyle, or hide an individual replicate without editing table cells.
@@ -80,7 +80,7 @@ Set the scale independently on the X axis, primary Y axis, and secondary right Y
 
 ### Discontinuous and broken axes {#broken-axes}
 
-Any axis can be split into 1 to 3 contiguous range segments, each with its own `[min, max]` interval and proportional visual share. Segments are separated by a configurable gap marked with a double-slash, zigzag, or blank-gap ornament; bars, lines, and points clip cleanly at break boundaries.
+Any axis can be split into 1 to 3 contiguous range segments, each with its own `[min, max]` interval and proportional visual share. Segments are separated by a configurable gap marked with a double-slash, zigzag, or blank-gap ornament; bars, lines, and points clip cleanly at break boundaries. On dose–response graphs with a log concentration axis, use a broken axis to display dose `0` cleanly alongside positive concentrations rather than substituting a nonzero constant. When a mean lies outside the axis range, the part of its error bar that is inside is still drawn, and a warning names the hidden mean.
 
 ### Frame presets, thresholds and additional ticks {#frames-and-ticks}
 
@@ -97,9 +97,10 @@ Any axis can be split into 1 to 3 contiguous range segments, each with its own `
 - **Embedded raster images:** Insert PNG, JPEG, or TIFF images via **Insert › Insert Object › Insert Image on Graph…** or **Insert › Insert Object › Insert Image on Layout…** with crop insets, borders, rotation, and aspect-ratio lock. SVG images are rejected and CurveBook never fetches remote URLs. Each image and compiled layout is capped at 32 MiB, 16,384 px per side, and 67,108,864 total pixels.
 - **Live TeX best-fit model equations:** Use **Insert › Insert Object › Insert Fitted Model Equation…** to link a graph to a linear regression, nonlinear regression, or Passing–Bablok result. Display the equation symbolically or with substituted coefficients; it updates automatically on refit. Typesetting uses Knuth's TeXbook Appendix G math boxes, supporting stacked `\frac`, `\dfrac`, `\tfrac`, `\binom`, `\sqrt` with vinculum, stacked superscripts/subscripts, scaled `\left...\right` delimiters, and Greek parameter names.
 - **Pairwise significance brackets and compact letter display** (**Insert › Pairwise Comparisons…**):
-  - **Brackets only:** Draw horizontal or stepped comparison brackets labeled with exact *P*/*q* values (default), stars (`*` to `****`, or `ns`), or custom text.
-  - **Compact letter display:** Computes minimal equivalence letter sets (`a`, `ab`, `b`, …) from pairwise significance records using Piepho's (2004) algorithm, ordered by descending or ascending mean and placed conflict-free above bars, boxes, or violins.
+  - **Brackets only:** Draw horizontal or stepped comparison brackets labeled with numeric *P*/*q* values (default), opt-in stars (`*` to `****`, or `ns`), or custom text.
+  - **Compact letter display:** Opt-in compact letter display (`a`, `ab`, `b`, …) computed from pairwise comparison records using Piepho's (2004) algorithm, ordered by descending or ascending mean and placed conflict-free above dot plots, bars, boxes, or violins. Means sharing at least one letter are not significantly different under the named test and $\alpha$ (Piepho 2018); a shared letter does not prove equivalence, and differing letter sets that still share a letter (such as `ab` and `bc`) do not by themselves indicate a difference.
   - **Brackets and compact letter display:** Draws both together without overlap.
+  - **Family completeness and subset disclosure:** Stars and compact letter displays are opt-in and must name the test and $\alpha$ in the figure or caption. Results tables always retain every comparison in the family; if you filter brackets to a subset, state how many comparisons out of the full family are shown (for example, *"3 of 10 comparisons shown"*) on the figure and state the selection rule in the caption.
 
 ---
 
@@ -139,6 +140,8 @@ Run **File › Export › Check Before Export** to inspect compiled vector primi
 - Any visible text (including subscripts and superscripts) renders smaller than 5.0 pt.
 - Any stroked path renders thinner than 0.25 pt.
 - A text anchor or bounding box falls outside the canvas or clip rectangle.
+- Two labels are printed over each other, for example long group names over a legend.
+- Text hardly stands out from a dark background, for example black labels on dark paper.
 
 ### Supported export formats and hard safety limits {#export-formats}
 
@@ -173,6 +176,7 @@ New graphs and exports start with the defaults below. Saved figures preserve the
 | Setting | Default | Notes |
 |---|---|---|
 | Group graph representation (Column, Grouped, Nested) | Individual points (beeswarm) + mean crossbar + 95% CI | Nested tables plot unit means + 95% CI; Contingency keeps count bars; paired Column defaults to before–after lines. |
+| Forest plot scale | Ratio when the estimate column is named after a ratio, otherwise difference | Saved forest plots keep their scale and show a warning instead. |
 | Small-group error bar rule | Omit default 95% CI bar at $n \le 3$ | Shows points and center mark only; user-chosen error bars are always drawn. |
 | Color palette | **Curvebook** | Dark ink marker outlines and thin dark edges on solid light-colored lines. |
 | Standalone canvas size | 252 × 180 pt (3.5 × 2.5 in; 88.9 × 63.5 mm) | Solid opaque background fill. |

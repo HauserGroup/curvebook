@@ -45,6 +45,9 @@ pub fn check_formula_overwrite_target(
     close_formula_bar_on_commit: bool,
 ) -> Option<FormulaOverwriteConfirmState> {
     let ds = doc.data_sheet(sheet_id)?;
+    if ds.frozen {
+        return None;
+    }
     let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
         return None;
     };

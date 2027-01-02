@@ -77,7 +77,7 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
   `sccache` shares compiled dependencies and `CARGO_INCREMENTAL=0` crate artifacts across git worktrees and `/tmp/cb-slot-*` build dirs (bypass for a one-off command with `RUSTC_WRAPPER="" RUSTFLAGS=""`).
 - **Worktree target hygiene:** For one-shot verification runs in temporary worktrees (`.cb-worktrees/<task>`), set `CARGO_INCREMENTAL=0` to keep `target/` smaller and delete `target/` before removing the worktree.
 - **Full `xtask` alias:** Use `cargo xtask-full <subcommand>` (defined in [`.cargo/config.toml`](../.cargo/config.toml)) instead of typing `cargo run -p xtask --features docs-site --`.
-- **Optional pre-push hook:** Copy [`.githooks/pre-push.sample`](../.githooks/pre-push.sample) to `.githooks/pre-push` (`chmod +x`) to run `cargo fmt --all -- --check` and `cargo xtask ci quick --direct` before every push (bypass once with `CURVEBOOK_SKIP_PRE_PUSH=1 git push`).
+- **Optional pre-push hook:** Copy [`.githooks/pre-push.sample`](../.githooks/pre-push.sample) to `.githooks/pre-push` (`chmod +x`) to run `cargo run --locked --package xtask -- ci policy` before every push, reusing the shared repo `target/` across worktrees (set `CURVEBOOK_PRE_PUSH_MODE=quick` for `ci quick --direct`, or bypass once with `CURVEBOOK_SKIP_PRE_PUSH=1 git push`).
 
 ## Subsystem implementation guides
 

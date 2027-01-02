@@ -389,6 +389,10 @@ pub fn compile_visual_scene_for_export_with_options(
         )
         .with_details(json!({ "pointer": "/target_width_pt", "target_width_pt": tw })));
     }
+    if !scene_opts.crop_to_content && scene_opts.crop_margin_pt.is_some() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`crop_margin_pt` requires `crop_to_content: true`")
+            .with_details(json!({ "pointer": "/crop_margin_pt", "crop_margin_pt": scene_opts.crop_margin_pt })));
+    }
     if let Some(m) = scene_opts.crop_margin_pt
         && (!m.is_finite() || !(0.0..=curvebook_chart::MAX_CROP_MARGIN_PT).contains(&m))
     {

@@ -12,7 +12,7 @@ use curvebook_stats::column::{exact_binomial_median_ci, summarize_trimmed_mean};
 use curvebook_stats::common::{quartiles_hinge, welch_se_and_df_from_sds};
 use curvebook_stats::two_group::{yuen_paired_test, yuen_unpaired_test};
 
-use super::super::scatter_common::diag_circle_marker;
+use super::super::scatter_common::{diag_circle_marker, warn_hidden_marks_of};
 use crate::PointOverrideIndex;
 use crate::markers::emit_marker;
 use crate::scene::{ChartScene, PlottedPointMeta, PointPt, RectPt, SourceCellId};
@@ -441,6 +441,7 @@ pub(super) fn emit_estimation_obs_strip(scene: &mut ChartScene, strip: &Estimati
             mapped.push((idx, pv, obs));
         }
     }
+    warn_hidden_marks_of(scene, strip.obs.len() - mapped.len(), "point", &format!("in '{}'", strip.group_label));
     let offsets = if strip.paired {
         vec![0.0_f64; mapped.len()]
     } else {

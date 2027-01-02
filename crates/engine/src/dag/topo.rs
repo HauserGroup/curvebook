@@ -125,11 +125,25 @@ pub(super) fn topological_order_with_dependents(doc: &ProjectDocument) -> Result
         return Err(EngineError::with_code(crate::ErrorCode::CycleDetected, "cyclic dependency detected across project sheets"));
     }
 
-    // Chained ResultSheets with unpinned InfoConstant hooks resolve their InfoSheet by walking
-    // back to the origin DataSheet; keep that edge explicit even if intermediate sheets are frozen.
+    // Chained ResultSheets with unpinned InfoConstant hooks (or formula-based transforms that read
+    // `primary_info_sheet()`) resolve their InfoSheet by walking back to the origin DataSheet; keep
+    // that edge explicit even if intermediate sheets are frozen.
     let mut origin_info_cache: HashMap<&SheetId, Option<&SheetId>> = HashMap::new();
     for rs in &doc.result_sheets {
-        if rs.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }))
+        let reads_origin_info = rs.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }))
+            || matches!(
+                &rs.analysis.kind,
+                curvebook_doc::AnalysisKind::Transform(
+                    curvebook_doc::TransformAnalysisSpec::Math { .. }
+                        | curvebook_doc::TransformAnalysisSpec::SelectAndTransform { filter_formula: Some(_), .. }
+                )
+            )
+            || matches!(
+                &rs.analysis.kind,
+                curvebook_doc::AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform { derived_columns, .. })
+                    if !derived_columns.is_empty()
+            );
+        if reads_origin_info
             && let Some(src_id) = rs.analysis.source_sheet_id.as_ref()
             && let Some(origin_info) = walk_origin_info_sheet_id_indexed(&index, src_id, &mut origin_info_cache)
         {

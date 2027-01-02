@@ -113,4 +113,4 @@ For full CLI flags, see the [CLI reference](../automation/cli.md). In an MCP-con
 ## What you learned & where next {#next}
 
 - You imported `.pzfx` and `.prism` files offline, inspected import warnings, and exported clean CSV or TSV tables with exclusions intact.
-- Next: learn about `.curvebook` archives and templates in [Files, import and export](../files.md), or run an analysis in [One-way ANOVA with Tukey](one-way-anova-tukey-export.md).
+- Next: learn about `.curvebook` archives and templates in [Files, import and export](../files.md), or run an analysis in [One-way and Welch ANOVA with multiple comparisons](one-way-anova-tukey-export.md).

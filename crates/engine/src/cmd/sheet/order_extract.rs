@@ -69,6 +69,10 @@ fn parse_optional_color_tag(raw: Option<&Value>) -> Result<Option<Rgba8>, Engine
 pub(crate) fn exec_sheet_set_color_tag(ctx: &mut Ctx<'_>, parsed: SetSheetColorTagParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let color = parse_optional_color_tag(parsed.color.as_ref())?;
+    if ctx.session.doc.is_sheet_frozen(&id) {
+        return Err(EngineError::with_code(ErrorCode::FrozenSheet, format!("sheet `{id}` is frozen and cannot change its color tag"))
+            .with_remediation("Unfreeze the sheet via `sheet.unfreeze` before changing its color tag."));
+    }
     let previous_color = ctx.session.doc.set_sheet_color_tag(&id, color)?;
     let message = if color.is_some() { "set sheet color tag" } else { "cleared sheet color tag" };
     Ok(CommandOutcome::mutated(
@@ -654,7 +658,7 @@ fn clear_single_sheet_origin(doc: &mut ProjectDocument, id: &SheetId) -> Option<
 fn clear_all_origins_matching_source(doc: &mut ProjectDocument, label: &str) -> Vec<String> {
     let mut cleared = Vec::new();
     for ds in &mut doc.data_sheets {
-        if ds.origin.as_ref().is_some_and(|o| o.source_label == label) {
+        if !ds.frozen && ds.origin.as_ref().is_some_and(|o| o.source_label == label) {
             ds.origin = None;
             cleared.push(ds.id.as_str().to_owned());
         }
@@ -666,7 +670,7 @@ fn clear_all_origins_matching_source(doc: &mut ProjectDocument, label: &str) -> 
         }
     }
     for rs in &mut doc.result_sheets {
-        if rs.origin.as_ref().is_some_and(|o| o.source_label == label) {
+        if !rs.frozen && rs.origin.as_ref().is_some_and(|o| o.source_label == label) {
             rs.origin = None;
             cleared.push(rs.id.as_str().to_owned());
         }
@@ -712,6 +716,10 @@ pub(crate) fn exec_sheet_clear_origin(ctx: &mut Ctx<'_>, parsed: ClearOriginPara
         let sid = parse_sheet_id(raw_id)?;
         if !sheet_id_exists(&ctx.session.doc, &sid) {
             return Err(EngineError::from(DocError::SheetNotFound { sheet_id: sid }));
+        }
+        if ctx.session.doc.is_sheet_frozen(&sid) {
+            return Err(EngineError::with_code(ErrorCode::FrozenSheet, format!("sheet `{sid}` is frozen and cannot clear its origin badge"))
+                .with_remediation("Unfreeze the sheet via `sheet.unfreeze` before clearing its origin badge."));
         }
         if all_from_same_source {
             match find_sheet_origin_label(&ctx.session.doc, &sid) {

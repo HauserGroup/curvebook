@@ -21,6 +21,7 @@ pub(super) fn draw_number_at_risk_table(
     style: &crate::ResolvedFigureStyle,
     typography: &curvebook_text::ExportTypography,
 ) {
+    let paper = scene.background.unwrap_or(Rgba8::WHITE);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let label_right_x = if legacy_v1 { r.x - 6.0 } else { r.x - 12.0 };
     let n_rows = cohorts.len();
@@ -70,7 +71,28 @@ pub(super) fn draw_number_at_risk_table(
             }
         }
     }
+    let at_risk = |cohort: &KmCurveData, t_val: f64| -> usize {
+        if !cohort.observations.is_empty() {
+            cohort.observations.iter().filter(|o| o.time >= t_val - 1e-9).count()
+        } else if t_val <= 1e-9 {
+            cohort.n_total
+        } else {
+            cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before)
+        }
+    };
     if !legacy_v1 {
+        // Keep the times whose column clears the one before it, also across an axis break.
+        let mut last_right = f64::NEG_INFINITY;
+        tick_points.retain(|&(t_val, x_pt)| {
+            let texts = std::iter::once(format_point_value(t_val)).chain(cohorts.iter().map(|c| format!("{}", at_risk(c, t_val))));
+            let half_w =
+                0.5 * texts.map(|t| measure_text_pt_with_typography(&RichText::plain(t), font_pt, typography, None).width_pt).fold(0.0, f64::max);
+            let clear = x_pt - half_w >= last_right + 2.0;
+            if clear {
+                last_right = x_pt + half_w;
+            }
+            clear
+        });
         for &(t_val, x_pt) in &tick_points {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(format_point_value(t_val)),
@@ -91,16 +113,10 @@ pub(super) fn draw_number_at_risk_table(
             anchor: TextAnchor::End,
             font_size_pt: font_pt,
             rotation_deg: 0.0,
-            color: cohort.color,
+            color: if legacy_v1 { cohort.color } else { cohort.color.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK) },
         }));
         for &(t_val, x_pt) in &tick_points {
-            let n_risk = if !cohort.observations.is_empty() {
-                cohort.observations.iter().filter(|o| o.time >= t_val - 1e-9).count()
-            } else if t_val <= 1e-9 {
-                cohort.n_total
-            } else {
-                cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before)
-            };
+            let n_risk = at_risk(cohort, t_val);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(format!("{n_risk}")),
                 anchor_pt: PointPt::new(x_pt, row_y),

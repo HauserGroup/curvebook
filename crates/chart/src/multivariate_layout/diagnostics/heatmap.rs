@@ -12,7 +12,7 @@ use curvebook_text::RichText;
 use super::super::multivariate::cell_token;
 use super::heatmap_grid::{
     HeatmapCellTextStyle, HeatmapColorbarSpec, HeatmapGridSpec, cap_heatmap_dimensions, cap_matrix_dimensions, draw_heatmap_border_and_colorbar,
-    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec,
+    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec, slant_for_colliding_names,
 };
 use super::scatter_common::emit_empty_diagnostic;
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
@@ -130,7 +130,8 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
         &mut scene.warnings,
     );
 
-    let lbl_spec = graph.spec.heatmap_labels;
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let mut lbl_spec = graph.spec.heatmap_labels;
     let total_cells = n_rows.saturating_mul(n_cols);
     let annotate_cells = lbl_spec.annotate_cells && total_cells <= MAX_HEATMAP_ANNOTATED_CELLS;
     if lbl_spec.annotate_cells && !annotate_cells {
@@ -140,39 +141,49 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
         ));
     }
 
-    let label_metrics = measure_heatmap_labels(
-        &super::heatmap_grid::HeatmapLabelInputs {
-            spec: lbl_spec,
-            row_labels: &hm.row_labels,
-            col_labels: &hm.col_labels,
-            n_rows,
-            n_cols,
-            horiz_h: 14.0,
-            min_rot_h: 16.0,
-        },
-        typography,
-    );
-    let cue_extra = if has_dendro && hm.clustering_cue.is_some() { 13.0 } else { 0.0 };
-    let desired_bottom_extra =
-        (label_metrics.col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });
-    let extra_left_raw = label_metrics.max_row_lbl_w.max(label_metrics.col0_left_overhang_pt) + if has_dendro { 34.0 } else { 8.0 };
-    let _ = update_plot_rect_for_labels(
-        scene,
-        &graph.spec,
-        &[],
-        PlotMarginConfig {
-            extra_bottom_pt: desired_bottom_extra.min(scene.height_pt * 0.35),
-            extra_left_pt: crate::clamp_f64_safe(extra_left_raw, 12.0, 90.0),
-            has_colorbar: true,
-            suppress_y_axis_labels: true,
-            ..PlotMarginConfig::default()
-        },
-        typography,
-    );
+    let page_rect = scene.plot_rect_pt;
+    let (label_metrics, r, dendro_w, grid) = loop {
+        let label_metrics = measure_heatmap_labels(
+            &super::heatmap_grid::HeatmapLabelInputs {
+                spec: lbl_spec,
+                row_labels: &hm.row_labels,
+                col_labels: &hm.col_labels,
+                n_rows,
+                n_cols,
+                horiz_h: 14.0,
+                min_rot_h: 16.0,
+            },
+            typography,
+        );
+        let cue_extra = if has_dendro && hm.clustering_cue.is_some() { 13.0 } else { 0.0 };
+        let desired_bottom_extra =
+            (label_metrics.col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });
+        let extra_left_raw = label_metrics.max_row_lbl_w.max(label_metrics.col0_left_overhang_pt) + if has_dendro { 34.0 } else { 8.0 };
+        let _ = update_plot_rect_for_labels(
+            scene,
+            &graph.spec,
+            &[],
+            PlotMarginConfig {
+                extra_bottom_pt: desired_bottom_extra.min(scene.height_pt * 0.35),
+                extra_left_pt: crate::clamp_f64_safe(extra_left_raw, 12.0, 90.0),
+                has_colorbar: true,
+                suppress_y_axis_labels: true,
+                ..PlotMarginConfig::default()
+            },
+            typography,
+        );
 
-    let r = scene.plot_rect_pt;
-    let dendro_w = if has_dendro { crate::clamp_f64_safe(r.width * 0.16, 20.0, 48.0) } else { 0.0 };
-    let grid = RectPt::new(r.x + dendro_w, r.y, (r.width - dendro_w).max(20.0), r.height);
+        let r = scene.plot_rect_pt;
+        let dendro_w = if has_dendro { crate::clamp_f64_safe(r.width * 0.16, 20.0, 48.0) } else { 0.0 };
+        let grid = RectPt::new(r.x + dendro_w, r.y, (r.width - dendro_w).max(20.0), r.height);
+        // Names that do not fit side by side are slanted, as on any other graph.
+        let slant = slant_for_colliding_names(lbl_spec, &label_metrics.resolved_col_labels, grid.width / (n_cols as f64), typography);
+        match slant.filter(|_| !legacy_v1) {
+            Some(angle) => lbl_spec.column_angle = angle,
+            None => break (label_metrics, r, dendro_w, grid),
+        }
+        scene.plot_rect_pt = page_rect;
+    };
 
     let cell_h = draw_heatmap_tiles_and_labels(
         scene,
@@ -186,6 +197,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
             col_order: &col_order,
             color: &color_spec,
             lbl_spec,
+            keep_all_names: legacy_v1,
             max_gap_frac: 0.4,
             cell_border_alpha: 160,
             cell_text: HeatmapCellTextStyle {

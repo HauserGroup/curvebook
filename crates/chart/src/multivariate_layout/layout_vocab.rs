@@ -151,13 +151,29 @@ fn resolve_series_trimmed_label(doc: &ProjectDocument, series: &SeriesSpec) -> O
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// Look of each series across a page, keyed by label and by how many earlier series of the same
+/// graph carry that label: two series called "Control" in one graph stay two different looks.
+pub(super) type VisualVocabulary = HashMap<(String, usize), (Rgba8, MarkerShape)>;
+
+/// [`VisualVocabulary`] key of each series in `gs`; `None` for a series without a label.
+fn series_vocab_keys(doc: &ProjectDocument, gs: &GraphSheet) -> Vec<Option<(String, usize)>> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    gs.spec
+        .series
+        .iter()
+        .map(|series| {
+            let label = resolve_series_vocab_label(doc, gs, series)?;
+            let count = seen.entry(label.clone()).or_insert(0);
+            let key = (label, *count);
+            *count += 1;
+            Some(key)
+        })
+        .collect()
+}
+
 /// Build the layout-level `label -> (colour, marker)` visual vocabulary in panel reading order (`F6.4`).
-pub(super) fn build_layout_visual_vocabulary(
-    doc: &ProjectDocument,
-    metas: &[LiveGraphMeta<'_>],
-    reading_order: &[usize],
-) -> HashMap<String, (Rgba8, MarkerShape)> {
-    let mut vocab: HashMap<String, (Rgba8, MarkerShape)> = HashMap::new();
+pub(super) fn build_layout_visual_vocabulary(doc: &ProjectDocument, metas: &[LiveGraphMeta<'_>], reading_order: &[usize]) -> VisualVocabulary {
+    let mut vocab = VisualVocabulary::new();
     let palette = reading_order
         .iter()
         .filter_map(|&idx| metas.get(idx).and_then(|m| doc.graph_sheet(m.graph_sheet_id)).map(|g| g.spec.palette))
@@ -167,9 +183,8 @@ pub(super) fn build_layout_visual_vocabulary(
     for &idx in reading_order {
         let Some(meta) = metas.get(idx) else { continue };
         let Some(gs) = doc.graph_sheet(meta.graph_sheet_id) else { continue };
-        for series in &gs.spec.series {
-            let Some(label) = resolve_series_vocab_label(doc, gs, series) else { continue };
-            if let std::collections::hash_map::Entry::Vacant(e) = vocab.entry(label) {
+        for key in series_vocab_keys(doc, gs).into_iter().flatten() {
+            if let std::collections::hash_map::Entry::Vacant(e) = vocab.entry(key) {
                 e.insert((palette.color_at(next_slot), default_marker_shape(next_slot)));
                 next_slot = next_slot.saturating_add(1);
             }
@@ -180,12 +195,11 @@ pub(super) fn build_layout_visual_vocabulary(
 
 /// Apply layout-level `label -> (colour, marker)` bindings onto a cloned `GraphSheet` without
 /// mutating `doc`, preserving any explicit per-series colour or marker overrides (`F6.4`, `F2.7`).
-pub(super) fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocument, vocab: &HashMap<String, (Rgba8, MarkerShape)>) -> GraphSheet {
+pub(super) fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocument, vocab: &VisualVocabulary) -> GraphSheet {
     let mut effective = gs.clone();
     let graph_palette = effective.spec.palette;
-    for (s_idx, series) in effective.spec.series.iter_mut().enumerate() {
-        let Some(label) = resolve_series_vocab_label(doc, gs, series) else { continue };
-        let Some(&(vocab_color, vocab_shape)) = vocab.get(&label) else { continue };
+    for ((s_idx, series), key) in effective.spec.series.iter_mut().enumerate().zip(series_vocab_keys(doc, gs)) {
+        let Some(&(vocab_color, vocab_shape)) = key.and_then(|k| vocab.get(&k)) else { continue };
         let is_default_color = series
             .palette_slot
             .is_some_and(|slot| (slot == s_idx || slot == series.data_set_index) && series.gdo.matches_palette_swatch(graph_palette.color_at(slot)))
@@ -195,10 +209,11 @@ pub(super) fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocum
         if is_default_color {
             series.gdo.recolor(vocab_color);
         }
-        let is_default_marker = series
-            .gdo
-            .marker_style()
-            .is_none_or(|m| m.shape == default_marker_shape(s_idx) || m.shape == default_marker_shape(series.data_set_index));
+        let is_default_marker = !series.style_overrides.marker_shape
+            && series
+                .gdo
+                .marker_style()
+                .is_none_or(|m| m.shape == default_marker_shape(s_idx) || m.shape == default_marker_shape(series.data_set_index));
         if is_default_marker {
             series.gdo.set_marker_shape(vocab_shape);
         }

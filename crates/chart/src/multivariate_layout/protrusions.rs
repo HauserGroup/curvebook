@@ -3,17 +3,16 @@
 //! and panel badges in gutters without distorting `plot_rect` sizes, honoring `tell_width`,
 //! `tell_height`, separate row/column gutters, and `tight_fit` canvas sizing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use curvebook_doc::{LayoutItem, LayoutSheet, ProjectDocument, Protrusions, SharedLegendPosition, SheetId, SizePt};
-use curvebook_palette::{MarkerShape, Rgba8};
 use curvebook_text::ExportTypography;
 
 use super::layout_sheet::{
     CompiledGraphEntry, EmitLayoutContentCtx, LayoutGraphFetchCtx, LayoutPaintOrder, PlacedPanel, check_out_of_bounds, compile_or_fetch_layout_graph,
     emit_layout_contents,
 };
-use super::layout_vocab::{LiveGraphMeta, compute_grid_label_suppressions, suppression_key};
+use super::layout_vocab::{LiveGraphMeta, VisualVocabulary, compute_grid_label_suppressions, suppression_key};
 use super::shared_legend::{LegendSizeLimit, prepare_layout_shared_legend};
 use crate::scene::{ChartError, ChartScene, ChartWarning, LayoutCompileOverrides, PointPt, RectPt, with_layout_overrides};
 
@@ -433,7 +432,7 @@ pub(super) struct ProtrusionCompileCtx<'a> {
     pub reading_order: &'a [usize],
     pub reading_rank_of: &'a [usize],
     pub grid: &'a ResolvedGridAssignments,
-    pub visual_vocab: &'a HashMap<String, (Rgba8, MarkerShape)>,
+    pub visual_vocab: &'a VisualVocabulary,
     pub typography: &'a ExportTypography,
 }
 

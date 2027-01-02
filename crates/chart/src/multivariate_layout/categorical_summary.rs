@@ -11,7 +11,7 @@ use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape,
 
 use crate::column_grouped::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, RaincloudRenderCfg, RawObs, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented,
-    render_box_whisker_obs, render_floating_bar_bounds, render_raincloud_obs, render_violin_obs,
+    render_box_whisker_obs, render_floating_bar_bounds, render_raincloud_obs, render_violin_obs, warn_hidden_summary,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, RectPt, ScenePrimitive, SourceCellId};
 use crate::survival_cat::{
@@ -142,7 +142,8 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     ));
                 } else {
                     let stroke = solid_stroke(*border_color, *border_width_pt, LineDashStyle::Solid);
-                    for span in y_axis.map_interval(base_data, center_y) {
+                    warn_hidden_summary(&mut scene.warnings, y_axis, draw.level_label, center_y, "the end of its bar is");
+                    for span in y_axis.bar_spans(base_data, center_y) {
                         let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
                         let rect = RectPt::new(cx - box_w * 0.5, span.start_pt.min(span.end_pt), box_w, (span.end_pt - span.start_pt).abs().max(0.5));
                         crate::hatching::emit_patterned_rect(
@@ -319,7 +320,25 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
         }
     }
 
-    if let (Some(eb), Some(center_y), Some((err_lo, err_hi))) = (draw.y_error_bars, slot.center_opt, slot.err_bounds) {
+    let error_bar = draw.y_error_bars.zip(slot.err_bounds);
+    if let Some(center_y) = slot.center_opt {
+        let marks_center = match draw.gdo {
+            GraphicalDataObject::AlignedDotPlot { show_crossbar, .. } => *show_crossbar,
+            GraphicalDataObject::ScatterAndLine { line, .. } => line.is_some(),
+            GraphicalDataObject::BeforeAfterLines { .. } => true,
+            _ => false,
+        };
+        let lost = match (marks_center, error_bar.is_some()) {
+            (true, true) => Some("its summary line and that part of its error bar are"),
+            (true, false) => Some("its summary line is"),
+            (false, true) => Some("that part of its error bar is"),
+            (false, false) => None,
+        };
+        if let Some(lost) = lost {
+            warn_hidden_summary(&mut scene.warnings, y_axis, draw.level_label, center_y, lost);
+        }
+    }
+    if let (Some((eb, (err_lo, err_hi))), Some(center_y)) = (error_bar, slot.center_opt) {
         scene.with_group("error-bars", |scene| {
             emit_directional_error_bar(
                 scene,

@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{DocError, validate_title};
 use crate::ids::SheetId;
 use crate::result::CountingUnit;
+use crate::schema::{
+    SchemaNode, array_schema, bool_schema, enum_schema, integer_schema, nullable_schema, object_schema, one_of_schema, ref_schema, string_schema,
+};
 
 /// Bounded maximum number of spans inside a single [`FigureCaptionSpec`].
 pub const MAX_CAPTION_SPANS: usize = 128;
@@ -387,6 +390,35 @@ impl FigureCaptionSpec {
         }
     }
 
+    /// Invoke `visit` for every [`SheetId`] referenced by a caption span binding.
+    pub fn visit_referenced_sheet_ids(&self, mut visit: impl FnMut(&SheetId)) {
+        for span in &self.spans {
+            let binding = match &span.kind {
+                CaptionSpanKind::LinkedClause { binding, .. } | CaptionSpanKind::OverriddenFact { binding, .. } => Some(binding),
+                CaptionSpanKind::AuthorProse { .. } | CaptionSpanKind::RemovedOptionalPlaceholder { .. } => None,
+            };
+            if let Some(binding) = binding {
+                match binding {
+                    CaptionBindingTarget::Graph { sheet_id } => visit(sheet_id),
+                    CaptionBindingTarget::Result { result_sheet_id } | CaptionBindingTarget::Comparison { result_sheet_id, .. } => {
+                        visit(result_sheet_id);
+                    }
+                    CaptionBindingTarget::Group { source_sheet_id, .. } => visit(source_sheet_id),
+                    CaptionBindingTarget::CountingUnit { result_sheet_id, source_sheet_id, .. } => {
+                        if let Some(rid) = result_sheet_id {
+                            visit(rid);
+                        }
+                        visit(source_sheet_id);
+                    }
+                    CaptionBindingTarget::Broken { former_sheet_id: Some(fid), .. } => visit(fid),
+                    CaptionBindingTarget::Broken { former_sheet_id: None, .. }
+                    | CaptionBindingTarget::AxisUnit { .. }
+                    | CaptionBindingTarget::Panel { .. } => {}
+                }
+            }
+        }
+    }
+
     /// Poison any span binding referencing a deleted sheet to [`CaptionBindingTarget::Broken`]
     /// and mark overridden facts as [`CaptionSpanReviewState::SourceMissing`].
     /// Returns the number of newly poisoned spans.
@@ -582,6 +614,65 @@ impl FigureCaptionSpec {
         parts.join(" ")
     }
 
+    /// Remap positional group bindings on `sheet_id` across column insert/delete/reorder.
+    /// Deleted columns poison to [`CaptionBindingTarget::Broken`] without relabeling other groups.
+    pub fn map_group_columns(&mut self, sheet_id: &SheetId, mut map_col: impl FnMut(usize) -> Option<usize>) {
+        for span in &mut self.spans {
+            let (clause_key, binding) = match &mut span.kind {
+                CaptionSpanKind::LinkedClause { clause_key, binding, .. }
+                | CaptionSpanKind::OverriddenFact { clause_key, binding, .. }
+                | CaptionSpanKind::RemovedOptionalPlaceholder { clause_key, binding, .. } => (clause_key, binding),
+                CaptionSpanKind::AuthorProse { .. } => continue,
+            };
+            if let CaptionBindingTarget::Group { source_sheet_id, group_index, expected_label } = binding
+                && source_sheet_id == sheet_id
+            {
+                let old_idx = *group_index;
+                match map_col(old_idx) {
+                    Some(new_idx) => {
+                        *group_index = new_idx;
+                        let old_key = format!("group_count:{old_idx}");
+                        let new_key = format!("group_count:{new_idx}");
+                        if *clause_key == old_key {
+                            *clause_key = new_key.clone();
+                        }
+                        if span.id == old_key {
+                            span.id = new_key;
+                        }
+                    }
+                    None => {
+                        let lbl = expected_label.clone().unwrap_or_else(|| format!("column {old_idx}"));
+                        *binding = CaptionBindingTarget::Broken {
+                            reason: format!("bound group `{lbl}` was removed"),
+                            former_sheet_id: Some(sheet_id.clone()),
+                            former_group_index: Some(old_idx),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    /// Update `expected_label` on intact [`CaptionBindingTarget::Group`] bindings after an explicit
+    /// column rename so renaming a column does not falsely poison its live caption link.
+    pub fn rename_group_label(&mut self, sheet_id: &SheetId, col: usize, new_label: &str) {
+        let trimmed = new_label.trim();
+        for span in &mut self.spans {
+            let binding = match &mut span.kind {
+                CaptionSpanKind::LinkedClause { binding, .. }
+                | CaptionSpanKind::OverriddenFact { binding, .. }
+                | CaptionSpanKind::RemovedOptionalPlaceholder { binding, .. } => binding,
+                CaptionSpanKind::AuthorProse { .. } => continue,
+            };
+            if let CaptionBindingTarget::Group { source_sheet_id, group_index, expected_label } = binding
+                && source_sheet_id == sheet_id
+                && *group_index == col
+            {
+                *expected_label = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            }
+        }
+    }
+
     /// Validate span count, unique IDs, and embedded bindings.
     pub fn validate(&self) -> Result<(), DocError> {
         if self.spans.len() > MAX_CAPTION_SPANS {
@@ -596,4 +687,127 @@ impl FigureCaptionSpec {
         }
         Ok(())
     }
+}
+
+fn caption_binding_target_schema() -> SchemaNode {
+    one_of_schema(vec![
+        object_schema(vec![("kind", enum_schema(&["graph"])), ("sheet_id", ref_schema("SheetId"))], &["kind", "sheet_id"], false),
+        object_schema(vec![("kind", enum_schema(&["result"])), ("result_sheet_id", ref_schema("SheetId"))], &["kind", "result_sheet_id"], false),
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["comparison"])),
+                ("result_sheet_id", ref_schema("SheetId")),
+                ("group_a", integer_schema().with_minimum_i64(0)),
+                ("group_b", integer_schema().with_minimum_i64(0)),
+            ],
+            &["kind", "result_sheet_id", "group_a", "group_b"],
+            false,
+        ),
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["group"])),
+                ("source_sheet_id", ref_schema("SheetId")),
+                ("group_index", integer_schema().with_minimum_i64(0)),
+                ("expected_label", nullable_schema(string_schema())),
+            ],
+            &["kind", "source_sheet_id", "group_index"],
+            false,
+        ),
+        object_schema(vec![("kind", enum_schema(&["axis_unit"])), ("axis", enum_schema(&["x", "y", "y2"]))], &["kind", "axis"], false),
+        object_schema(vec![("kind", enum_schema(&["panel"])), ("panel_id", string_schema())], &["kind", "panel_id"], false),
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["counting_unit"])),
+                ("result_sheet_id", nullable_schema(ref_schema("SheetId"))),
+                ("source_sheet_id", ref_schema("SheetId")),
+                ("unit", string_schema()),
+            ],
+            &["kind", "source_sheet_id", "unit"],
+            false,
+        ),
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["broken"])),
+                ("reason", string_schema()),
+                ("former_sheet_id", nullable_schema(ref_schema("SheetId"))),
+                ("former_group_index", nullable_schema(integer_schema().with_minimum_i64(0))),
+            ],
+            &["kind", "reason"],
+            false,
+        ),
+    ])
+    .with_title("CaptionBindingTarget")
+}
+
+fn caption_span_review_state_schema() -> SchemaNode {
+    one_of_schema(vec![
+        object_schema(vec![("state", enum_schema(&["current"]))], &["state"], false),
+        object_schema(
+            vec![
+                ("state", enum_schema(&["pending_review"])),
+                ("reason", string_schema()),
+                ("previous_value", string_schema()),
+                ("current_value", string_schema()),
+            ],
+            &["state", "reason", "previous_value", "current_value"],
+            false,
+        ),
+        object_schema(
+            vec![("state", enum_schema(&["dismissed"])), ("at_value", string_schema()), ("reason", string_schema())],
+            &["state", "at_value", "reason"],
+            false,
+        ),
+        object_schema(vec![("state", enum_schema(&["source_missing"])), ("reason", string_schema())], &["state", "reason"], false),
+    ])
+    .with_title("CaptionSpanReviewState")
+}
+
+fn caption_span_kind_schema() -> SchemaNode {
+    one_of_schema(vec![
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["linked_clause"])),
+                ("clause_key", string_schema()),
+                ("binding", caption_binding_target_schema()),
+                ("last_value", nullable_schema(string_schema())),
+                ("required_qualification", bool_schema()),
+            ],
+            &["kind", "clause_key", "binding"],
+            false,
+        ),
+        object_schema(vec![("kind", enum_schema(&["author_prose"])), ("text", string_schema())], &["kind", "text"], false),
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["overridden_fact"])),
+                ("clause_key", string_schema()),
+                ("binding", caption_binding_target_schema()),
+                ("literal_text", string_schema()),
+                ("last_reviewed_value", string_schema()),
+                ("unit", nullable_schema(string_schema())),
+                ("current_value", nullable_schema(string_schema())),
+                ("review_state", caption_span_review_state_schema()),
+                ("required_qualification", bool_schema()),
+            ],
+            &["kind", "clause_key", "binding", "literal_text", "last_reviewed_value"],
+            false,
+        ),
+        object_schema(
+            vec![
+                ("kind", enum_schema(&["removed_optional_placeholder"])),
+                ("clause_key", string_schema()),
+                ("binding", caption_binding_target_schema()),
+                ("last_known_value", nullable_schema(string_schema())),
+            ],
+            &["kind", "clause_key", "binding"],
+            false,
+        ),
+    ])
+    .with_title("CaptionSpanKind")
+}
+
+/// Draft 2020-12 JSON Schema for [`FigureCaptionSpec`].
+pub(crate) fn figure_caption_spec_schema() -> SchemaNode {
+    let span_schema =
+        object_schema(vec![("id", string_schema()), ("kind", caption_span_kind_schema())], &["id", "kind"], false).with_title("CaptionSpan");
+    object_schema(vec![("spans", array_schema(span_schema)), ("auto_generated", bool_schema())], &[], false).with_title("FigureCaptionSpec")
 }
