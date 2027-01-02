@@ -109,6 +109,24 @@ fn is_banner_dismissed(views: &EguiShellViewState, app: &UiApp, sheet_id: &Sheet
         || app.egui_views.center_stage.dismissed_banner_keys.iter().any(|(sid, k)| sid == sheet_id && k == key)
 }
 
+impl super::CenterStageEguiState {
+    /// Count one `.prism`/`.pzfx` open (saturating) and arm the default-handler tip banner on macOS
+    /// and Windows once the count reaches `external_default_handler_tip_at_open` (`Some(2)`
+    /// initially, `+5` after "Remind me later", `None` after "Don't ask again"). Other commands are
+    /// not counted.
+    pub(crate) fn record_external_scientific_open(&mut self, command_id: &str) {
+        if !matches!(command_id, "table.importPrism" | "table.importPzfx") {
+            return;
+        }
+        self.external_scientific_open_count = self.external_scientific_open_count.saturating_add(1);
+        if cfg!(any(target_os = "macos", target_os = "windows"))
+            && self.external_default_handler_tip_at_open.is_some_and(|n| self.external_scientific_open_count >= n)
+        {
+            self.external_default_handler_tip_armed = true;
+        }
+    }
+}
+
 pub(super) fn detect_bottom_banner(
     ctx: &egui::Context,
     app: &UiApp,
