@@ -1351,10 +1351,11 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     }
 
     // Degenerate rank-deficient design (only 2 distinct X points for degree 2) must still flag Ambiguous
-    // and populate a centered_poly_2 remediation hint in diagnostics.
+    // and explain raw polynomial basis collinearity/ill-conditioning without prescribing a replacement model (SP3.3).
     let deg_sheet = xy_sheet_single("rank-def", "RankDef", "Y", &[1990.0, 1990.0, 1991.0, 1991.0], &[1.0, 1.1, 2.0, 2.2]);
     let deg_res = exec_nl(&deg_sheet, nl_fast("polynomial_2"));
-    assert!(deg_res.checklist.iter().any(|item| item.explanation.contains("centered_poly_2")));
+    assert!(deg_res.checklist.iter().any(|item| item.explanation.contains("collinear") && item.explanation.contains("ill-conditioned")));
+    assert!(deg_res.checklist.iter().all(|item| !item.explanation.contains("centered_poly_2")));
 }
 
 #[test]

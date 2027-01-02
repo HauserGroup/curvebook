@@ -997,6 +997,10 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     };
     let op_str = if is_lower { "<=" } else { ">=" };
     let prespec_clause = match s.prespecified_cutpoint {
+        Some(c) if matches!(s.evaluation_scope, Some(curvebook_doc::RocEvaluationScope::ApparentInSample)) => format!(
+            " Apparent in-sample sensitivity and specificity were evaluated at the declared cutpoint {op_str} {} (Wilson score confidence intervals omitted due to optimism bias).",
+            format_exact_float(c)
+        ),
         Some(c) => format!(
             " Sensitivity and specificity with Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint {op_str} {}.",
             format_exact_float(c)
@@ -1124,6 +1128,26 @@ mod tests {
         let external = render(RocSpec { evaluation_scope: Some(RocEvaluationScope::ExternalValidation), ..Default::default() })?;
         assert!(external.contains("confidence intervals via"), "{external}");
         assert!(external.contains("external/independent validation"), "{external}");
+
+        // F1 sibling: apparent in-sample scope with prespecified_cutpoint must not claim Wilson CIs were computed.
+        let apparent_cut =
+            render(RocSpec { evaluation_scope: Some(RocEvaluationScope::ApparentInSample), prespecified_cutpoint: Some(2.5), ..Default::default() })?;
+        assert!(!apparent_cut.contains("Wilson (1927) score confidence intervals were evaluated"), "{apparent_cut}");
+        assert!(
+            apparent_cut.contains("Apparent in-sample sensitivity and specificity were evaluated at the declared cutpoint >= 2.5"),
+            "{apparent_cut}"
+        );
+        assert!(apparent_cut.contains("Wilson score confidence intervals omitted due to optimism bias"), "{apparent_cut}");
+
+        let external_cut = render(RocSpec {
+            evaluation_scope: Some(RocEvaluationScope::ExternalValidation),
+            prespecified_cutpoint: Some(2.5),
+            ..Default::default()
+        })?;
+        assert!(
+            external_cut.contains("Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint >= 2.5"),
+            "{external_cut}"
+        );
         Ok(())
     }
 }

@@ -54,9 +54,14 @@ impl FigureCompanion {
             .iter()
             .find(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)))
             .and_then(|b| doc.result_sheet(&b.result_sheet_id));
-        let shown_live = graph.spec.comparisons.iter().filter(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_))).count();
-        if shown_live > 0 || (primary_res.is_some() && !graph.spec.comparisons.is_empty()) {
-            let rule = graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only");
+        let any_live_ref = graph.spec.comparisons.iter().any(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
+        let shown_live = count_displayed_live_brackets(graph, doc);
+        if any_live_ref {
+            let rule = graph
+                .spec
+                .comparison_selection_rule
+                .as_deref()
+                .or_else(|| graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only"));
             let disclosure = crate::column_grouped::describe_comparison_family_disclosure(shown_live, primary_res, rule);
             if let Some(lbl) = disclosure.label
                 && !caption_parts.iter().any(|p| p.contains(&lbl))
@@ -137,6 +142,36 @@ impl FigureCompanion {
     }
 }
 
+fn count_displayed_live_brackets(graph: &GraphSheet, doc: &ProjectDocument) -> usize {
+    graph
+        .spec
+        .comparisons
+        .iter()
+        .filter(|b| {
+            if matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)) {
+                return false;
+            }
+            let res_opt = doc.result_sheet(&b.result_sheet_id);
+            if res_opt.is_some_and(|res| matches!(res.status, curvebook_doc::ResultStatus::Failed { .. })) {
+                return false;
+            }
+            if res_opt.and_then(|res| res.analysis.source_sheet_id.as_ref()).is_some_and(|src| *src != graph.spec.primary_source_sheet_id) {
+                return false;
+            }
+            if b.hide_if_non_significant {
+                let rec = res_opt.and_then(|res| {
+                    let (a, g_b) = res.bracket_groups(b)?;
+                    res.pairwise_comparisons.iter().find(|r| (r.group_a == a && r.group_b == g_b) || (r.group_a == g_b && r.group_b == a))
+                });
+                if !rec.is_some_and(|r| r.significant) {
+                    return false;
+                }
+            }
+            true
+        })
+        .count()
+}
+
 /// Returns `true` when `graph`'s editable caption lost a required fact (poisoned `Broken` live
 /// binding, overridden required qualification, or pending/missing review from `R38.9`), requiring
 /// standalone on-figure labels to remain restored rather than suppressed in a composed DOCX export.
@@ -158,4 +193,89 @@ pub fn caption_lost_required_fact(graph: &GraphSheet, composed_caption: &str) ->
         CaptionSpanKind::AuthorProse { text } => text.contains("[broken link]"),
         CaptionSpanKind::RemovedOptionalPlaceholder { .. } => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultiplicitySpec,
+        OneWayAnovaSpec, PairwiseBracketSpec, PairwiseComparisonRecord, ResultSheet, ResultStatus, SheetId, TableArchetype,
+    };
+
+    fn make_pair(a: usize, b: usize, p: f64, sig: bool) -> PairwiseComparisonRecord {
+        PairwiseComparisonRecord {
+            group_a: a,
+            group_b: b,
+            label_a: format!("G{a}"),
+            label_b: format!("G{b}"),
+            estimate_diff: Some(1.0),
+            raw_p_or_q: p,
+            is_fdr_q: false,
+            significant: sig,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
+        }
+    }
+
+    fn make_bracket(res_id: &SheetId, a: usize, b: usize, hide_ns: bool) -> PairwiseBracketSpec {
+        PairwiseBracketSpec {
+            result_sheet_id: res_id.clone(),
+            group_a: a,
+            group_b: b,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::NumericPOrQ,
+            hide_if_non_significant: hide_ns,
+            stroke_width_pt: 0.9,
+            font_size_pt: 8.5,
+            bracket_step_pt: None,
+            cells: None,
+        }
+    }
+
+    #[test]
+    fn figure_companion_counts_only_visible_brackets_and_honors_selection_rule() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("col");
+        for (c, col_ds) in col.data_sets.iter_mut().enumerate().take(3) {
+            col_ds.title = format!("G{c}");
+            col_ds.cells[0][0] = Cell::number(c as f64 + 1.0);
+        }
+        let ds = DataSheet::new(SheetId::new("ds-fc"), "Data", TableArchetype::Column(col)).expect("ds");
+        let spec = AnalysisSpec::new(
+            "res-fc",
+            "ds-fc",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity: MultiplicitySpec::default(), ..OneWayAnovaSpec::default() }),
+        )
+        .expect("spec");
+        let mut res = ResultSheet::new(spec).expect("res");
+        res.status = ResultStatus::UpToDate;
+        res.pairwise_comparisons = vec![make_pair(0, 1, 0.01, true), make_pair(0, 2, 0.42, false), make_pair(1, 2, 0.85, false)];
+
+        let mut doc = ProjectDocument::new("FC").expect("doc");
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        doc.add_result_sheet(res.clone()).expect("add res");
+
+        // 1. All 3 brackets attached with hide_if_non_significant=true (only 1 significant).
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fc"), &ds).expect("gs");
+        gs.spec.comparisons = vec![make_bracket(&res.id, 0, 1, true), make_bracket(&res.id, 0, 2, true), make_bracket(&res.id, 1, 2, true)];
+        let scene = ChartScene::new("g-fc", "FC", 252.0, 200.0, None);
+        let comp = FigureCompanion::build(&gs, &scene, &doc, 1);
+        assert!(
+            comp.caption.contains("1 of 3 comparisons shown; significant only"),
+            "hidden non-significant brackets must not inflate shown_live: {}",
+            comp.caption
+        );
+
+        // 2. Manual subset with explicit comparison_selection_rule must preserve the author's rule.
+        gs.spec.comparisons = vec![make_bracket(&res.id, 0, 1, false)];
+        gs.spec.comparison_selection_rule = Some(String::from("pre-specified vs control"));
+        let comp_rule = FigureCompanion::build(&gs, &scene, &doc, 2);
+        assert!(
+            comp_rule.caption.contains("1 of 3 comparisons shown; pre-specified vs control"),
+            "explicit comparison_selection_rule must appear in companion caption: {}",
+            comp_rule.caption
+        );
+    }
 }

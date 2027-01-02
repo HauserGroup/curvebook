@@ -444,8 +444,8 @@ fn factual_captions_reconcile_10_8_5_unknown_units_unequal_groups_stale_norm_and
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..MultiplicitySpec::default() },
         ..OneWayAnovaSpec::default()
     };
-    let mut ow_res = ResultSheet::new(AnalysisSpec::new("kw-1", "col-ug", AnalysisKind::OneWayAnova(ow)).unwrap()).unwrap();
-    ow_res.status = ResultStatus::UpToDate;
+    let ow_spec = AnalysisSpec::new("kw-1", "col-ug", AnalysisKind::OneWayAnova(ow)).unwrap();
+    let ow_res = curvebook_stats::run_analysis(&cds, &ow_spec).unwrap();
     let mut doc_ug = ProjectDocument::default();
     doc_ug.add_data_sheet(cds.clone()).unwrap();
     doc_ug.add_result_sheet(ow_res).unwrap();

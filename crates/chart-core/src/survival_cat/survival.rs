@@ -405,7 +405,7 @@ fn build_km_from_survival_table(
     } else {
         spec.series.iter().filter(|s| s.data_set_index < surv.cohorts.len()).map(|s| s.data_set_index).collect()
     };
-    let custom_coding = extract_km_status_coding(km_result);
+    let coding = resolve_km_status_coding(surv, km_result);
     if let Some(res) = km_result {
         forward_invalid_survival_time_warnings(res, warnings);
     }
@@ -413,10 +413,7 @@ fn build_km_from_survival_table(
     let mut out = Vec::with_capacity(indices.len());
     for (pos, &c_idx) in indices.iter().enumerate() {
         let Some(cohort_col) = surv.cohorts.get(c_idx) else { continue };
-        let raw_obs_res: Result<Vec<curvebook_doc::SurvivalObservation>, String> = match &custom_coding {
-            Some(coding) => cohort_observations_with_coding(surv, c_idx, coding),
-            None => surv.cohort_observations(c_idx).map_err(|err| err.to_string()),
-        };
+        let raw_obs_res = cohort_observations_with_coding(surv, c_idx, &coding);
         let raw_obs = match raw_obs_res {
             Ok(obs) => obs,
             Err(err) => {
@@ -1041,6 +1038,6 @@ mod survival_nar;
 
 use survival_ci::draw_km_ci_band;
 use survival_nar::{
-    cohort_nar_rows, cohort_observations_with_coding, draw_number_at_risk_table, extract_censored_from_nar_rows, extract_km_status_coding,
-    find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
+    cohort_nar_rows, cohort_observations_with_coding, draw_number_at_risk_table, extract_censored_from_nar_rows, find_by_schedule_time,
+    greenwood_se_series_from_nar, nar_at_time, resolve_km_status_coding,
 };

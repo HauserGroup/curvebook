@@ -192,8 +192,10 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             return vec![ambiguous_multi_dataset_checklist_item(fit, &[String::from("One or more parameters are redundant or unidentifiable.")])];
         }
         let mut explanation = "Fit is ambiguous; one or more parameters are redundant or unidentifiable.".to_owned();
-        if let Some(deg) = crate::solver::poly::raw_polynomial_degree(&fit.equation_id) {
-            explanation.push_str(&format!(" For offset X ranges or constrained fits, consider `centered_poly_{deg}`."));
+        if crate::solver::poly::raw_polynomial_degree(&fit.equation_id).is_some() {
+            explanation.push_str(
+                " On offset X ranges, a raw polynomial basis can become collinear and ill-conditioned, making parameters unidentifiable and causing confidence intervals to be omitted.",
+            );
         }
         ChecklistItem {
             assumption: "Parameter identifiability".to_owned(),
@@ -591,4 +593,47 @@ pub(super) fn append_fit_precision_classes_and_disclosure(result: &mut ResultShe
         explanation: summary,
         remediation: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::{SolverConfig, fit_nonlinear};
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    #[test]
+    fn ambiguous_raw_polynomial_identifiability_states_consequence_without_prescribing_model() {
+        let model = get_builtin_model("polynomial_2").unwrap();
+        let ds = vec![DatasetSeries {
+            data_set_index: 0,
+            label: "Series A".to_owned(),
+            points: vec![
+                DataPoint::xy(1000.0, 1.0),
+                DataPoint::xy(1001.0, 2.0),
+                DataPoint::xy(1002.0, 5.0),
+                DataPoint::xy(1003.0, 10.0),
+                DataPoint::xy(1004.0, 17.0),
+            ],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let mut fit = fit_nonlinear(model.as_ref(), &ds, &HookContext::default(), &SolverConfig::default()).unwrap();
+        fit.status = FitStatus::Ambiguous;
+        fit.identifiability = FitIdentifiability::Identifiable;
+        fit.covariance.ambiguous = true;
+
+        let items = parameter_identifiability_checklist_items(&fit, false);
+        let item = items.iter().find(|c| c.assumption == "Parameter identifiability").unwrap();
+        assert_eq!(item.status, ChecklistStatus::Violated);
+        assert!(item.remediation.is_none());
+        assert!(item.explanation.contains("collinear"), "expected factual basis-collinearity consequence: {}", item.explanation);
+        assert!(
+            !item.explanation.to_ascii_lowercase().contains("consider") && !item.explanation.contains("centered_poly"),
+            "SP3.3 forbids recommending a replacement model: {}",
+            item.explanation
+        );
+    }
 }

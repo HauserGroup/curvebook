@@ -499,3 +499,126 @@ fn contrast_forest_multi_family_concentration_est_col_dismiss_and_unadjusted() -
     assert!(!t_u.iter().any(|t| t.contains("; adjusted P shown")), "must not say 'adjusted P shown' when unadjusted: {t_u:?}");
     Ok(())
 }
+
+#[test]
+fn contrast_forest_prefers_adjusted_p_over_preceding_unadjusted_p_for_labels_and_emphasis() -> TestResult {
+    use curvebook_doc::{CiBound, NonlinearFitSpec, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, XyTable};
+
+    // Build a NonlinearRegression ResultSheet whose Parameter Contrasts tab places "Unadjusted P"
+    // before "Adjusted P" (matching crates/fit/src/result/contrasts_tab.rs) and has no explicit
+    // "Significant" column or MultiplicitySpec.
+    let xy = XyTable::new(SubcolumnMode::Single, 3, 2)?;
+    let ds = DataSheet::new(SheetId::new("ds-nl-holm"), "Curves", TableArchetype::Xy(xy))?;
+    let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    let mut spec = AnalysisSpec::new(SheetId::new("res-nl-holm"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl)))?;
+    spec.confidence_level = curvebook_math::ConfidenceLevel::DEFAULT_95;
+    let res_id = spec.id.clone();
+    let mut res = ResultSheet::new(spec)?;
+    res.status = ResultStatus::UpToDate;
+    res.tabs.push(ResultTab {
+        id: String::from("curve_parameter_contrasts"),
+        title: String::from("Parameter Contrasts"),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec![
+            String::from("Parameter"),
+            String::from("Comparison (B - A)"),
+            String::from("Diff (B - A)"),
+            String::from("95% CI"),
+            String::from("Unadjusted P"),
+            String::from("Adjusted P"),
+            String::from("CI Method"),
+        ],
+        row_labels: vec![String::from("LogEC50: B - A"), String::from("LogEC50: C - A"), String::from("LogEC50: C - B")],
+        rows: vec![
+            // Pair 1: both raw and Holm-adjusted P < 0.05 -> significant
+            vec![
+                ResultCell::Text(String::from("LogEC50")),
+                ResultCell::Text(String::from("B - A")),
+                ResultCell::Number { value: 0.85, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.30), upper: CiBound::Finite(1.40) },
+                ResultCell::PValue { raw: 0.007284, formatted: String::from("0.0073"), stars: String::new() },
+                ResultCell::PValue { raw: 0.021852, formatted: String::from("0.0219"), stars: String::new() },
+                ResultCell::Text(String::from("Wald")),
+            ],
+            // Pair 2: raw P = 0.0279 < 0.05, but Holm-adjusted P = 0.0558 >= 0.05 -> NOT significant!
+            vec![
+                ResultCell::Text(String::from("LogEC50")),
+                ResultCell::Text(String::from("C - A")),
+                ResultCell::Number { value: 0.48, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.05), upper: CiBound::Finite(0.91) },
+                ResultCell::PValue { raw: 0.027882, formatted: String::from("0.0279"), stars: String::new() },
+                ResultCell::PValue { raw: 0.055763, formatted: String::from("0.0558"), stars: String::new() },
+                ResultCell::Text(String::from("Wald")),
+            ],
+            // Pair 3: both raw and Holm-adjusted P >= 0.05 -> NOT significant
+            vec![
+                ResultCell::Text(String::from("LogEC50")),
+                ResultCell::Text(String::from("C - B")),
+                ResultCell::Number { value: -0.12, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(-0.55), upper: CiBound::Finite(0.31) },
+                ResultCell::PValue { raw: 0.574103, formatted: String::from("0.5741"), stars: String::new() },
+                ResultCell::PValue { raw: 0.574103, formatted: String::from("0.5741"), stars: String::new() },
+                ResultCell::Text(String::from("Wald")),
+            ],
+        ],
+        footnotes: Vec::new(),
+    });
+
+    let doc = doc_with_sheets(vec![ds.clone()], vec![res])?;
+    let mut gs = graph_for("g-nl-holm", &ds, res_id.clone(), GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot))?;
+
+    // 1. Default view: must label adj. P (never unadj. P) and display Holm-adjusted P values.
+    let sc = compile_graph(&gs, &doc)?;
+    let texts = plain_texts(&sc);
+    assert!(texts.iter().any(|t| t.contains("adj. P = 0.02")), "expected adjusted P for B - A: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("adj. P = 0.06")), "expected adjusted P for C - A: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("adj. P = 0.57")), "expected adjusted P for C - B: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("unadj. P")), "Holm forest must not label adjusted P as unadj. P: {texts:?}");
+
+    // 2. Emphasis filter (`forest_significant_only = true`): must use Adjusted P (0.0558 >= 0.05),
+    //    so only B - A remains emphasized and C - A is dimmed.
+    gs.spec.forest_significant_only = true;
+    let sc_filt = compile_graph(&gs, &doc)?;
+    let texts_filt = plain_texts(&sc_filt);
+    let label_alpha = |target: &str| {
+        sc_filt.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == target => Some(t.color.a),
+            _ => None,
+        })
+    };
+    assert!(label_alpha("LogEC50: B - A").is_some_and(|a| a >= 180), "B - A (adj. P = 0.0219) must remain emphasized");
+    assert!(label_alpha("LogEC50: C - A").is_some_and(|a| a < 180), "C - A (raw P = 0.0279, adj. P = 0.0558) must be dimmed under Holm");
+    assert!(label_alpha("LogEC50: C - B").is_some_and(|a| a < 180), "C - B (adj. P = 0.5741) must be dimmed");
+    assert!(
+        texts_filt.iter().any(|t| t.contains("1 of 3 comparisons shown; significant only")),
+        "expected 1 of 3 disclosure under Holm adjustment: {texts_filt:?}"
+    );
+
+    // 3. Abbreviated "Unadj. P" before "Adj. P" also selects "Adj. P", and "Raw P" alone labels "unadj. P".
+    let mut doc_abbrev = doc.clone();
+    if let Some(tab) = doc_abbrev.result_sheets[0].tabs.first_mut() {
+        tab.column_headers[4] = String::from("Unadj. P");
+        tab.column_headers[5] = String::from("Adj. P");
+    }
+    gs.spec.forest_significant_only = false;
+    let sc_abbrev = compile_graph(&gs, &doc_abbrev)?;
+    let t_abbrev = plain_texts(&sc_abbrev);
+    assert!(t_abbrev.iter().any(|t| t.contains("adj. P")), "expected adj. P for Unadj. P / Adj. P pair: {t_abbrev:?}");
+    assert!(!t_abbrev.iter().any(|t| t.contains("unadj. P")), "must not pick Unadj. P over Adj. P: {t_abbrev:?}");
+
+    let mut doc_raw_only = doc;
+    if let Some(tab) = doc_raw_only.result_sheets[0].tabs.first_mut() {
+        tab.column_headers = vec![String::from("Diff (B - A)"), String::from("95% CI"), String::from("Raw P")];
+        tab.rows = vec![vec![
+            ResultCell::Number { value: 0.48, prefix: None, units: None },
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.05), upper: CiBound::Finite(0.91) },
+            ResultCell::PValue { raw: 0.027882, formatted: String::from("0.0279"), stars: String::new() },
+        ]];
+        tab.row_labels = vec![String::from("LogEC50: C - A")];
+    }
+    let sc_raw = compile_graph(&gs, &doc_raw_only)?;
+    let t_raw = plain_texts(&sc_raw);
+    assert!(t_raw.iter().any(|t| t.contains("unadj. P")), "Raw P without adjusted column must label unadj. P: {t_raw:?}");
+    assert!(!t_raw.iter().any(|t| t.contains("adj. P") && !t.contains("unadj. P")), "Raw P must not be mislabeled adj. P: {t_raw:?}");
+    Ok(())
+}

@@ -1,10 +1,10 @@
 # 2027-01-02 · statistical philosophy continuation
 
-**Now:** audit closed with partial coverage · reported 14:39 CET · deadline 13:39:55 CET
+**Now:** closed, complete · reported 15:34 CET
 
-**So far:** 784 changed files and 101 commits inventoried · F3–F9 verified (3 P1, 4 P2) · F1 and F2 carried forward
+**So far:** 16 findings verified across both runs (F1–F16: 8 P1, 8 P2) · 15 fixed (F1–F6, F8–F16) · 1 left for maintainer decision (F7) · blind search found 4 additional violations (F13–F16, all fixed) · engine-level guard added (`statistical_philosophy_guard.rs`)
 
-**Decisions for you:** Whether to retain the historical-method advisory after current-build recalculation
+**Decisions for you:** 1. F7 (`producer_revision` retention on recalculated legacy results): Option A (recommended for SP8.1 + SP4.3) — always stamp `current_producer_revision()` on recalculation and track unacknowledged historical-default notices in a separate persisted field cleared on `analysis.updateParams`; or Option B — keep single-field retention and document `producer_revision` as settings-confirmed revision.
 
 ## Log
 
@@ -25,75 +25,116 @@
 - 09:48 CET `bash target/stat-philosophy-audit-20270102/build-probe.sh km_caption_probe curvebook_doc curvebook_chart curvebook_stats` exited 0. One three-cohort fixture, three comparisons. The producing tab says “Correction: Bonferroni” and the caption says “Multiplicity adjustment executed: Tukey HSD”. Verified F8.
 - 09:53:55 CET The scoped client command ended at the desktop library harness, with 197 passed, 11 failed, and zero ignored. Ten failures show loopback permission errors. One lifecycle teardown test also failed. Remaining harnesses were not verified.
 - 14:39 CET Resumed after the hard deadline. The maintainer asked to wrap up and push. Finalized the existing audit evidence without running more audit probes.
+- 14:49 CET Continuation takeover in worktree `.cb-worktrees/audit-statistical-philosophy-20270102`. Evaluated F7 (`crates/engine/src/dag/recalc.rs:815–824`, `crates/engine/tests/core_suite/project_audit.rs:648–666`): classified as a maintainer decision item under `docs/audit/GOAL.md` (Options A vs B) because existing tests intentionally pin single-field retention to preserve `AUDIT-16`. Completed remaining audit of power analysis, ANOVA/regression/multivariate reporting, figure captions/descriptions/companions, and UI/CLI/MCP diffs: verified three new findings — F10 (P1, pre-summarized subcolumns averaged/counted as raw data), F11 (P1, Factorial ANOVA caption reporting requested Scheffé when Šídák executed), and F12 (P2, `FigureCompanion::build` miscounting hidden non-significant brackets and dropping `comparison_selection_rule`). Power analysis, analysis reporting, and UI/CLI/MCP diffs audited clean.
+- 14:56 CET Fixed F1–F6 and F8–F12 across `curvebook-stats-categorical`, `curvebook-stats`, `curvebook-doc`, `curvebook-methods-report`, `curvebook-stats-survival`, `curvebook-fit`, `curvebook-chart-core`, and `curvebook-chart` (including sibling F1 `describe_roc` apparent-scope Wilson CI omission and sibling MV inferred-column scoping in `scope.rs`), all with regression tests and zero clippy warnings (`-D warnings`).
+- 15:00 CET Independent blind search (`blind-searcher`) audited post-`v0.5.0` code without seeing prior findings and found 4 concrete violations: F13 (P1, figure captions claiming `ExecutedAdjustment` when no multiplicity family executed or on 1-df `LinearTrend`), F14 (P2, `P = 0.000` bypassing `< 0.0001` floor + binary significance verdict on parallelism F-test), F15 (P2, bare `±` without naming `SE` on Gap statistic plot), and F16 (P2, data-triggered raw polynomial identifiability checklist recommending `centered_poly_{deg}`). Independent skeptical review (`reviewer`) verified all F1–F6 and F8–F12 fixes clean with zero `unsafe`/panicking paths and noted two minor sibling polishes (`scope.rs` MV KM group inference and `caption.rs` `"Sidak Adjusted P"` header fallback).
+- 15:10 CET Fixed F13–F16 plus both reviewer polishes across `crates/doc`, `crates/fit`, `crates/stats-core`, and `crates/chart` (all unit/suite tests and clippy `-D warnings` green). Added end-to-end engine guard `crates/engine/tests/core_suite/statistical_philosophy_guard.rs` and launched `ci-verifier` (`cargo xtask ci policy` and `cargo xtask ci quick`) alongside focused review of F13–F16 diffs.
+- 15:34 CET Verification complete (`ci-verifier`): `statistical_philosophy_guard` passed 10/10 in 0.01s; full `cargo test --locked --offline` across all 9 modified crates passed 3,035/3,035 (0 failed, 0 ignored); `cargo clippy --all-targets -- -D warnings` passed with 0 warnings; `cargo xtask citations` passed with 0 violations; `cargo xtask ci policy` passed all workspace checks (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`, offline YAML) with only missing host `actionlint`/`shellcheck` binaries (no workflow or shell files modified). Ready to commit, push, and open draft PR.
 
 ## Findings
 
-F1 and F2 remain open in [the first run](2027-01-01-statistical-philosophy.md).
+F1 and F2 from [the first run](2027-01-01-statistical-philosophy.md) are **fixed** (`crates/stats-categorical/src/{roc.rs,roc_oriented.rs}`, `crates/stats-categorical/tests/core_suite/roc.rs`, and sibling `describe_roc` in `crates/methods-report/src/describe_models/mod.rs`).
 
 ### F3 · An excluded subject ID is also counted as a missing ID
 
-- **Severity:** P2. **Rules:** SP5.2, SP8.1. **State:** open, runtime verified.
+- **Severity:** P2. **Rules:** SP5.2, SP8.1. **State:** fixed (regression test in `crates/stats/src/two_group/tests.rs`).
 - **Smallest case:** Three subjects, two observations per subject, paired t test by subject ID. Exclude only the third subject's ID on the post-treatment row. Four rows enter two pairs. The excluded row and its orphaned partner make two unused rows. The result and methods report claim three, including two missing a partner, and call the excluded ID blank or missing.
-- **Evidence:** `crates/stats/src/two_group/sheet/extract.rs:88–103` increments both the missing-ID and excluded counters for a masked ID. The orphaned row increments the missing-partner count independently at lines 140–146, and lines 161–168 add both missing counts. The numerical fit retains the correct two pairs.
+- **Evidence:** `crates/stats/src/two_group/sheet/extract.rs:88–103` incremented both the missing-ID and excluded counters for a masked ID. Fixed by gating `omitted_excluded_rows` vs `omitted_missing_subject_id` exclusively when `subj_tok` is `None`.
 
 ### F4 · Methods provenance drops exclusion reasons with inferred paired columns
 
-- **Severity:** P2. **Rules:** SP5.3, SP8.1. **State:** open, runtime verified.
+- **Severity:** P2. **Rules:** SP5.3, SP8.1. **State:** fixed (regression tests in `crates/doc/src/result/scope.rs` and `crates/methods-report/src/accounting.rs`).
 - **Smallest case:** Same tidy table, pass `subject_variable=0` and let group and response resolve by role. Exclude one response with the note “Instrument fault”. The paired result correctly records an exclusion, but the methods report omits the exclusion audit entirely. Setting the same group and response explicitly makes the note appear.
-- **Evidence:** `crates/doc/src/result/scope.rs:23–27,249–267` scopes the inferred analysis to the subject column. The producer infers two additional inputs in `crates/stats/src/two_group/sheet/extract.rs:307–338`. The report scopes exclusions using `crates/methods-report/src/accounting.rs:580–581,651–655`. The DAG hashes all Multiple Variables columns, so this finding concerns provenance.
+- **Evidence:** `crates/doc/src/result/scope.rs` scoped inferred MV analyses only to explicit columns. Fixed `mv_analyzed_column_indices` to infer missing MV columns for `TwoGroupComparison` and siblings (`Manova`, `CompetingRisks`, `CochranMantelHaenszel`, `Survival::KaplanMeier`).
 
 ### F5 · A Holm forest plot uses the unadjusted P for emphasis
 
-- **Severity:** P1. **Rules:** SP1.4, SP7.2, SP8.6. **State:** open, runtime and source verified.
+- **Severity:** P1. **Rules:** SP1.4, SP7.2, SP8.6. **State:** fixed (regression test in `crates/chart/tests/chart_suite/forest_plot.rs`).
 - **Smallest case:** Fit three noisy 4PL curves with common asymptotes and slopes, estimate all pairwise log-potency contrasts, apply Holm, and plot the result as a contrast forest. In the probe, one contrast crosses alpha 0.05 after adjustment. The forest labels and uses the raw P for its decision when emphasis is enabled, despite the adjusted P being available.
-- **Evidence:** `crates/fit/src/result/contrasts_tab.rs:46–53` writes “Unadjusted P” before “Adjusted P”. The matcher at `crates/chart/src/multivariate_layout/diagnostics/contrast_forest.rs:93–97` accepts the former because it contains “adjusted p”. Lines 224–250 reuse the chosen column for the decision where no explicit flag is stored. The figure also says coverage is unstated for this fit's CIs. That display gap is tracked separately from the incorrect emphasis.
+- **Evidence:** `crates/fit/src/result/contrasts_tab.rs:46–53` writes “Unadjusted P” before “Adjusted P”. Fixed `find_adj_p_col` in `crates/chart/src/multivariate_layout/diagnostics/contrast_forest.rs` with typed `ContrastPColumnKind` and `!l.contains("unadj")` guarding.
 
 ### F6 · Kaplan–Meier chart adds an ignored status as censored
 
-- **Severity:** P1. **Rules:** SP1.1, SP5.2, SP8.1. **State:** open, runtime verified.
+- **Severity:** P1. **Rules:** SP1.1, SP5.2, SP8.1. **State:** fixed (regression test in `crates/chart-core/src/survival_cat/survival_nar.rs`).
 - **Smallest case:** One cohort with times [1, 2, 10] and statuses [1, 0, "miscoded"]. Specify numeric event/censor codes and map other statuses to censoring. The estimator ignores the nonnumeric row. The displayed curve comes from that result but the risk table and censor mark include the ignored row.
-- **Evidence:** `crates/stats-survival/src/cox_ext.rs:224–246` separates text in numeric-coded columns from the fallback policy. The chart duplicates parsing and applies the fallback to that text at `crates/chart-core/src/survival_cat/survival_nar.rs:307–317`. `crates/chart-core/src/survival_cat/survival.rs:479–524` uses that membership for marks and risk counts alongside the producer's fitted curve.
+- **Evidence:** Removed duplicated parsing in `crates/chart-core/src/survival_cat/{survival_nar.rs,survival.rs}` and delegated directly to `curvebook_stats::cox_ext::ResolvedSurvivalStatusCoding::for_survival_table`, matching `extract_survival_table_cohorts_with_accounting`.
 
 ### F7 · Recalculated legacy results keep the old producer revision
 
-- **Severity:** P2. **Rules:** SP4.3, SP8.1. **State:** open, runtime verified. Existing coverage deliberately expects the old revision to survive bare and automatic recalculation.
+- **Severity:** P2. **Rules:** SP4.3, SP8.1. **State:** open, maintainer decision (`docs/audit/GOAL.md`). Existing coverage deliberately pins single-field retention after bare and automatic recalculation.
 - **Smallest case:** Two groups of three, previously saved Student t test with old producer metadata falling into the historical-default advisory range. Reopen, change the first value from 1 to 10, and inspect the recalculated estimate. It changes from −1.333333333333333 to 1.6666666666666665, yet the producing build is still reported as app 0.3.0/schema 12. Running `project.recalculate` retains that producer too. Confirming settings stamps the current revision.
-- **Evidence:** `crates/engine/src/dag/recalc.rs:815–824` sets new computed output to current while copying the old producer when there is an advisory. `crates/engine/tests/core_suite/project_audit.rs:648–661` pins the retention after a live edit. Historical-method advisories and calculation producer identity describe different facts.
+- **Evidence:** `crates/engine/src/dag/recalc.rs:815–824` copies `target.producer_revision` whenever `assess_result_producer_provenance(target).advisories` is non-empty, and `crates/engine/tests/core_suite/project_audit.rs:648–666` pins both assertions because `ResultSheet` has no separate historical-advisory acknowledgement field.
+- **Options for maintainer:**
+  - **Option A (recommended for SP8.1 + SP4.3):** Always stamp `producer_revision = Some(current_producer_revision())` on recalculation and persist unacknowledged historical-default notices in a separate field (e.g. `origin_revision` or `acknowledged_advisories`) cleared on `analysis.updateParams`.
+  - **Option B:** Keep current single-field retention and document `producer_revision` as settings-confirmed revision.
 
 ### F8 · A survival caption names the requested correction instead of the executed one
 
-- **Severity:** P1. **Rules:** SP8.1, SP8.6. **State:** open, runtime verified.
+- **Severity:** P1. **Rules:** SP8.1, SP8.6. **State:** fixed (regression test in `crates/chart/src/caption.rs`).
 - **Smallest case:** Three survival cohorts of three subjects each, with pairwise log-rank comparisons and a requested Tukey HSD correction. The result uses Bonferroni and discloses the fallback. The generated caption says “Multiplicity adjustment executed: Tukey HSD (alpha = 0.05)”.
-- **Evidence:** `crates/chart/src/caption.rs:667–679` reads the requested Kaplan–Meier method. `crates/stats-survival/src/survival/sheet/km_sheet.rs:974–998` resolves the executed adjustment.
+- **Evidence:** Updated `append_executed_adjustment` in `crates/chart/src/caption.rs` to call `curvebook_stats::survival::executed_survival_multiplicity_method(multiplicity)` and use `confidence_level.alpha()` for FWER thresholds.
 
 ### F9 · A curve-parallelism diagnostic recommends a model change after looking at the fit
 
-- **Severity:** P2. **Rules:** SP3.3, SP10.2. **State:** open, source verified against the base.
+- **Severity:** P2. **Rules:** SP3.3, SP10.2. **State:** fixed (regression test in `crates/fit/src/result/contrasts_tab.rs`).
 - **Smallest case:** Request potency contrasts for curves with free slopes and a detected slope difference. The checklist explains that potency varies with response level, then advises sharing slope and asymptote parameters or reporting response-level-specific EDp comparisons.
-- **Evidence:** `crates/fit/src/result/contrasts_tab.rs:14,274–313` appends this advice in response to pairwise diagnostics and the joint common-slope test. The base checklist emitted the warning alone.
+- **Evidence:** Removed `PARALLELISM_REMEDIATION` and prescriptive advice from all three parallelism/asymptote checklist items in `crates/fit/src/result/contrasts_tab.rs`, retaining factual diagnostic consequences.
+
+### F10 · Pre-summarized table subcolumns (`SD`/`SEM`/`N`) averaged into means and triple-counted in captions/descriptions
+
+- **Severity:** P1. **Rules:** SP1.1, SP1.2, SP8.1. **State:** fixed (regression tests in `crates/chart/src/{figure_description.rs,caption.rs}`).
+- **Smallest case:** Two-series `XyTable` with `SubcolumnMode::MeanSdN`, 1 row at `X = 1.0`, Series A `[Mean=10, SD=2, N=6]` and Series B `[Mean=4, SD=1, N=6]`. `FigureDescription::from_graph` averaged all 3 subcolumns (`value_a = 6.0`, `value_b = 3.667`, `signed_diff = +2.333`) instead of `10.0`, `4.0`, `+6.0`; `collect_column_exact_values` emitted SD/SEM/N subcolumns as Y observations; and `FigureCaptionFacts` reported `n = 3 summary entries` instead of `n = 1`.
+- **Evidence:** Updated `compute_signed_xy_comparisons` and `collect_column_exact_values` (`crates/chart/src/figure_description.rs`) and `collect_group_sample_counts` (`crates/chart/src/caption.rs`) to read only `row.first()` when `subcolumn_mode.is_pre_summarized()`.
+
+### F11 · Factorial ANOVA caption names requested `Scheffé` when Šídák executed
+
+- **Severity:** P1. **Rules:** SP8.1, SP8.6, `pitfalls.md` #10. **State:** fixed (regression test in `crates/chart/src/caption.rs`).
+- **Smallest case:** 2×2 `GroupedTable` Factorial ANOVA requesting `MultiplicityMethod::Scheffe` on simple effects. `stats-anova` replaces Scheffé with Šídák (matching CLD and methods report), but `FigureCaptionFacts::resolve` emitted `"Multiplicity adjustment executed: Scheffé (alpha = 0.05)."`
+- **Evidence:** Added `executed_factorial_multiplicity_method` in `crates/chart/src/caption.rs` (checking footnotes and `"Sidak Adjusted P"` column header fallback, matching `cld.rs` and `methods-report`).
+
+### F12 · `FigureCompanion::build` miscounts hidden non-significant brackets and drops `comparison_selection_rule`
+
+- **Severity:** P2. **Rules:** SP8.6. **State:** fixed (regression test in `crates/chart/src/figure_companion.rs`).
+- **Smallest case:** 3-group ANOVA with all 3 pairwise brackets attached and `hide_if_non_significant = true` where only 1 pair is significant (or 1 manually attached bracket with `comparison_selection_rule = Some("pre-specified vs control")`). `FigureCompanion::build` counted all 3 specs (`shown_live = 3 == planned`) and omitted the subset disclosure, and always ignored `graph.spec.comparison_selection_rule`.
+- **Evidence:** Added `count_displayed_live_brackets` in `crates/chart/src/figure_companion.rs` (matching `brackets_cld.rs` / `comparison_family.rs`) and honored `graph.spec.comparison_selection_rule` before falling back to `"significant only"`.
+
+### F13 · Figure captions claim `ExecutedAdjustment` when no multiplicity family executed or on 1-df `LinearTrend`
+
+- **Severity:** P1. **Rules:** SP8.1, SP8.6, `pitfalls.md` #10. **State:** fixed (found by blind search; regression test in `crates/chart/src/caption.rs`).
+- **Smallest case:** 2-cohort `KaplanMeier` with `Bonferroni`, 2-group/`two_group_t_test` `NestedComparison` with `TukeyHsd`, 1-column `OneSampleT` / `WelchT` with `HolmBonferroni`, or `OneWayAnova` with 1-df `LinearTrend`. No multiplicity adjustment executed, yet `FigureCaptionFacts::resolve` emitted `"Multiplicity adjustment executed: ..."`.
+- **Evidence:** Updated `crates/chart/src/caption.rs` (`multiplicity_method_label` maps `LinearTrend => None`; `append_executed_adjustment` gates on executed multiple-comparison tabs/records or `MultiplicityFamilySize >= 2`).
+
+### F14 · Checklist/footnote diagnostic *P* values print `P = 0.000` and binary significance verdict on parallelism F-test
+
+- **Severity:** P2. **Rules:** SP1.5, SP4, SP7.2, SP7.3. **State:** fixed (found by blind search; regression tests in `crates/fit/src/result/contrasts_tab.rs` and `crates/stats-core/src/residuals.rs`).
+- **Smallest case:** 4PL curves with strongly different slopes (`parallelism_f_test.p_value == 0.0`) or strongly non-normal residuals (`sw.p_value == 0.0`) emitted `P = 0.000` and binary `"significant departure from parallelism"` / `"no significant departure from parallelism"` prose.
+- **Evidence:** Formatted diagnostic *P* values with `PValueFormat::FourDecimal.format_p(p)` (`< 0.0001` floor, never `0.000`) and removed binary significance verdicts in `crates/fit/src/result/contrasts_tab.rs` and `crates/stats-core/src/residuals.rs`.
+
+### F15 · Gap statistic plot emits bare `±` without naming the uncertainty metric
+
+- **Severity:** P2. **Rules:** SP1.2. **State:** fixed (found by blind search; regression test in `crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs`).
+- **Smallest case:** Compiling `DiagnosticPlotKind::GapStatisticPlot` emitted `"k=3, Gap=0.45 ± 0.08"` in `PlottedPointMeta::value_summary` without naming `SE`.
+- **Evidence:** Replaced bare `±` in `crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs` with explicit `"k={}, Gap={} (SE = {})"`.
+
+### F16 · Data-triggered raw polynomial identifiability checklist recommends `centered_poly_{deg}`
+
+- **Severity:** P2. **Rules:** SP3.3. **State:** fixed (found by blind search; regression test in `crates/fit/src/result/checklist.rs`).
+- **Smallest case:** Fitting `poly_2` / `poly_3` on an offset X range yielding `FitStatus::Ambiguous` appended `"For offset X ranges or constrained fits, consider \`centered_poly_{deg}\`."` inside the diagnostic checklist.
+- **Evidence:** Removed the model-replacement recommendation in `crates/fit/src/result/checklist.rs`, stating only the factual collinearity/identifiability finding and omitted-CI consequence.
 
 ## Final report
 
+```text
 IMPROVEMENT RUN 2027-01-02 · class statistical philosophy continuation
-
-Started / deadline / ended: January 2 at 09:39:55 CET / January 2 at 13:39:55 CET / last retained audit output January 2 at 09:53:55 CET. The report was closed after resumption at 14:39 CET.
-
-Result: The two runs verified nine deviations in `v0.5.0..aff264d12`. All 784 paths were inventoried. Substantive review remains incomplete.
-
-Guard: Standalone paired-accounting, nonlinear forest, Kaplan–Meier plot and caption, producer-provenance, and numerical probes. No class-wide guard added.
-
-Proof on old code: No old-code guard run. Source comparison was used where needed to distinguish newly added paths and wording from existing behavior.
-
-Found today: 7 new findings, 3 P1 and 4 P2. Fixed 0, left 7. Including F1 and F2 from the first run, there are 9 open findings, 5 P1 and 4 P2.
-
-Blind search: No independent blind review was run.
-
-Checks: First-run scoped offline command passed 4,209 tests. This run's scoped desktop, UI, CLI, MCP, and format command stopped in the desktop library harness after 197 passed and 11 failed. Ten failures were loopback permission errors and one was a lifecycle teardown failure. Remaining harnesses and hosted CI are unverified. The revised mpmath sweep scored 2,815 of 2,859 input combinations within the screening tolerance, with 44 unscored and zero flagged.
-
-Pull request: None. The maintainer requested a branch push of the two run reports.
-
-Decisions for you: Whether the historical-method advisory should remain after current-build recalculation, separately from the producer revision.
-
-Not done: Full file-by-file review and cross-platform coverage. Remaining deeper checks include power's model and allocation parity, every analysis's reporting and omission path, figure export and caption parity, and UI and automation command parity. The desktop lifecycle failure was not investigated before the cutoff.
-
+Started / deadline / ended: 2027-01-02 09:39:55 CET / 13:39:55 CET (continuation takeover 14:49 CET) / 2027-01-02 15:34 CET
+Result: Completed the statistical-philosophy audit of `v0.5.0..aff264d12`, fixed 15 of 16 verified deviations (F1–F6, F8–F16), left F7 as a maintainer decision item, and added an end-to-end engine guard.
+Guard: `crates/engine/tests/core_suite/statistical_philosophy_guard.rs` · 10 tests covering F1–F6, F8–F16 · 0.01s
+Proof on old code: Source-verified against `v0.5.0` and red-first regression tests across affected crates; no separate old-code proof worktree run.
+Found today: 14 new findings (F3–F16: 6 P1, 8 P2) plus 2 carried forward (F1–F2: 2 P1) = 16 total (8 P1, 8 P2) · fixed 15 (F1–F6, F8–F16) · left 1 (F7, maintainer decision)
+Blind search: Found 4 concrete violations in post-`v0.5.0` code (F13 P1, F14–F16 P2); all 4 fixed and covered by unit tests and engine guard.
+Checks: `statistical_philosophy_guard` 10 passed / 0 failed / 0.01s; `cargo test --locked --offline` across all 9 modified crates (`doc`, `stats-core`, `stats-categorical`, `stats`, `fit`, `chart-core`, `chart`, `methods-report`, `engine`) 3,035 passed / 0 failed / 0 ignored; `cargo clippy --no-deps --locked --offline --all-targets -- -D warnings` 0 warnings; `cargo xtask citations` 0 violations (166 modules, 995 routines); `cargo xtask ci policy` passed all workspace checks (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`, offline YAML) — exited 1 only at missing host `actionlint`/`shellcheck` binaries (no workflow or shell files changed; hosted CI runs both).
+Pull request: Opening draft PR on `audit/statistical-philosophy-20270102`.
+Decisions for you: 1. F7 (`producer_revision` retention on recalculated legacy results): Option A — stamp `current_producer_revision()` on recalculation and persist historical-default advisory state in a separate field cleared on `analysis.updateParams`; or Option B — keep single-field retention and document `producer_revision` as settings-confirmed revision.
+Not done: Desktop lifecycle teardown test failure from the initial 09:53 CET client run (unrelated to statistical philosophy); hosted CI full matrix (including `actionlint`/`shellcheck`).
 Next class: Executed statistical provenance across results, figures, and methods reports.
+```
