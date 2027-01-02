@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Clean-room empirical specification of .prism files (ZIP archives of JSON and CSV, plus binary blobs and .dt digests) and .pzfx files (XML, plus legacy binary PCFF), based on 3,719 public Zenodo files.">
+  <meta name="description" content="Clean-room empirical specification of .prism files (ZIP archives of JSON and CSV) and .pzfx files (XML with a packed binary project, and the older all-binary form), based on more than 10,000 public .pzfx files.">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
@@ -15,7 +15,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="Empirical specification of .prism and .pzfx files — CurveBook">
-  <meta property="og:description" content="Clean-room empirical specification of .prism files (ZIP archives of JSON and CSV, plus binary blobs and .dt digests) and .pzfx files (XML, plus legacy binary PCFF), based on 3,719 public Zenodo files.">
+  <meta property="og:description" content="Clean-room empirical specification of .prism files (ZIP archives of JSON and CSV) and .pzfx files (XML with a packed binary project, and the older all-binary form), based on more than 10,000 public .pzfx files.">
   <meta property="og:url" content="https://curvebook.org/pzfx-format-specification.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
   <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
@@ -64,16 +64,23 @@
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
           <h1 id="page-title">Empirical specification of .prism and .pzfx files</h1>
-          <p class="lead">Neither <code>.prism</code> nor <code>.pzfx</code> files come with a published schema. This clean-room technical reference documents every structural fact that CurveBook relies on, including the parts that remain a proprietary blob hidden by the vendor. All observations come from public standards and from 3,719 public CC-BY-4.0 and CC0-1.0 files on Zenodo: 2,240 XML <code>.pzfx</code> files, 496 legacy binary <code>PCFF</code> files, and 983 <code>.prism</code> archives from versions v10 and v11.</p>
+          <p class="lead">Neither <code>.prism</code> nor <code>.pzfx</code> files come with a published schema. This clean-room technical reference documents every structural fact that CurveBook relies on, and says which parts are still unknown. All observations come from public standards and from public, openly licensed files.</p>
+          <ul>
+            <li><strong>Part 1, <code>.prism</code>:</strong> 983 archives from Zenodo (versions v10 and v11), with corrections from 3,774 distinct archives on Zenodo and PubMed Central.</li>
+            <li><strong>Part 2, <code>.pzfx</code>:</strong> 10,156 distinct files from 1,261 articles or data deposits on Zenodo and PubMed Central: 8,664 XML files and 1,492 older binary files. Identical copies count once.</li>
+          </ul>
           <p>To open or convert these files offline, start with the <a href="open-pzfx-files.html">scientist guide to <code>.pzfx</code> and <code>.prism</code> files</a>.</p>
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
               <li><a href="#archive-container"><code>.prism</code> ZIP container layout</a></li>
               <li><a href="#archive-csv">Headerless <code>data.csv</code>, error offsets, and exclusions</a></li>
-              <li><a href="#archive-analyses-blobs">Analysis snapshots, <code>.dt</code> digests, and proprietary blobs</a></li>
-              <li><a href="#pzfx-container"><code>.pzfx</code> XML grammar and legacy <code>PCFF</code> detection</a></li>
-              <li><a href="#pzfx-tables"><code>.pzfx</code> table archetypes, summary modes, and rich text</a></li>
+              <li><a href="#archive-analyses-blobs">Analysis snapshots, <code>.dt</code> digests, and binary entries</a></li>
+              <li><a href="#pzfx-container"><code>.pzfx</code> file types and XML grammar</a></li>
+              <li><a href="#pzfx-tables"><code>.pzfx</code> tables, cells, and text</a></li>
+              <li><a href="#pzfx-binary">The binary project inside <code>.pzfx</code> files</a></li>
+              <li><a href="#pzfx-legacy">Older, all-binary <code>.pzfx</code> files</a></li>
+              <li><a href="#pzfx-open">What is still unknown</a></li>
               <li><a href="#evidence-and-alternative">Full evidence ledger and open alternative</a></li>
             </ul>
           </nav>
@@ -105,11 +112,11 @@
 │   └── result_sheets/&lt;rsUid&gt;.json        # indirection hop: { uid, name, dataSheet: &lt;viewSheetUid&gt; }
 ├── graphs/&lt;graphUid&gt;/
 │   ├── sheet.json                        # sheet metadata only (inputDataSets, floatingNotes, media)
-│   ├── data.bin                          # PCFFGRA4 — undocumented binary graph payload
+│   ├── data.bin                          # PCFFGRA4 — binary records, see Part 2
 │   └── preview.png                       # optional raster thumbnail (200 observed across 6,978 graphs)
 ├── layouts/&lt;layoutUid&gt;/
 │   ├── sheet.json                        # sheet metadata only (linkedGraphSheets, mediaCollection)
-│   ├── data.bin                          # PCFFGRA4 — undocumented binary layout payload
+│   ├── data.bin                          # PCFFGRA4 — binary records, see Part 2
 │   └── preview.png                       # optional raster thumbnail (3 observed across 592 layouts)
 ├── media/&lt;mediaUid&gt;.{pdf,emf,png,svg,wmf} # embedded raster or vector media
 └── misc/
@@ -130,7 +137,7 @@
                 <tr>
                   <th scope="row"><code>document.json</code></th>
                   <td><code>@class</code>, <code>formatVersion</code>, <code>minFormatVersion</code>, <code>sheets</code>, <code>sheetAttributesMap</code></td>
-                  <td><code>@class</code> is <code>"Document"</code>. The hyphenated <code>formatVersion</code> ranges from <code>1-0-0</code> to <code>1-6-1</code>, and <code>minFormatVersion</code> from <code>1-0-0</code> to <code>1-5-0</code>. <code>sheets.{data,info,analyses,graphs,layouts}</code> list the sheet UIDs. Each <code>sheetAttributesMap.&lt;uid&gt;</code> entry holds <code>title</code>, an optional <code>highlightColor</code>, and <code>isFrozen</code>.</td>
+                  <td><code>@class</code> is <code>"Document"</code>. The hyphenated <code>formatVersion</code> ranges from <code>1-0-0</code> to <code>1-6-2</code>, and <code>minFormatVersion</code> from <code>1-0-0</code> to <code>1-6-2</code>. <code>sheets.{data,info,analyses,graphs,layouts}</code> list the sheet UIDs. <strong>These lists decide what belongs to the project.</strong> Some archives also hold sheets that are not listed, such as 331 graphs in 134 files and 271 analyses in 114 files. They are probably deleted sheets, so a reader should not collect sheets by walking the directories. Each <code>sheetAttributesMap.&lt;uid&gt;</code> entry holds <code>title</code>, an optional <code>highlightColor</code>, and <code>isFrozen</code>.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>data/sheets/&lt;uid&gt;/sheet.json</code></th>
@@ -175,11 +182,11 @@
                 </tr>
                 <tr>
                   <th scope="row">Asymmetric error offsets</th>
-                  <td><code>y_high_low</code> and <code>y_plus_minus</code> store 3 subcolumns per Y dataset in the order <code>[Y, +upper_offset, -lower_offset]</code>, always as non-negative offsets from Y (<code>840 / 840</code> values across <code>137</code> tables). <code>y_high_low</code> displays Upper/Lower Limits (<code>Y ± offset</code>); <code>y_plus_minus</code> displays <code>+Error</code> and <code>-Error</code> directly.</td>
+                  <td><code>y_high_low</code> and <code>y_plus_minus</code> store 3 subcolumns per Y dataset in the order <code>[Y, +upper_offset, -lower_offset]</code>, as offsets from Y, non-negative in <code>840 / 840</code> values across <code>137</code> Zenodo tables; the larger corpus has one negative offset. <code>y_high_low</code> displays Upper/Lower Limits (<code>Y ± offset</code>); <code>y_plus_minus</code> displays <code>+Error</code> and <code>-Error</code> directly.</td>
                 </tr>
                 <tr>
                   <th scope="row">Replicate ranges, decimals, and variables</th>
-                  <td>Across <code>140,805</code> <code>data/sets/&lt;uid&gt;.json</code> files, replicates live in <code>replicates[]</code>, compressed <code>"replicate ranges"</code> (0-based inclusive <code>~</code> ranges), or both. Each entry sets <code>valueType</code> (<code>string</code>/<code>real</code>/<code>int</code>/<code>timespan</code>/<code>date</code>) and <code>decimalsLength</code> (<code>1..=15</code>; omitting it displays integers). Text/categorical columns in <code>multivariable</code> tables use <code>@class: "VariableDataSet"</code> with <code>currentType</code>, <code>categories[]</code>, and <code>cellAttributes</code> clearing <code>"NUMERIC"</code>.</td>
+                  <td>Across <code>140,805</code> <code>data/sets/&lt;uid&gt;.json</code> files, replicates live in <code>replicates[]</code>, or compressed <code>"replicate ranges"</code> (0-based inclusive <code>~</code> ranges), but never both (<code>284,630</code> column files in the larger corpus). Each entry sets <code>valueType</code> (<code>string</code>/<code>real</code>/<code>int</code>/<code>timespan</code>/<code>date</code>) and <code>decimalsLength</code> (<code>1..=15</code>; omitting it displays integers). Text/categorical columns in <code>multivariable</code> tables use <code>@class: "VariableDataSet"</code> with <code>currentType</code>, <code>categories[]</code>, and <code>cellAttributes</code> clearing <code>"NUMERIC"</code>.</td>
                 </tr>
                 <tr>
                   <th scope="row">Out-of-band exclusions</th>
@@ -187,7 +194,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Polymorphic rich text</th>
-                  <td>Titles, subcolumn titles (<code>SubColumnTitlesDataSet</code>), and info fields are either plain strings or rich-text objects: <code>{string, version, formatting: [{range, attributes}]}</code>. Ranges must form a non-overlapping, 0-based inclusive partition (<code>"N"</code> or <code>"start~end"</code>) covering <code>0..=len-1</code>; overlapping ranges scramble rendered characters.</td>
+                  <td>Titles, subcolumn titles (<code>SubColumnTitlesDataSet</code>), and info fields are either plain strings or rich-text objects: <code>{string, version, formatting: [{range, attributes}]}</code>. Ranges must form a non-overlapping, 0-based inclusive partition (<code>"N"</code> or <code>"start~end"</code>) covering <code>0..=len-1</code> when you write them; overlapping ranges scramble rendered characters. Readers must also accept gaps, overlaps, and ranges that pass the end of the text, which all occur in real files.</td>
                 </tr>
               </tbody>
             </table>
@@ -197,7 +204,7 @@
         <hr>
 
         <section id="archive-analyses-blobs" aria-labelledby="archive-analyses-blobs-title" tabindex="-1">
-          <h2 id="archive-analyses-blobs-title">Analysis snapshots, <code>.dt</code> digests, and proprietary blobs</h2>
+          <h2 id="archive-analyses-blobs-title">Analysis snapshots, <code>.dt</code> digests, and binary entries</h2>
           <h3>Three-hop analysis result chain</h3>
           <p>A reader reaches stored analysis results by following three JSON indirection hops. This chain was verified in <code>784 / 784</code> cases across <code>7,021</code> analyses in <code>694</code> corpus files (<code>686</code> unique deduplicated archives with analyses). The corpus contains <code>32</code> distinct <code>analysisClass</code> values, including <code>TRNSFORM</code> and <code>shaproWilks</code>, which are spelled exactly as stored:</p>
           <pre><code>analyses/&lt;aUid&gt;/sheet.json              (preferredResultSheet: &lt;rsUid&gt;)
@@ -205,7 +212,7 @@
         └─▶ data/sheets/&lt;viewSheetUid&gt;/sheet.json  (flags: ["ANALYSIS_VIEW"], table.format: "view")
               └─▶ data/tables/&lt;tableUid&gt;/data.csv  (tabular display values; 38 empty views omit data.csv)</code></pre>
 
-          <h3>Proprietary binary blobs and undocumented <code>.dt</code> digests</h3>
+          <h3>Binary entries and undocumented <code>.dt</code> digests</h3>
           <p>No <code>.prism</code> JSON file contains a checksum or signature key. Instead, the <code>979</code> readable archives contain <code>55,471</code> opaque entries that are not CSV, JSON, or image files:</p>
           <div class="table-wrap">
             <table>
@@ -222,13 +229,13 @@
                   <th scope="row"><code>graphs/&lt;uid&gt;/data.bin</code></th>
                   <td><code>6,978</code> entries</td>
                   <td><code>PCFFGRA4</code> binary</td>
-                  <td>Undocumented binary payload holding graph styling and plot definitions; only the optional <code>preview.png</code> (<code>200</code> observed) is readable.</td>
+                  <td>Uses the record grammar of the <a href="#pzfx-binary">binary project inside <code>.pzfx</code> files</a>; all <code>18,211</code> graphs with this signature in the larger corpus split into records without an error. What the styling records mean is not known; only the optional <code>preview.png</code> (<code>200</code> observed) is readable.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>layouts/&lt;uid&gt;/data.bin</code></th>
                   <td><code>592</code> entries</td>
                   <td><code>PCFFGRA4</code> binary</td>
-                  <td>Undocumented binary payload holding page-layout definitions; only the optional <code>preview.png</code> (<code>3</code> observed) is readable.</td>
+                  <td>Uses the record grammar of the <a href="#pzfx-binary">binary project inside <code>.pzfx</code> files</a> (<code>1,356 / 1,356</code> layouts). What the records mean is not known; only the optional <code>preview.png</code> (<code>3</code> observed) is readable.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>misc/used_fonts.bin</code></th>
@@ -305,77 +312,631 @@
         <hr>
 
         <section id="pzfx-container" aria-labelledby="pzfx-container-title" tabindex="-1">
-          <p class="eyebrow">Part 2 · <code>.pzfx</code> XML format</p>
-          <h2 id="pzfx-container-title"><code>.pzfx</code> XML grammar and legacy <code>PCFF</code> detection</h2>
-          <p>Before passing a <code>.pzfx</code> file to an XML parser, check its leading bytes:</p>
+          <p class="eyebrow">Part 2 · <code>.pzfx</code> format</p>
+          <h2 id="pzfx-container-title"><code>.pzfx</code> file types and XML grammar</h2>
+          <p>Counts in Part 2 are given as occurrences, files, and sources. A source is one article, or one data deposit that could not be linked to an article. Statements marked <strong>inferred</strong> fit the files but are not proven by them.</p>
+
+          <h3 id="pzfx-detect">Choose the reader from the first bytes</h3>
+          <p>The file name is not enough. Of the files named <code>.pzfx</code>, 1,489 (15%) are the older binary format, and two XML files carry the name <code>.prism</code>.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">First bytes</th>
+                  <th scope="col">Content</th>
+                  <th scope="col">Files</th>
+                  <th scope="col">What to do</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>&lt;?xml</code></th>
+                  <td>XML project</td>
+                  <td>8,659</td>
+                  <td>Read as described below</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>PCFFGRA4</code></th>
+                  <td>Older binary project</td>
+                  <td>1,492</td>
+                  <td>Read as described under <a href="#pzfx-legacy">older files</a></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>1F 8B</code></th>
+                  <td>Gzip around an XML project</td>
+                  <td>5</td>
+                  <td>Unpack, then check again</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>50 4B 03 04</code></th>
+                  <td><code>.prism</code> ZIP archive with the wrong name</td>
+                  <td>8</td>
+                  <td>Use Part 1</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>00 05 16 07</code></th>
+                  <td>Side file made by macOS (name starts with <code>._</code>)</td>
+                  <td>6</td>
+                  <td>Skip; it holds no data</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 id="pzfx-envelope">Envelope</h3>
           <ul>
-            <li><strong>Legacy binary <code>PCFF</code> files with a <code>.pzfx</code> name:</strong> On Zenodo, <code>496</code> of <code>2,736</code> <code>.pzfx</code>-named files (<code>18.1%</code>) begin with the 4-byte ASCII header <code>PCFF</code>. That header marks an older undocumented binary container, not XML. Reject such a file before UTF-8 decoding.</li>
-            <li><strong>UTF-8 and optional XSLT wrapper:</strong> All <code>2,240</code> XML <code>.pzfx</code> files are UTF-8. None has a <code>DOCTYPE</code>, and none has trailing non-whitespace bytes. In <code>22</code> files, the root element sits directly inside <code>&lt;xsl:stylesheet version="1.0"&gt;</code>, with no intermediate <code>&lt;xsl:template&gt;</code>. <code>1,437</code> files declare a default <code>xmlns</code> and <code>803</code> omit it, so match tags by their XML local name.</li>
+            <li>All 8,664 XML files parse as UTF-8 XML. None has a <code>DOCTYPE</code> or a byte-order mark. Two files use <code>CDATA</code>.</li>
+            <li>The root element declares a default namespace in 5,752 files and none in 2,912. Match elements by local name.</li>
+            <li>In 95 files (68 sources) the root element is a direct child of <code>&lt;xsl:stylesheet&gt;</code>. Look for it at the root and one level below.</li>
+            <li>The root attribute <code>*XMLVersion</code> is <code>5.00</code> in every file, whatever version of the application wrote it. Use <code>CreatedByVersion</code> instead: it runs from major version 5 to 11.</li>
+            <li><strong>Personal data:</strong> <code>Created</code> stores the user name of the author (<code>Login</code>, all 8,664 files) and sometimes the licence holder (<code>RegisteredTo</code>, 783 files). Remove both before you share a derived file. In 75 files the same name also occurs inside the binary block.</li>
           </ul>
 
-          <h3>XML element order shared by all <code>2,178</code> direct (unwrapped) corpus files</h3>
-          <pre><code>&lt;Root *XMLVersion="5.00"&gt;                 &lt;!-- vendor root element; match by local name --&gt;
-  &lt;Created&gt;...&lt;/Created&gt;
-  &lt;DefGraphButton&gt;...&lt;/DefGraphButton&gt;     &lt;!-- optional --&gt;
-  &lt;InfoSequence&gt;
-    &lt;Ref ID="Info0" Selected="1"/&gt;         &lt;!-- always &lt;Ref&gt;; zero inline info sheets observed --&gt;
-  &lt;/InfoSequence&gt;
-  &lt;Info ID="Info0"&gt;                        &lt;!-- 0..N top-level info sheets --&gt;
-    &lt;Title&gt;...&lt;/Title&gt;
-    &lt;Notes&gt;...&lt;/Notes&gt;
-    &lt;Constant&gt;&lt;Name&gt;...&lt;/Name&gt;&lt;Value&gt;...&lt;/Value&gt;&lt;/Constant&gt;
+          <h3 id="pzfx-order">Element order</h3>
+          <p>The order of the root's children is the same in every file:</p>
+          <pre><code>&lt;Root *XMLVersion="5.00"&gt;                 &lt;!-- match by local name --&gt;
+  &lt;Created&gt;
+    &lt;OriginalVersion   CreatedByProgram=".." CreatedByVersion="9.0.0" DateTime=".." Login=".."/&gt;
+    &lt;MostRecentVersion ../&gt;               &lt;!-- either one can be missing --&gt;
+  &lt;/Created&gt;
+  &lt;DefGraphButton .../&gt;                   &lt;!-- 285 files --&gt;
+  &lt;InfoSequence&gt;&lt;Ref ID="Info0" Selected="1"/&gt;&lt;/InfoSequence&gt;
+  &lt;Info ID="Info0"&gt;                       &lt;!-- 0..N info sheets --&gt;
+    &lt;Title&gt;..&lt;/Title&gt;
+    &lt;Notes&gt;..&lt;/Notes&gt;
+    &lt;Constant&gt;&lt;Name&gt;..&lt;/Name&gt;&lt;Value&gt;..&lt;/Value&gt;&lt;/Constant&gt;
   &lt;/Info&gt;
-  &lt;TableSequence&gt;
-    &lt;Ref ID="Table0" Selected="1"/&gt;        &lt;!-- always &lt;Ref&gt;; zero inline tables observed --&gt;
-  &lt;/TableSequence&gt;
+  &lt;TableSequence&gt;&lt;Ref ID="Table0" Selected="1"/&gt;&lt;/TableSequence&gt;
   &lt;Table ID="Table0" TableType="XY" XFormat="numbers" YFormat="replicates"
          Replicates="3" EVFormat="AsteriskAfterNumber"&gt;
-    &lt;Title&gt;...&lt;/Title&gt;
-    &lt;Info ID="..."/&gt;                       &lt;!-- optional embedded per-table info sheet (31 observed) --&gt;
-    &lt;FloatingNote Color="Yellow|Blue|Gray|Red"&gt;...&lt;/FloatingNote&gt;
-    &lt;RowTitlesColumn&gt;...&lt;/RowTitlesColumn&gt;
-    &lt;SubColumnTitles OwnSet="0|1"&gt;...&lt;/SubColumnTitles&gt;
-    &lt;XColumn Width="..." Decimals="0..15" Subcolumns="1|2"&gt;...&lt;/XColumn&gt;
-    &lt;XAdvancedColumn Version="1" ...&gt;...&lt;/XAdvancedColumn&gt;
-    &lt;YColumn Width="..." Decimals="0..15" Subcolumns="1..208"&gt;...&lt;/YColumn&gt;
-  &lt;/Table&gt;                                 &lt;!-- &lt;HugeTable&gt; and &lt;Table1024&gt; share identical grammar --&gt;
-  &lt;Template&gt;...&lt;/Template&gt;                 &lt;!-- opaque ASCII/base64-like payload (up to 89 MB) — undocumented binary block --&gt;
+    &lt;Title&gt;..&lt;/Title&gt;
+    &lt;Info ID=".."&gt;..&lt;/Info&gt;               &lt;!-- optional --&gt;
+    &lt;FloatingNote ID="Sticky0" ..&gt;..&lt;/FloatingNote&gt;   &lt;!-- can also come before Info --&gt;
+    &lt;RowTitlesColumn Width=".."&gt;..&lt;/RowTitlesColumn&gt;
+    &lt;SubColumnTitles OwnSet="0|1"&gt;..&lt;/SubColumnTitles&gt;
+    &lt;XColumn Width=".." Decimals="0..17" Subcolumns="1|2"&gt;..&lt;/XColumn&gt;
+    &lt;XAdvancedColumn Version="1" ..&gt;..&lt;/XAdvancedColumn&gt;
+    &lt;YColumn Width=".." Decimals="0..15" Subcolumns="1..300"&gt;
+      &lt;Title&gt;..&lt;/Title&gt;
+      &lt;Subcolumn&gt;&lt;d&gt;12.5&lt;/d&gt;&lt;d Excluded="1"&gt;99.1&lt;/d&gt;&lt;d/&gt;&lt;/Subcolumn&gt;
+    &lt;/YColumn&gt;
+  &lt;/Table&gt;
+  &lt;Script Name=".." RunOnFileOpen=".." RunOnFileClose=".."/&gt;   &lt;!-- 2 files; never run it --&gt;
+  &lt;Template&gt;..&lt;/Template&gt;                 &lt;!-- packed binary project --&gt;
 &lt;/Root&gt;</code></pre>
-          <p>Three interchangeable root-level table elements share the same attributes, child order, and <code>&lt;TableSequence&gt;&lt;Ref&gt;</code> linkage: <code>&lt;Table&gt;</code> (<code>12,790</code> tables), <code>&lt;HugeTable&gt;</code> (<code>120</code> tables, with up to 256 Y columns and 208 subcolumns), and <code>&lt;Table1024&gt;</code> (<code>16</code> tables, with up to 745 Y columns). The trailing <code>&lt;Template&gt;</code> block appears in <code>2,239 / 2,240</code> files (median <code>39.9 KB</code>, maximum <code>89.0 MB</code>, and <code>657.7 MB</code> in total across the corpus). It stores analyses, graphs, and layouts as an opaque, undocumented payload, and a streaming reader must skip it.</p>
+          <ul>
+            <li><code>&lt;HugeTable&gt;</code> (219 tables, 63 files) and <code>&lt;Table1024&gt;</code> (26 tables, 14 files) have the same structure as <code>&lt;Table&gt;</code> (33,597 tables). They are used for large or wide tables.</li>
+            <li>A table can have no Y column (66 tables, 54 files), and a project can have no table (12 files).</li>
+            <li>In 24 tables (10 files, 3 sources) a <code>FloatingNote</code> comes before <code>Info</code>. Do not require one order of these two.</li>
+            <li><code>Template</code> is missing in 5 files.</li>
+          </ul>
         </section>
 
         <hr>
 
         <section id="pzfx-tables" aria-labelledby="pzfx-tables-title" tabindex="-1">
-          <h2 id="pzfx-tables-title"><code>.pzfx</code> table archetypes, summary modes, and rich text</h2>
+          <h2 id="pzfx-tables-title"><code>.pzfx</code> tables, cells, and text</h2>
+
+          <h3 id="pzfx-types">Kinds of table</h3>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Feature</th>
-                  <th scope="col">Exact encoding observed on Zenodo</th>
+                  <th scope="col">TableType</th>
+                  <th scope="col">ExtTableType</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Tables</th>
+                  <th scope="col">Files</th>
+                  <th scope="col">Sources</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <th scope="row">Eight table archetypes (<code>TableType</code> plus <code>ExtTableType</code>)</th>
-                  <td><code>OneWay</code> (<code>5,073</code>), <code>XY</code> (<code>4,199</code>), <code>TwoWay</code> (<code>3,272</code>), <code>Contingency</code> (<code>118</code>), <code>PartsOfWhole</code> (<code>116</code>), <code>Survival</code> (<code>61</code>), <code>TwoWay</code> with <code>ExtTableType="Nested"</code> (<code>81</code>, with <code>YFormat="replicates"</code>), and <code>OneWay</code> with <code>ExtTableType="MultipleVariables"</code> (<code>6</code>, with an optional <code>YColumn@MVType="Categorical"|"Continues"</code>; the spelling is exactly as stored).</td>
+                  <th scope="row"><code>OneWay</code></th>
+                  <td></td>
+                  <td>Column</td>
+                  <td>13,864</td>
+                  <td>4,444</td>
+                  <td>808</td>
                 </tr>
                 <tr>
-                  <th scope="row"><code>YFormat</code> modes</th>
-                  <td><code>replicates</code> (<code>6,883</code>, with <code>Table@Replicates</code> from <code>1..208</code>), omitted (<code>5,258</code>), <code>SDN</code> (<code>322</code>), <code>SD</code> (<code>288</code>), <code>SE</code> (<code>102</code>), <code>SEN</code> (<code>32</code>), <code>upper-lower-limits</code> (<code>29</code>), <code>low-high</code> (<code>7</code>), and <code>CV</code> (<code>5</code> tables, whose 2 subcolumns store <code>(mean, %CV)</code> directly; verified across <code>162</code> pairs). The <code>Subcolumns</code> attribute appears on <code>&lt;YColumn&gt;</code>, <code>&lt;XColumn&gt;</code>, and <code>&lt;XAdvancedColumn&gt;</code>, never on <code>&lt;Table&gt;</code>.</td>
+                  <th scope="row"><code>XY</code></th>
+                  <td></td>
+                  <td>XY</td>
+                  <td>10,757</td>
+                  <td>2,607</td>
+                  <td>656</td>
                 </tr>
                 <tr>
-                  <th scope="row"><code>XFormat</code> modes</th>
-                  <td><code>none</code> (<code>8,666</code>), <code>numbers</code> (<code>4,193</code>), <code>time</code> (<code>51</code>; numeric elapsed values in <code>&lt;XColumn&gt;</code> and <code>hh:mm:ss</code> strings in <code>&lt;XAdvancedColumn Version="1"&gt;</code>), <code>error</code> (<code>15</code>; never spelled <code>"err"</code>; both columns carry <code>Subcolumns="2"</code> for X and the X error), and <code>date</code> (<code>1</code>). <code>&lt;XColumn&gt;</code> always precedes <code>&lt;XAdvancedColumn&gt;</code>.</td>
+                  <th scope="row"><code>TwoWay</code></th>
+                  <td></td>
+                  <td>Grouped</td>
+                  <td>8,087</td>
+                  <td>2,551</td>
+                  <td>656</td>
                 </tr>
                 <tr>
-                  <th scope="row">Exclusions and subcolumn titles</th>
-                  <td>Tables use <code>Table@EVFormat="AsteriskAfterNumber"</code> (<code>99.8%</code>) and mark excluded cells with <code>&lt;d Excluded="1"&gt;</code> (<code>2,055,926</code> excluded cells). <code>&lt;SubColumnTitles OwnSet="0|1"&gt;</code> (<code>428</code> tables) holds either shared (<code>0</code>) or per-Y-column (<code>1</code>) subcolumn titles.</td>
+                  <th scope="row"><code>Survival</code></th>
+                  <td></td>
+                  <td>Survival</td>
+                  <td>609</td>
+                  <td>241</td>
+                  <td>82</td>
                 </tr>
                 <tr>
-                  <th scope="row">Decimals, colors, and rich text</th>
-                  <td>Column elements carry <code>Decimals</code> as an integer from <code>0..=15</code> (<code>-1</code> was never observed), with an optional <code>YColumn@Scientific="1"</code>. <code>Table@Highlighted</code> uses 1-based palette index strings <code>"1"</code>..<code>"7"</code>. Inline rich text uses <code>&lt;I&gt;</code>, <code>&lt;B&gt;</code>, <code>&lt;U&gt;</code>, <code>&lt;SUP&gt;</code>, <code>&lt;SUB&gt;</code>, <code>&lt;Font Color="#RRGGBB"&gt;</code>, and <code>&lt;Font Face="Symbol"&gt;</code>, plus Windows Symbol characters in the Private Use Area (PUA) <code>U+F020..=U+F0FE</code>, which are decoded with the Unicode <code>SYMBOL.TXT</code> table.</td>
+                  <th scope="row"><code>Contingency</code></th>
+                  <td></td>
+                  <td>Contingency</td>
+                  <td>231</td>
+                  <td>47</td>
+                  <td>32</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>PartsOfWhole</code></th>
+                  <td></td>
+                  <td>Parts of whole</td>
+                  <td>166</td>
+                  <td>43</td>
+                  <td>26</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>TwoWay</code></th>
+                  <td><code>Nested</code></td>
+                  <td>Nested</td>
+                  <td>114</td>
+                  <td>34</td>
+                  <td>17</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>OneWay</code></th>
+                  <td><code>MultipleVariables</code></td>
+                  <td>Multiple variables</td>
+                  <td>10</td>
+                  <td>8</td>
+                  <td>6</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Four tables in one source have no <code>TableType</code>. In a multiple-variables table, <code>YColumn</code> can carry <code>MVType</code> with the value <code>"Categorical"</code> or <code>"Continues"</code> (the spelling is as stored).</p>
+
+          <h3 id="pzfx-x">X values</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">XFormat</th>
+                  <th scope="col">Tables</th>
+                  <th scope="col">Files</th>
+                  <th scope="col">Sources</th>
+                  <th scope="col">Where X is stored</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>none</code></th>
+                  <td>22,475</td>
+                  <td>6,498</td>
+                  <td>1,038</td>
+                  <td>No X column</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>numbers</code></th>
+                  <td>11,130</td>
+                  <td>2,762</td>
+                  <td>678</td>
+                  <td><code>XColumn</code>, 1 subcolumn</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>error</code></th>
+                  <td>123</td>
+                  <td>33</td>
+                  <td>15</td>
+                  <td><code>XColumn</code>, 2 subcolumns: X and its error</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>time</code></th>
+                  <td>93</td>
+                  <td>26</td>
+                  <td>15</td>
+                  <td><code>XColumn</code> holds elapsed numbers; <code>XAdvancedColumn</code> holds <code>h:mm:ss</code> text</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>date</code></th>
+                  <td>9</td>
+                  <td>6</td>
+                  <td>5</td>
+                  <td><code>XColumn</code> holds elapsed numbers; <code>XAdvancedColumn</code> holds the date as text</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>startenddate</code></th>
+                  <td>6</td>
+                  <td>3</td>
+                  <td>2</td>
+                  <td><code>XColumn</code> holds elapsed days; <code>XAdvancedColumn</code> has 2 subcolumns, start and end date</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>series</code></th>
+                  <td>5</td>
+                  <td>2</td>
+                  <td>2</td>
+                  <td>Nowhere. X = <code>Table@StartAt</code> + row × <code>Table@Interval</code>, with rows counted from 0</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>For <code>numbers</code> and <code>error</code>, <code>XAdvancedColumn</code> only repeats <code>XColumn</code>. For the time and date formats it is the only element that keeps the original clock time or calendar date, so a reader that skips it loses data.</p>
+
+          <h3 id="pzfx-y">Y values</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">YFormat</th>
+                  <th scope="col">Tables</th>
+                  <th scope="col">Files</th>
+                  <th scope="col">Sources</th>
+                  <th scope="col">Subcolumns, in order</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><em>omitted</em></th>
+                  <td>14,714</td>
+                  <td>4,676</td>
+                  <td>840</td>
+                  <td>Value</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>replicates</code></th>
+                  <td>17,384</td>
+                  <td>4,390</td>
+                  <td>891</td>
+                  <td>Replicates; their number is <code>Table@Replicates</code> (1 to 300)</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>SDN</code></th>
+                  <td>727</td>
+                  <td>282</td>
+                  <td>112</td>
+                  <td>Mean, SD, N</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>SEN</code></th>
+                  <td>240</td>
+                  <td>105</td>
+                  <td>41</td>
+                  <td>Mean, SEM, N</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>SD</code></th>
+                  <td>480</td>
+                  <td>196</td>
+                  <td>33</td>
+                  <td>Mean, SD</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>SE</code></th>
+                  <td>161</td>
+                  <td>58</td>
+                  <td>24</td>
+                  <td>Mean, SEM</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>CV</code></th>
+                  <td>5</td>
+                  <td>2</td>
+                  <td>2</td>
+                  <td>Mean, %CV</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>upper-lower-limits</code></th>
+                  <td>86</td>
+                  <td>21</td>
+                  <td>12</td>
+                  <td>Centre, <strong>upper limit</strong>, lower limit</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>low-high</code></th>
+                  <td>45</td>
+                  <td>32</td>
+                  <td>6</td>
+                  <td>Centre and two offsets; their order is <strong>not certain</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <ul>
+            <li><strong>Limits are absolute values, upper first.</strong> Of the complete rows whose three values are not all equal, 6,675 have the centre between the limits with the upper limit first, and 70 with the lower limit first. In 948 rows, from two files of one source, the limits do not enclose the centre.</li>
+            <li><strong><code>low-high</code> holds distances from the centre,</strong> not limits. All 485 rows with a distance have two non-negative values. The order is probably plus, minus, as in <code>.prism</code>, but the evidence is weak: the two distances differ in only 22 rows. Of these, 17 come from one file of ratios, where 16 fit an interval that is symmetric on a log scale if plus comes first. Warn the user when the two distances differ.</li>
+            <li>This differs from <code>.prism</code>, where <code>y_high_low</code> stores offsets. Convert limits when you change the format.</li>
+            <li>The content has the expected number of subcolumns for its <code>YFormat</code> in every table. The <code>Subcolumns</code> attribute is wrong in one column, so trust the content.</li>
+          </ul>
+
+          <h3 id="pzfx-subtitles">Subcolumn titles</h3>
+          <p>The axes of <code>SubColumnTitles</code> are easy to swap. Each <code>Subcolumn</code> is one <strong>replicate</strong>, and the <code>&lt;d&gt;</code> elements inside it run over the <strong>Y columns</strong>:</p>
+          <pre><code>&lt;!-- 2 Y columns (A, B) with 3 replicates each --&gt;
+&lt;SubColumnTitles OwnSet="1"&gt;
+  &lt;Subcolumn&gt;&lt;d&gt;A, replicate 1&lt;/d&gt;&lt;d&gt;B, replicate 1&lt;/d&gt;&lt;/Subcolumn&gt;
+  &lt;Subcolumn&gt;&lt;d&gt;A, replicate 2&lt;/d&gt;&lt;d&gt;B, replicate 2&lt;/d&gt;&lt;/Subcolumn&gt;
+  &lt;Subcolumn&gt;&lt;d&gt;A, replicate 3&lt;/d&gt;&lt;d&gt;B, replicate 3&lt;/d&gt;&lt;/Subcolumn&gt;
+&lt;/SubColumnTitles&gt;</code></pre>
+          <ul>
+            <li>With <code>OwnSet="1"</code> (147 tables, 32 files, 25 sources) every Y column has its own titles. With <code>OwnSet="0"</code> (735 tables, 256 files) the first <code>&lt;d&gt;</code> is shared by all Y columns (<strong>inferred</strong>).</li>
+            <li>Check: a replicate should have a title exactly when it holds data. This holds for 5,871 of 6,400 positions with the axes as above, and for 3,710 with the axes swapped.</li>
+          </ul>
+
+          <h3 id="pzfx-cells">Cells</h3>
+          <ul>
+            <li><strong>Decimal separator.</strong> It follows the author's computer and the file does not state it. Numbers use a comma in 1,316 files (253 sources), a point in 6,370, and both in 3. No number holds two separators, so a thousands separator was never found. Always read a comma in a numeric cell as the decimal mark, also in a value like <code>1,234</code>.</li>
+            <li><strong>Exclusions.</strong> <code>&lt;d Excluded="1"&gt;</code> marks an excluded cell (2,512,781 cells, 540 files, 226 sources). It also occurs on row titles and on blank cells. Despite the name <code>EVFormat="AsteriskAfterNumber"</code>, no asterisk is stored in the number.</li>
+            <li><strong>Blank cells</strong> are <code>&lt;d/&gt;</code> or an empty <code>&lt;d&gt;&lt;/d&gt;</code>, and never mean zero.</li>
+            <li><strong>Column length.</strong> Subcolumns of one column have equal length, or are empty. Different columns can have different lengths.</li>
+            <li><strong>Display only:</strong> <code>Decimals</code>, <code>Width</code>, <code>YColumn@Scientific="1"</code> (56 columns), and <code>Table@Highlighted</code> (<code>"1"</code> to <code>"7"</code>). Cell text keeps the full precision.</li>
+          </ul>
+
+          <h3 id="pzfx-markup">Text markup</h3>
+          <p>Titles, notes, and row titles can contain <code>B</code>, <code>I</code>, <code>U</code>, <code>SUP</code>, <code>SUB</code>, <code>BR</code>, <code>Font</code> (<code>Face</code>, <code>Color</code>, <code>Size</code>), <code>TextAlign</code>, <code>LineStyles</code>, and <code>WebLink</code>. <code>&lt;Font Face="Symbol"&gt;</code> changes what the letters mean: <code>m</code> is µ and <code>D</code> is Δ. Convert such text, and characters in the private range <code>U+F020..=U+F0FE</code>, with the Unicode <code>SYMBOL.TXT</code> table. Dropping the tag turns µ into m.</p>
+        </section>
+
+        <hr>
+
+        <section id="pzfx-binary" aria-labelledby="pzfx-binary-title" tabindex="-1">
+          <h2 id="pzfx-binary-title">The binary project inside <code>.pzfx</code> files</h2>
+          <p>The XML ends with a <code>Template</code> element. It is base64 text (<code>dt:dt="bin.base64"</code>) around a zlib stream. Unpacked, it is a complete project in the older binary format, which starts with <code>PCFFGRA4</code>. This holds for all 8,659 XML files that have a <code>Template</code>.</p>
+          <p>The block holds what the XML lacks: analyses, their results, graphs, and layouts. It does <strong>not</strong> repeat the input values: read those from the XML. The layout below was worked out from the files and checked against the XML of the same file.</p>
+
+          <h3 id="pzfx-records">Record grammar</h3>
+          <p>After the 8-byte signature, the whole project is one sequence of records. All integers are little-endian.</p>
+          <pre><code>record     = tag:u16  length:u32  payload[length]
+group end  = tag:u16                              (only if tag &amp; 0x4000; no length)
+
+tag &amp; 0x8000   opens a group; the record's own payload is the group's header
+tag &amp; 0x4000   closes the group with the same number (tag &amp; 0x0FFF)</code></pre>
+          <ul>
+            <li>All 10,151 binary projects (8,659 packed, 1,492 older files) split into records with no byte left over, 42 million records in total. Every closing tag matches the group that is open.</li>
+            <li>The file is one group: it opens with <code>0x8001</code> and its last two bytes close it (<code>0x4001</code>).</li>
+            <li>The one exception is <code>0x8003</code>, the last record of every file. It is never closed, so treat it as a plain record.</li>
+            <li>The bits <code>0x1000</code> and <code>0x2000</code> also occur in tags. Their meaning is not known. Skip tags you do not know; the length is always there.</li>
+            <li>Text is single-byte and ends with a zero byte. Its encoding follows the author's computer (Latin-1 or GB18030, among others) and is not stated.</li>
+          </ul>
+
+          <h3 id="pzfx-groups">Groups</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Group</th>
+                  <th scope="col">Content</th>
+                  <th scope="col">Groups</th>
+                  <th scope="col">Files</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>0x08</code></th>
+                  <td>Table: an input table or a result page</td>
+                  <td>115,263</td>
+                  <td>10,151</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0xDF</code>, <code>0xE4</code></th>
+                  <td>The same for <code>HugeTable</code> and <code>Table1024</code>; each occurs in exactly the XML files that have the element, with one exception</td>
+                  <td>444 and 49</td>
+                  <td>77 and 17</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0xC1</code></th>
+                  <td>Result table with the points of a curve (<strong>inferred</strong>)</td>
+                  <td>3,914</td>
+                  <td>846</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x0F</code></th>
+                  <td>Column, inside a table group</td>
+                  <td></td>
+                  <td></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x39</code></th>
+                  <td>Analysis</td>
+                  <td>43,735</td>
+                  <td>7,781</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0xE1</code></th>
+                  <td>Extra result page of an analysis (<strong>inferred</strong>)</td>
+                  <td>19,461</td>
+                  <td>4,845</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x12</code></th>
+                  <td>Graph</td>
+                  <td>43,192</td>
+                  <td>10,047</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x35</code></th>
+                  <td>Page layout</td>
+                  <td>4,108</td>
+                  <td>1,573</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x38</code></th>
+                  <td>Info sheet; constants are pairs of <code>0x6E</code> (name) and <code>0x6F</code> (value) in the group <code>0x2B</code></td>
+                  <td>11,297</td>
+                  <td>9,073</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>The names of <code>0x12</code> and <code>0x35</code> are confirmed by <code>.prism</code> files: the same groups hold the content of every <code>graphs/&lt;uid&gt;/data.bin</code> and <code>layouts/&lt;uid&gt;/data.bin</code> entry with the <code>PCFFGRA4</code> signature. In each group, the record <code>0x0009</code> is the title, and the group header is the number (u16) by which other records refer to the sheet.</p>
+
+          <h3 id="pzfx-binary-tables">Tables and columns</h3>
+          <p>Offsets count bytes from the start of the payload. All fields are 32-bit integers.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Record</th>
+                  <th scope="col">Offset</th>
+                  <th scope="col">Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>0x008E</code> (table)</th>
+                  <td>28</td>
+                  <td>Kind: 1 XY, 2 column, 3 grouped, 4 contingency, 5 survival, 6 parts of whole. Code 0 marks tables that were never given a kind (<strong>inferred</strong>)</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x008E</code></th>
+                  <td>80</td>
+                  <td>Same codes, plus 7 multiple variables and 8 nested. Only in newer files, where the record is at least 84 bytes long. Use it first</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x008E</code></th>
+                  <td>40</td>
+                  <td>X: 0 none, 10 numbers, 11 series, 15 with error, 17 date, 18 start and end date, 19 time. Only where the record is at least 76 bytes long</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x800F</code> (column header)</th>
+                  <td>20</td>
+                  <td>101 input table, 102 result</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x800F</code></th>
+                  <td>32</td>
+                  <td>Role: 4 X, 8 Y, 256 row titles</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x800F</code></th>
+                  <td>36</td>
+                  <td>Content: 10 single value, 61 replicates, 21 mean and SD, 22 mean and SEM, 32 mean, SD, N, 33 mean, SEM, N, 30 limits or offsets, 11 series, 15 X with error, 12 text</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x800F</code></th>
+                  <td>40</td>
+                  <td>Number of subcolumns</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <ul>
+            <li>Check against the XML: the kind agrees in 27,347 of 27,425 tables that could be paired by title. Nearly all others have code 0 or are older, shorter records. The number of subcolumns agrees in 128,654 of 128,733 columns.</li>
+            <li>Code 30 covers both <code>upper-lower-limits</code> and <code>low-high</code>, and code 21 also occurs for <code>CV</code>. The binary column alone does not tell them apart.</li>
+          </ul>
+
+          <h3 id="pzfx-binary-values">Values</h3>
+          <p>Each column stores its cells row by row in the record <code>0x0010</code>:</p>
+          <pre><code>0x0010  = kind:u16  count:u32  cell[count]
+cell    = flags:u32  unknown:u32  value:f32       if kind = 0   (12 bytes)
+        | flags:u32  unknown:u32  value:f64       if kind = 1   (16 bytes)
+
+row = index div subcolumns        subcolumn = index mod subcolumns</code></pre>
+          <ul>
+            <li>All 618,020 value records in <code>0x08</code> tables follow this layout.</li>
+            <li>Flag <code>0x1</code>: the cell holds a value. Without it the cell is blank and the number has no meaning. Flag <code>0x2</code>: the cell is excluded. Flag <code>0x4</code> also occurs; its meaning is not known.</li>
+            <li>Kind 0 keeps only about 7 significant digits.</li>
+            <li>In packed projects, the value records of input tables are empty, apart from 10 cells in 2 files. Those of numeric result tables, such as transformed data and row statistics, are filled: 7.1 million cells in about 2,600 files. Check: 323 of 502 row-statistics tables are reproduced in full by the row means, medians, or totals of the XML input (9,631 values). The others were not explained; they may hold other statistics, or use only part of the table.</li>
+          </ul>
+
+          <h3 id="pzfx-binary-text">Text and printed results</h3>
+          <p>A result page is a table of text columns (content 12). The first column holds the row labels and the others the values.</p>
+          <pre><code>0x0011  = length:u32  text[length]                        all cells, joined
+0x00B6  = count:u32  (row:u32  start:u32  length:u32)[count]   where each cell is</code></pre>
+          <ul>
+            <li>From major version 8, <code>0x00B6</code> has 4 more bytes at the end, and each cell text is followed by a zero byte, its length, a flag, and <code>01</code>. Cut each cell at its first zero byte.</li>
+            <li>These are the numbers as printed: rounded, in the author's language and number format, with entries such as <code>"&lt;0.0001"</code>.</li>
+          </ul>
+
+          <h3 id="pzfx-binary-analyses">Analyses</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Record in group 0x39</th>
+                  <th scope="col">Offset</th>
+                  <th scope="col">Meaning</th>
+                  <th scope="col">Check</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>0x003B</code></th>
+                  <td>4</td>
+                  <td>Number of the input table</td>
+                  <td>Fits the table named in the title in 18,587 of 18,726 analyses</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x003C</code></th>
+                  <td>4</td>
+                  <td>Number of the result page</td>
+                  <td>Fits the page with the same title in 10,758 of 11,051 analyses</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x00B8</code></th>
+                  <td>20</td>
+                  <td>Type of analysis; ignore the sign</td>
+                  <td>Fits the title in 39,481 of 39,576 analyses</td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>0x0046</code></th>
+                  <td>0</td>
+                  <td>Options, as bits</td>
+                  <td>See below</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Types: 0 nonlinear regression, 1 linear regression, 2 spline or LOWESS, 3 transform, 4 normalize, 6 remove baseline, 7 transpose, 8 area under the curve, 9 frequency distribution, 10 row statistics, 11 column statistics, 12 two-way ANOVA, 13 survival, 14 smooth, 16 contingency table, 17 two-group tests, 18 correlation, 19 one-way ANOVA, 21 ROC curve, 25 many two-group tests, 28 interpolation, 29 fraction of total, 30 outliers, 33 three-way ANOVA, 36 normality, 37 one-sample tests, 38 descriptive statistics, 41 nested one-way ANOVA, 42 nested t test. The codes 5, 15, 20, 22, 27, 31, 34, 35, 39, and 40 are rare and were not identified.</p>
+          <p>For two-group tests (type 17), the three lowest option bits name the test. They fit the title in 13,231 of 13,364 analyses:</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Bits</th>
+                  <th scope="col">0x1 paired</th>
+                  <th scope="col">0x2 parametric</th>
+                  <th scope="col">0x4</th>
+                  <th scope="col">Test</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">6</th>
+                  <td>no</td>
+                  <td>yes</td>
+                  <td>yes</td>
+                  <td>Unpaired t test, equal variances</td>
+                </tr>
+                <tr>
+                  <th scope="row">2</th>
+                  <td>no</td>
+                  <td>yes</td>
+                  <td>no</td>
+                  <td>Welch's t test</td>
+                </tr>
+                <tr>
+                  <th scope="row">7</th>
+                  <td>yes</td>
+                  <td>yes</td>
+                  <td>yes</td>
+                  <td>Paired t test, also of ratios</td>
+                </tr>
+                <tr>
+                  <th scope="row">4</th>
+                  <td>no</td>
+                  <td>no</td>
+                  <td>yes</td>
+                  <td>Mann–Whitney or Kolmogorov–Smirnov test</td>
+                </tr>
+                <tr>
+                  <th scope="row">5</th>
+                  <td>yes</td>
+                  <td>no</td>
+                  <td>yes</td>
+                  <td>Wilcoxon matched-pairs test</td>
                 </tr>
               </tbody>
             </table>
@@ -384,11 +945,38 @@
 
         <hr>
 
+        <section id="pzfx-legacy" aria-labelledby="pzfx-legacy-title" tabindex="-1">
+          <h2 id="pzfx-legacy-title">Older, all-binary <code>.pzfx</code> files</h2>
+          <p>These 1,492 files (153 sources) are the same binary project without the XML and without base64 or zlib. Nothing new is needed to read them: the input values are in the <code>0x0010</code> records, text is in <code>0x0011</code>, and the kind of table, exclusions, and number of subcolumns are where the previous section says. All 1,492 files can be split into records, and 1,483 hold numeric input columns.</p>
+          <p>Two checks support this reading:</p>
+          <ul>
+            <li><strong>Same table in both forms.</strong> 164 columns from 29 older files also occur in full in XML files. All 47,350 values agree to within single precision, and so do the 180 excluded cells, which come from one file.</li>
+            <li><strong>Printed results.</strong> In two-group tests, 634 of 694 printed group means are reproduced from the decoded values, to the last printed digit. These include all 30 groups with excluded cells. The other 60 were not explained; the table may have changed after the test, or the test may have used only part of the data.</li>
+          </ul>
+        </section>
+
+        <hr>
+
+        <section id="pzfx-open" aria-labelledby="pzfx-open-title" tabindex="-1">
+          <h2 id="pzfx-open-title">What is still unknown</h2>
+          <ul>
+            <li>The records for graph styling and page layout, and most analysis settings other than those above.</li>
+            <li>Flag <code>0x4</code> of a cell, the second field of a cell, and the tag bits <code>0x1000</code> and <code>0x2000</code>.</li>
+            <li>Where the binary format states the text encoding, if it does.</li>
+            <li>The order of the two offsets of <code>low-high</code>.</li>
+            <li>Which titles are shown when <code>SubColumnTitles</code> holds several per replicate but <code>OwnSet</code> is <code>"0"</code>.</li>
+            <li>Whether other software can write the binary project. Only reading was tested.</li>
+          </ul>
+          <p><strong>Safety.</strong> Treat these files as untrusted input. A packed project can unpack to several hundred times the size of its file (largest seen: 221 MB), so limit the unpacked size. Check each <code>length</code> and <code>count</code> against the bytes that remain before you allocate memory. Limit the depth of groups.</p>
+        </section>
+
+        <hr>
+
         <section id="evidence-and-alternative" aria-labelledby="evidence-and-alternative-title" tabindex="-1">
           <h2 id="evidence-and-alternative-title">Full evidence ledger and open alternative</h2>
           <aside class="callout callout-note" aria-labelledby="open-science-title">
             <p class="callout-title" id="open-science-title">Long-term archival and interoperability</p>
-            <p>Long-term reproducibility relies on being able to inspect data tables, outlier exclusions, analysis settings, and figure definitions independently of a single application. Because <code>.prism</code> and <code>.pzfx</code> files leave graph payloads and integrity digests undocumented, archiving a copy in an open, schema-validated format ensures that supplementary datasets remain readable across tools.</p>
+            <p>Long-term reproducibility relies on being able to inspect data tables, outlier exclusions, analysis settings, and figure definitions independently of a single application. Because <code>.prism</code> and <code>.pzfx</code> files have no published schema, and their graph records and integrity digests are still not understood, archiving a copy in an open, schema-validated format ensures that supplementary datasets remain readable across tools.</p>
           </aside>
           <ul>
             <li><strong>Tracked evidence ledger:</strong> The full table of public-standard citations, corpus observation counts, and the CurveBook modules that depend on them is in <a href="https://github.com/HauserGroup/curvebook/blob/main/docs/evidence/interop-format-notes.md"><code>docs/evidence/interop-format-notes.md</code> <span aria-hidden="true">↗</span></a>. It contains no corpus filenames, no user values, and no vendor prose.</li>
