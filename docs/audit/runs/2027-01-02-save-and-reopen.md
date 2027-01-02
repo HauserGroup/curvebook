@@ -1,7 +1,7 @@
 # 2027-01-02 · save-and-reopen
 
-**Now:** step 3 of 6, proving the guard on historical commits · updated 10:45 · deadline 13:38
-**So far:** guard built (`format_suite::save_and_reopen_guard` + `core_suite::save_and_reopen_guard`); 4 findings verified on `main` (0 fixed yet)
+**Now:** step 4 of 6, fixing F1–F4 and checking remaining v0.5.0..HEAD surfaces · updated 10:58 · deadline 13:38
+**So far:** guard proven (8 of 12 known bugs across 4 commits) · 4 found, 0 fixed
 **Decisions for you:** none
 
 ## Log
@@ -9,7 +9,11 @@
 - 10:24 Maintainer instructed "Proceed now" (PR #875 merged; `origin/main` now at `fe3abb941`, CI `53275538685` in progress, Search/Pages green; 3 run PRs #873, #876, #877 still open). Keeping original 13:38 CET deadline.
 - 10:25 Step 1 complete: created worktree `.cb-worktrees/run-2027-01-02-save-and-reopen` on branch `bugfix/run-2027-01-02-save-and-reopen` from `origin/main` (`fe3abb941`). Mapped `v0.5.0..HEAD` persistence scope (113 files).
 - 10:41 First run of `format_suite::save_and_reopen_guard` caught F1 (P2: `.cbtemplate` leaks `residual_definition`) and F2 (P1: v0.2.0 legacy axis/colour values still fail `open_project_bytes`).
-- 10:45 Step 2 complete: expanded guards in `crates/format/tests/format_suite/save_and_reopen_guard.rs` and `crates/engine/tests/core_suite/save_and_reopen_guard.rs`; caught F3 (P2: `.cbtemplate` leaves caption spans bound to dropped `Imported` results) and F4 (P2: `project.merge` silently binds dangling caption refs to host sheets). Starting Step 3 (proof on historical commits).
+- 10:45 Step 2 complete: expanded guards in `crates/format/tests/format_suite/save_and_reopen_guard.rs` and `crates/engine/tests/core_suite/save_and_reopen_guard.rs`; caught F3 (P2: `.cbtemplate` leaves caption spans bound to dropped `Imported` results) and F4 (P2: `project.merge` silently binds dangling caption refs to host sheets).
+- 10:52 Proof on `2b4a344b1`: caught `CB-1553`, `CB-1591`, `CB-1592`, `CB-1662`; missed `CB-1593` (500-sheet limit at `2b4a344b1`) and `CB-1661`/`CB-1964`/`CB-1970` (desktop/platform fault-injection paths).
+- 10:53 Proof on `ce0a6c415`: caught `CB-2007`.
+- 10:56 Proof on `a24226ba8`: caught `CB-1441` and `CB-1444`.
+- 10:58 Proof on `b35155057`: caught `CB-1408`. Step 3 complete (**8 of 12** known bugs caught). Pushing branch and opening draft PR; moving to Step 4.
 
 ## Findings
 

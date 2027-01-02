@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use crate::common::TempDirGuard;
 
 fn rewrite_archive_json(bytes: &[u8], mutate_doc: impl FnOnce(&mut Value), mutate_manifest: impl FnOnce(&mut Value)) -> Vec<u8> {
-    let zip = ZipArchive::from_bytes(bytes).unwrap();
+    let zip = ZipArchive::from_bytes_with_limits(bytes, curvebook_format::archive::native_archive_zip_limits()).unwrap();
     let mut doc: Value = serde_json::from_slice(zip.get("document.json").unwrap()).unwrap();
     mutate_doc(&mut doc);
     let doc_bytes = serde_json::to_vec(&doc).unwrap();
@@ -46,7 +46,7 @@ fn rewrite_archive_json(bytes: &[u8], mutate_doc: impl FnOnce(&mut Value), mutat
     mutate_manifest(&mut manifest);
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
 
-    let mut zw = ZipWriter::new();
+    let mut zw = ZipWriter::with_limits(curvebook_format::archive::native_archive_zip_limits());
     for (name, payload) in zip.iter() {
         if name != "manifest.json" && name != "document.json" {
             zw.add_file(name, payload.to_vec()).unwrap();
@@ -485,10 +485,7 @@ fn save_reopen_v050_to_head_zip_unpacked_and_template_matrix() {
     ));
 }
 
-#[test]
-fn save_reopen_historical_migration_and_budget_invariants() {
-    // 1. CB-1408 + CB-2007: v13 -> v14 migration strips 12.0 pt protrusion-grid gutter sentinel and
-    //    disables dense-scatter auto-rasterization (`Some(0)`), without altering explicit overrides.
+fn make_v13_base_doc() -> ProjectDocument {
     let mut v13_base = ProjectDocument::new("V13 Migration Guard").unwrap();
     let ds = DataSheet::new("d1", "Scatter", TableArchetype::Xy(XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).unwrap())).unwrap();
     let gs = GraphSheet {
@@ -508,12 +505,16 @@ fn save_reopen_historical_migration_and_budget_invariants() {
     v13_base.add_data_sheet(ds).unwrap();
     v13_base.add_graph_sheet(gs).unwrap();
     v13_base.add_layout_sheet(ls).unwrap();
+    v13_base
+}
 
+#[test]
+fn guard_v13_protrusion_gutter_sentinel_migrates_to_inherit() {
+    let v13_base = make_v13_base_doc();
     let v13_bytes = rewrite_archive_json(
         &save_project_bytes(&v13_base).unwrap(),
         |d| {
             d["schema_version"] = json!(13);
-            d["graph_sheets"][0]["spec"].as_object_mut().unwrap().remove("rasterize_dense_scatter_threshold");
             d["layout_sheets"][0]["spec"]["protrusion_grid"]["col_gap_pt"] = json!(12.0);
             d["layout_sheets"][0]["spec"]["protrusion_grid"]["row_gap_pt"] = json!(18.0);
         },
@@ -532,14 +533,32 @@ fn save_reopen_historical_migration_and_budget_invariants() {
         Some(18.0),
         "non-default 18.0 pt protrusion gutter must remain explicit"
     );
+}
+
+#[test]
+fn guard_v13_dense_scatter_keeps_vector_rendering() {
+    let v13_base = make_v13_base_doc();
+    let v13_bytes = rewrite_archive_json(
+        &save_project_bytes(&v13_base).unwrap(),
+        |d| {
+            d["schema_version"] = json!(13);
+            d["graph_sheets"][0]["spec"].as_object_mut().unwrap().remove("rasterize_dense_scatter_threshold");
+        },
+        |m| {
+            m["schema_version"] = json!(13);
+        },
+    );
+    let migrated_v13 = open_project_bytes(&v13_bytes).expect("v13 archive must migrate cleanly");
     assert_eq!(
         migrated_v13.graph_sheets[0].spec.rasterize_dense_scatter_threshold,
         Some(0),
         "CB-2007: v13 graph without rasterize_dense_scatter_threshold must migrate to Some(0) (vector)"
     );
+}
 
-    // 2. CB-1553: v0.2.0 legacy axis/colour values (`major_tick_interval: 0.0`, `gap_width_pt: -2.0`)
-    //    normalize with warnings instead of refusing to open.
+#[test]
+fn guard_v020_legacy_axis_and_color_values_normalize_on_open() {
+    let v13_base = make_v13_base_doc();
     let v020_bytes = rewrite_archive_json(
         &save_project_bytes(&v13_base).unwrap(),
         |d| {
@@ -555,15 +574,17 @@ fn save_reopen_historical_migration_and_budget_invariants() {
     assert!(!v020_warnings.is_empty(), "CB-1553: normalizing legacy axis values must emit load warnings");
     assert!(opened_v020.graph_sheets[0].spec.x_axis.segments[0].major_tick_interval.is_none());
     assert!(opened_v020.graph_sheets[0].spec.y_axis.gap_width_pt >= 0.0);
+}
 
-    // 3. CB-1444: v0.3.0 project holding a 4000x3000 progressive JPEG opens cleanly with warning/placeholder.
+#[test]
+fn guard_v030_progressive_jpeg_reopens_cleanly() {
     let mut jpeg_doc = ProjectDocument::new("Progressive JPEG Guard").unwrap();
     jpeg_doc
         .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap())
         .unwrap();
     let prog_jpeg = minimal_progressive_jpeg(4000, 3000);
     jpeg_doc.image_assets.push(ProjectImageAsset {
-        asset_id: String::from("img-0123456789abcdef"),
+        asset_id: String::from("img-e91d4fc3866c5964"),
         media_type: ImageMimeKind::Jpeg,
         pixel_size: (4000, 3000),
         bytes: prog_jpeg,
@@ -571,8 +592,10 @@ fn save_reopen_historical_migration_and_budget_invariants() {
     let jpeg_bytes = save_project_bytes(&jpeg_doc).expect("save project with 4000x3000 progressive JPEG");
     let (reopened_jpeg, _jpeg_warnings) = open_project_bytes_with_warnings(&jpeg_bytes).expect("CB-1444: progressive 4000x3000 JPEG must reopen cleanly");
     assert_eq!(reopened_jpeg.image_assets.len(), 1);
+}
 
-    // 4. CB-1591: saved uneven linked CSV (>10k owned cells) reopens identically.
+#[test]
+fn guard_large_uneven_linked_csv_reopens_identically() {
     let mut linked_doc = ProjectDocument::new("Large Linked CSV").unwrap();
     let mut ds_big =
         DataSheet::new("d-big", "Big Link", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6_000).unwrap())).unwrap();
@@ -594,16 +617,19 @@ fn save_reopen_historical_migration_and_budget_invariants() {
     let linked_bytes = save_project_bytes(&linked_doc).expect("save large linked CSV");
     let reopened_linked = open_project_bytes(&linked_bytes).expect("CB-1591: large linked CSV (>10k cells) must reopen");
     assert_eq!(reopened_linked.data_sheets[0].linked_regions[0].owned_cells.as_ref().unwrap().len(), 12_000);
+}
 
-    // 5. CB-1592: large v0.3.0 (schema 14) checkpoints upgrade cleanly without hitting 64 MiB DOM cap.
+#[test]
+fn guard_large_v030_checkpoints_upgrade_cleanly() {
     let mut cp_doc = ProjectDocument::new("Large Checkpoints").unwrap();
     cp_doc
         .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap())
         .unwrap();
     let base_snap = serde_json::to_string(&cp_doc).unwrap();
-    let pad = " ".repeat(2_000_000);
+    // 5 x 14 MiB exceeds the old 64 MiB JSON DOM cap while staying under checkpoint limits (`CB-1592`).
+    let pad = " ".repeat(14_000_000);
     let padded_snap = format!("{base_snap}{pad}");
-    for i in 0..4 {
+    for i in 0..5 {
         cp_doc.checkpoints.push(NamedCheckpoint {
             id: format!("cp-{i}"),
             name: format!("Checkpoint {i}"),
@@ -622,12 +648,15 @@ fn save_reopen_historical_migration_and_budget_invariants() {
         },
     );
     let reopened_cp = open_project_bytes(&cp_v14).expect("CB-1592: schema 14 checkpoints must reopen cleanly");
-    assert_eq!(reopened_cp.checkpoints.len(), 4);
+    assert_eq!(reopened_cp.checkpoints.len(), 5);
+}
 
-    // 6. CB-1593: oversized manifest (> 4 MiB) must be refused on save rather than producing an unopenable archive.
+#[test]
+fn guard_oversized_manifest_refused_on_save_not_reopen() {
     let mut huge_manifest_doc = ProjectDocument::new("Huge Manifest").unwrap();
+    // 4000 sheets with 256-byte quote-heavy titles expand > 4 MiB in manifest.json (`CB-1593`).
     let escaping_title = "\"".repeat(MAX_TITLE_BYTES);
-    for i in 0..2_500 {
+    for i in 0..4_000 {
         let mut info = InfoSheet::new_preseeded(format!("i-{i}"), &escaping_title).unwrap();
         info.notes_markdown.clear();
         huge_manifest_doc.add_info_sheet(info).unwrap();
@@ -643,8 +672,10 @@ fn save_reopen_historical_migration_and_budget_invariants() {
             );
         }
     }
+}
 
-    // 7. v17/v18 migration never fabricates `producer_revision` on open/save without recalc.
+#[test]
+fn guard_v17_migration_never_fabricates_producer_revision() {
     let mut v17_res_doc = ProjectDocument::new("V17 Provenance").unwrap();
     v17_res_doc
         .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap())).unwrap())
