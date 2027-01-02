@@ -424,13 +424,11 @@ fn fresh_recalc_monte_carlo_target_deletion_does_not_retarget() {
     ok_cmd(&mut s, "sheet.delete", json!({ "sheet_id": "res-c" }));
     let mc_cross = rs(&s, "res-mc-cross");
     if let AnalysisKind::MonteCarloSimulation(ref mc) = mc_cross.analysis.kind {
-        for ts in &mc.tracked_scalars {
-            assert_ne!(
-                ts.result_sheet_id.as_ref().map(SheetId::as_str),
-                None,
-                "deleting res-c must not clear tracked_scalar.result_sheet_id to None (which silently retargets to downstream res-b!)"
-            );
-        }
+        assert_ne!(
+            mc.downstream_result_sheet_id.as_ref().map(SheetId::as_str),
+            Some("res-b"),
+            "deleting the only tracked scalar's target `res-c` must not leave `downstream_result_sheet_id: res-b` to silently retarget"
+        );
     }
     assert!(
         matches!(mc_cross.status, ResultStatus::Failed { .. }),
@@ -534,4 +532,52 @@ fn fresh_recalc_all_archetypes_and_analysis_families_aba_sweep() {
         ok_cmd(&mut s, cmd, restore_a.clone());
         assert_matches_fresh_recalc(&s, &format!("{tag} B->A"));
     }
+}
+
+#[test]
+fn fresh_recalc_fingerprint_covers_explicit_spec_columns_outside_selected_data_sets() {
+    // Regression guard for `analyzed_column_indices` completeness in `RecalcFingerprintCache`:
+    // when an analysis reads an explicit spec column (like PCR `pcr_outcome_column` on a Column
+    // table) outside `selected_data_sets`, editing that column MUST invalidate the fingerprint
+    // and match a fresh recalculation.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-pcr", "kind": "Column", "rows": 6, "cols": 3 }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-pcr", "titles": ["X1", "X2", "Y_out"] }));
+    let rows = [
+        (1.0, 2.0, 5.0),
+        (2.0, 3.5, 9.0),
+        (3.0, 5.0, 14.0),
+        (4.0, 6.0, 17.5),
+        (5.0, 8.5, 23.0),
+        (6.0, 9.0, 26.0),
+    ];
+    for (r, (x1, x2, y)) in rows.into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": r, "col": 0, "value": x1 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": r, "col": 1, "value": x2 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": r, "col": 2, "value": y }));
+    }
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-pcr",
+            "source_sheet_id": "ds-pcr",
+            "selected_data_sets": [0, 1],
+            "kind": {
+                "Multivariate": {
+                    "Pca": {
+                        "standardize": true,
+                        "pcr_outcome_column": 2
+                    }
+                }
+            }
+        }),
+    );
+    // Warm the fingerprint cache.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": 0, "col": 0, "value": 1.0 }));
+    assert_matches_fresh_recalc(&s, "PCR initial");
+
+    // Edit column 2 (`pcr_outcome_column`, outside `selected_data_sets: [0, 1]`)!
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-pcr", "row": 0, "col": 2, "value": 500.0 }));
+    assert_matches_fresh_recalc(&s, "PCR after editing pcr_outcome_column outside selected_data_sets");
 }

@@ -232,6 +232,16 @@ fn fresh_recalc_clones_and_templates_never_inherit_frozen() {
     let _ = dup_rs;
     assert!(!rs(&s, "res-dup").frozen, "sheet.duplicate ResultSheet inherited frozen=true");
 
+    // Also duplicate a FrozenStale ResultSheet: the duplicate must be unfrozen AND recalculated live!
+    ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": "ds-1" }));
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "value": 100.0 }));
+    assert_eq!(rs(&s, "res-1").status, ResultStatus::FrozenStale);
+    ok_cmd(&mut s, "sheet.duplicate", json!({ "sheet_id": "res-1", "new_sheet_id": "res-dup-stale" }));
+    assert!(!rs(&s, "res-dup-stale").frozen, "sheet.duplicate FrozenStale ResultSheet inherited frozen=true");
+    assert_eq!(rs(&s, "res-dup-stale").status, ResultStatus::UpToDate, "sheet.duplicate of FrozenStale must recompute live");
+    assert_matches_fresh_recalc(&s, "after duplicating FrozenStale ResultSheet");
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "ds-1" }));
+
     // 2. sheet.duplicateFamily on frozen DataSheet + frozen ResultSheet.
     let fam_out = ok_cmd(&mut s, "sheet.duplicateFamily", json!({ "sheet_id": "ds-1" }));
     if let Some(ids) = fam_out.payload.get("created_sheet_ids").and_then(Value::as_array) {
@@ -246,7 +256,7 @@ fn fresh_recalc_clones_and_templates_never_inherit_frozen() {
     }
 
     // 3. sheet.clonePipeline from frozen DataSheet + frozen ResultSheet.
-    let clone_out = ok_cmd(&mut s, "sheet.clonePipeline", json!({ "source_sheet_id": "ds-1", "clear_data": false }));
+    let clone_out = ok_cmd(&mut s, "sheet.clonePipeline", json!({ "sheet_id": "ds-1", "clear_data": false }));
     if let Some(new_ds_id) = clone_out.payload.get("data_sheet_id").and_then(Value::as_str) {
         assert!(!s.document().data_sheet(&SheetId::new(new_ds_id)).unwrap().frozen, "clonePipeline DataSheet inherited frozen=true");
     }

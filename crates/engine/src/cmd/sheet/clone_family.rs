@@ -137,10 +137,25 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.analysis.effective_title())));
             validate_title(&title)?;
             copy.analysis.custom_title = Some(title);
+            copy.frozen = false;
+            let needs_recalc = !copy.is_imported() && copy.status == ResultStatus::FrozenStale;
+            if needs_recalc {
+                copy.status = ResultStatus::Dirty;
+            }
             if let Some(ref mut ad) = copy.analyzable_data {
                 ad.id = new_id.clone();
             }
             ctx.session.doc.add_result_sheet(copy)?;
+            if needs_recalc {
+                let session = &mut *ctx.session;
+                recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                    &mut session.doc,
+                    std::slice::from_ref(&new_id),
+                    None,
+                    Some(ctx.cancelled),
+                    &mut session.recalc_fingerprints,
+                )?);
+            }
         }
         SheetSection::Graphs => {
             let mut copy = ctx

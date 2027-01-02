@@ -1086,22 +1086,44 @@ pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_d
                             kept.push(scalar);
                         }
                     }
-                    mc.tracked_scalars = kept;
-                    if !dropped_labels.is_empty() {
-                        let rules_before = mc.hit_rules.len();
-                        mc.hit_rules.retain_mut(|rule| match index_map.get(rule.scalar_index).copied().flatten() {
-                            Some(new_idx) => {
-                                rule.scalar_index = new_idx;
-                                true
-                            }
-                            None => false,
-                        });
-                        let dropped_rules = rules_before.saturating_sub(mc.hit_rules.len());
+                    if kept.is_empty() && !dropped_labels.is_empty() {
+                        // Never let deleting the last explicit tracked scalar leave `tracked_scalars`
+                        // empty (which would silently fall back to auto-discovering `downstream_result_sheet_id`
+                        // or builtin summary statistics); instead poison by clearing `downstream_result_sheet_id`
+                        // and keeping the first dropped scalar's label with `result_sheet_id: None` so
+                        // recalculation fails cleanly naming the missing target.
+                        mc.downstream_result_sheet_id = None;
+                        for label in &dropped_labels {
+                            mc.tracked_scalars.push(curvebook_doc::MonteCarloTrackedScalar {
+                                label: label.clone(),
+                                parameter_key: label.clone(),
+                                data_set_index: None,
+                                result_sheet_id: None,
+                            });
+                        }
                         warnings.push(format!(
-                            "removed tracked scalar(s) [{}] and {dropped_rules} hit rule(s) from simulation `{}` because their target analysis was deleted",
+                            "simulation `{}` lost all tracked scalar target(s) [{}] because their target analysis was deleted",
+                            rs.id.as_str(),
                             dropped_labels.join(", "),
-                            rs.id.as_str()
                         ));
+                    } else {
+                        mc.tracked_scalars = kept;
+                        if !dropped_labels.is_empty() {
+                            let rules_before = mc.hit_rules.len();
+                            mc.hit_rules.retain_mut(|rule| match index_map.get(rule.scalar_index).copied().flatten() {
+                                Some(new_idx) => {
+                                    rule.scalar_index = new_idx;
+                                    true
+                                }
+                                None => false,
+                            });
+                            let dropped_rules = rules_before.saturating_sub(mc.hit_rules.len());
+                            warnings.push(format!(
+                                "removed tracked scalar(s) [{}] and {dropped_rules} hit rule(s) from simulation `{}` because their target analysis was deleted",
+                                dropped_labels.join(", "),
+                                rs.id.as_str()
+                            ));
+                        }
                     }
                 } else {
                     for scalar in &mut mc.tracked_scalars {
