@@ -732,3 +732,79 @@ fn toolbar_distinct_icons_freeze_reason_cluster_scoping_and_hc_disabled_alpha() 
     );
     Ok(())
 }
+
+#[test]
+fn compact_toolbar_palette_popover_single_column_bounds_and_dismissal() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let app = app_for_context(&base, Some("gs-xy"), false)?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert_clean_parity(&driver, "compact palette popover open")?;
+
+    let popup = settled_widget(&driver, "popup.toolbar.palette")?;
+    let popup_w = popup.unclipped_rect.width();
+    let popup_h = popup.unclipped_rect.height();
+    assert!((200.0..=260.0).contains(&popup_w), "compact palette popover width should be ~220 pt (not ~430 pt), got {popup_w:.1}");
+    assert!((260.0..=320.0).contains(&popup_h), "compact palette popover height should be ~296 pt (not ~440 pt), got {popup_h:.1}");
+
+    let ak_tree = driver.accesskit_tree().ok_or("missing AccessKit tree while palette popover is open")?;
+    let ak_by_id: BTreeMap<_, _> = ak_tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let popup_ak = ak_by_id.get(&popup.accesskit_id).ok_or("popup.toolbar.palette missing AccessKit node")?;
+    assert!(!popup_ak.label().unwrap_or("").trim().is_empty(), "popup.toolbar.palette must have non-empty AccessKit label");
+
+    let mut row_rects = Vec::with_capacity(PaletteId::ALL.len());
+    for pal in PaletteId::ALL {
+        let wid = format!("toolbar.palette_gallery.card.{pal:?}");
+        let row = settled_widget(&driver, &wid)?;
+        assert!(!row.ellipsized, "palette row {wid} must not ellipsize");
+        assert!(
+            (26.0..=30.0).contains(&row.unclipped_rect.height()),
+            "palette row {wid} should be ~28 pt tall, got {:.1}",
+            row.unclipped_rect.height()
+        );
+        let row_ak = ak_by_id.get(&row.accesskit_id).ok_or_else(|| format!("{wid} missing AccessKit node"))?;
+        assert!(!row_ak.label().unwrap_or("").trim().is_empty(), "{wid} must have non-empty AccessKit label");
+        row_rects.push((wid, row.unclipped_rect));
+    }
+    let first_x = row_rects.first().map(|(_, r)| r.min.x).ok_or("no palette rows")?;
+    let first_w = row_rects.first().map(|(_, r)| r.width()).ok_or("no palette rows")?;
+    for (idx, (wid, rect)) in row_rects.iter().enumerate() {
+        assert!((rect.min.x - first_x).abs() <= 1.0, "single-column alignment failed for {wid}: x={:.1} vs {first_x:.1}", rect.min.x);
+        assert!((rect.width() - first_w).abs() <= 1.0, "single-column width mismatch for {wid}: w={:.1} vs {first_w:.1}", rect.width());
+        if let Some((_, prev)) = idx.checked_sub(1).and_then(|p| row_rects.get(p)) {
+            assert!(
+                rect.min.y >= prev.max.y - 0.5,
+                "single-column vertical stacking failed at {wid}: min.y={:.1} < prev.max.y={:.1}",
+                rect.min.y,
+                prev.max.y
+            );
+        }
+    }
+
+    // Live switching + idempotent re-click.
+    driver.click_widget_id("toolbar.palette_gallery.card.MonochromePrint")?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"));
+    assert_eq!(graph_sheet(&driver.state().app, "gs-xy")?.spec.palette, PaletteId::MonochromePrint);
+
+    let undo_before = driver.state().app.session().undo_depth();
+    click_seq(&mut driver, &["toolbar.graph_palette", "toolbar.palette_gallery.card.MonochromePrint"])?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"));
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before, "re-clicking active palette must not push undo step");
+
+    // Escape dismisses.
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    assert!(!has_widget(&driver, "popup.toolbar.palette"), "Escape must dismiss palette popover");
+
+    // Outside click dismisses.
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    let popup_rect = settled_widget(&driver, "popup.toolbar.palette")?.unclipped_rect;
+    let outside = egui::pos2((popup_rect.max.x + 120.0).min(1200.0), (popup_rect.max.y + 120.0).min(760.0));
+    assert!(!popup_rect.contains(outside), "test click point must be outside popup");
+    driver.click_at(outside)?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"), "outside click must dismiss palette popover");
+    Ok(())
+}
