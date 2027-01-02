@@ -333,7 +333,12 @@ impl UiApp {
 
     /// Record non-fatal warnings from an import command outcome, opening [`ActiveDialog::ImportWarnings`]
     /// when warnings are present or clearing stale warnings on a clean import (`R10.29`).
+    ///
+    /// Every completed file import ends here (open, drop, the replace-or-merge prompt, and the
+    /// background worker), so this is also where a `.prism`/`.pzfx` open is counted towards the
+    /// default-handler tip (`R30.9`). Call it exactly once per completed import.
     pub fn record_import_warnings(&mut self, command_id: &str, source_label: &str, outcome: &CommandOutcome) {
+        self.egui_views.center_stage.record_external_scientific_open(command_id);
         self.record_import_warnings_with_modal(command_id, source_label, outcome, true);
     }
 

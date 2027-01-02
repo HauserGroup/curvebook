@@ -45,26 +45,6 @@ pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
     }
 }
 
-/// Record a `.prism`/`.pzfx` open in CurveBook (saturating counter) and arm the default-handler
-/// tip banner on macOS and Windows once `external_scientific_open_count` reaches the configured
-/// threshold (`Some(2)` initially, `+5` after "Remind me later", `None` after "Don't ask again").
-pub(crate) fn record_external_scientific_open_for_platform(app: &mut UiApp, command: &str, is_macos_or_windows: bool) -> bool {
-    if !matches!(command, "table.importPrism" | "table.importPzfx") {
-        return false;
-    }
-    let cs = &mut app.egui_views.center_stage;
-    cs.external_scientific_open_count = cs.external_scientific_open_count.saturating_add(1);
-    let count = cs.external_scientific_open_count;
-    if is_macos_or_windows && cs.external_default_handler_tip_at_open.is_some_and(|n| count >= n) {
-        cs.external_default_handler_tip_armed = true;
-    }
-    true
-}
-
-pub(crate) fn record_external_scientific_open_if_applicable(app: &mut UiApp, command: &str) -> bool {
-    record_external_scientific_open_for_platform(app, command, cfg!(any(target_os = "macos", target_os = "windows")))
-}
-
 pub(super) fn sync_external_default_handler_prefs(dst: &mut UiApp, src: &UiApp) {
     let src_cs = &src.egui_views.center_stage;
     let dst_cs = &mut dst.egui_views.center_stage;

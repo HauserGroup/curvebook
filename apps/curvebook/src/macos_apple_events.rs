@@ -148,7 +148,14 @@ pub fn activate_for_unsaved_quit_prompt() {
                 window.makeKeyAndOrderFront(None);
             }
         }
-        app.activate();
+        // `-[NSApplication activate]` only exists on macOS 14 and later; sending it on the older
+        // releases CurveBook still supports raises an unrecognized-selector exception.
+        if objc2::available!(macos = 14.0) {
+            app.activate();
+        } else {
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
         if !app.isActive() {
             let _ = app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
         }

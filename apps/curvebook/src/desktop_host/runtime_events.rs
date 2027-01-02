@@ -1015,9 +1015,6 @@ impl DesktopHostRuntime {
         import_warnings: &[curvebook_format::ImportWarning],
     ) {
         let effective_cmd_id = import_command_id.or_else(|| (!import_warnings.is_empty()).then_some("project.open"));
-        if let Some(cmd_id) = import_command_id {
-            let _ = super::types::record_external_scientific_open_if_applicable(app, cmd_id);
-        }
         if let Some(cmd_id) = effective_cmd_id {
             let source_label = path.file_name().and_then(|n| n.to_str()).map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned);
             let mut synthetic = CommandOutcome::mutated(cmd_id, "imported file", json!({ "warnings": import_warnings }));

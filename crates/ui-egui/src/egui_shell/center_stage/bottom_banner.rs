@@ -188,9 +188,10 @@ pub(super) fn detect_bottom_banner(
         }
     }
 
-    let tip_armed = views.center_stage.external_default_handler_tip_armed || app.egui_views.center_stage.external_default_handler_tip_armed;
-    let tip_threshold = app.egui_views.center_stage.external_default_handler_tip_at_open;
-    if tip_armed && tip_threshold.is_some_and(|n| app.egui_views.center_stage.external_scientific_open_count >= n) {
+    // Read the tip state from `views` only: the live host moves `app.egui_views` into `views` for the
+    // frame, so `app` holds defaults here.
+    let tip = &views.center_stage;
+    if tip.external_default_handler_tip_armed && tip.external_default_handler_tip_at_open.is_some_and(|n| tip.external_scientific_open_count >= n) {
         return Some(BottomBannerKind::ExternalDefaultHandlerTip { sheet_id: sheet_id.clone() });
     }
 

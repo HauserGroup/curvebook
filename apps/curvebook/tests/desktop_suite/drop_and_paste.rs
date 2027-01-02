@@ -973,3 +973,67 @@ fn issue_647_reopen_prompt_open_in_new_window_opens_second_window() -> Result<()
     assert_eq!(h.ui_app(w1)?.canvas_dialogs.active_dialog, ActiveDialog::None, "reopen prompt must close on original window");
     Ok(())
 }
+
+#[test]
+fn default_handler_tip_counts_import_prompt_answers_and_shows_in_the_live_window() -> Result<(), Box<dyn std::error::Error>> {
+    const DONT_ASK: &str = "project.default_handler_tip_banner.dont_ask";
+    let tmp = TempDirGuard::new("cb-default-handler-tip-prompt")?;
+    let (_, pzfx, _) = write_interchange_set(tmp.path())?;
+    let (rt, wid, _) = saved_occupied_runtime(tmp.path(), false)?;
+    let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
+    h.settle(2);
+
+    // Answering the replace-or-merge prompt is an open like any other, whichever answer is given.
+    for (answer, expected_count) in [("import_project_mode.merge", 1), ("import_project_mode.replace", 2)] {
+        assert!(h.app.inspect_meta().find_by_widget_id(DONT_ASK).is_none(), "tip must stay hidden before open {expected_count}");
+        h.drop_files(&[&pzfx]);
+        let _ = h.click_widget(answer)?;
+        h.settle(2);
+        assert_eq!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::None);
+        assert_eq!(h.ui_app(wid)?.egui_views.center_stage.external_scientific_open_count, expected_count, "after {answer}");
+    }
+
+    // The second open arms the tip on macOS and Windows only; arm it by hand elsewhere so the
+    // rendered frame below is checked on every platform.
+    let armed = h.ui_app(wid)?.egui_views.center_stage.external_default_handler_tip_armed;
+    assert_eq!(armed, cfg!(any(target_os = "macos", target_os = "windows")));
+    h.ui_app_mut(wid)?.egui_views.center_stage.external_default_handler_tip_armed = true;
+    h.settle(2);
+
+    let _ = h.click_widget(DONT_ASK)?;
+    h.settle(2);
+    assert_eq!(h.ui_app(wid)?.egui_views.center_stage.external_default_handler_tip_at_open, None);
+    assert!(h.app.inspect_meta().find_by_widget_id(DONT_ASK).is_none(), "the tip must close once dismissed");
+    Ok(())
+}
+
+#[test]
+fn opening_a_file_in_the_same_window_keeps_default_handler_tip_state() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb-default-handler-tip-open")?;
+    let (container, pzfx, _) = write_interchange_set(tmp.path())?;
+    let project = tmp.path().join("other.curvebook");
+    save_project_file(&project, &build_col_doc("other", "Other", &[("A", &[1.0, 2.0])])?)?;
+
+    // (saved count, saved threshold, file to open, count afterwards)
+    for (count, tip_at, path, expected_count) in
+        [(4, None, &project, 4), (4, Some(9), &project, 4), (1, Some(2), &pzfx, 2), (1, Some(2), &container, 2), (6, None, &pzfx, 7)]
+    {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+        {
+            let cs = &mut rt.window_mut(wid)?.app_mut().egui_views.center_stage;
+            cs.external_scientific_open_count = count;
+            cs.external_default_handler_tip_at_open = tip_at;
+        }
+        let out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: path.clone() })?;
+        assert_eq!(out.action, "file.dropped_loaded_in_window");
+        let cs = &rt.window(wid)?.app().egui_views.center_stage;
+        assert_eq!(
+            (cs.external_scientific_open_count, cs.external_default_handler_tip_at_open),
+            (expected_count, tip_at),
+            "opening {} from count {count}",
+            path.display()
+        );
+    }
+    Ok(())
+}
