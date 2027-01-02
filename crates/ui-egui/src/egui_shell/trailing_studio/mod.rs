@@ -1634,7 +1634,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                         });
                     });
                 saved_scroll.restore(ui);
-                crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+                crate::egui_shell::ui_kit::paint_vertical_scroll_overflow_cue(
                     ui,
                     ctx_in.tokens,
                     studio_scroll.inner_rect,

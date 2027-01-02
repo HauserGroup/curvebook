@@ -144,7 +144,7 @@ fn render_floating_note_inline_editor(
             scroll_ui.add_sized(vec2(te_w, te_h), te)
         });
     saved_scroll.restore(&mut editor_ui);
-    crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+    crate::egui_shell::ui_kit::paint_vertical_scroll_overflow_cue(
         &editor_ui,
         tokens,
         scroll_out.inner_rect,

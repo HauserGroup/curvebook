@@ -487,7 +487,7 @@ fn render_mv_function_reference(
                     }
                 });
             saved_scroll.restore(ui);
-            crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+            crate::egui_shell::ui_kit::paint_vertical_scroll_overflow_cue(
                 ui,
                 tokens,
                 scroll_out.inner_rect,

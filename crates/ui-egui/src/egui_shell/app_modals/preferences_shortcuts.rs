@@ -16,8 +16,8 @@ use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{
     self, ButtonBorder, ButtonSpec, ButtonWidth, SegmentedOption, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipMode, TooltipSpec,
     apply_muted_scroll_visuals, centered_singleline_text_y, elided_galley, ghost_button, input_border_scope, paint_focus_ring_snapped,
-    paint_hline_snapped, paint_scroll_overflow_cue, paint_shortcut_pill_right_aligned, paint_status_badge_in_rect, segmented_control, settings_card,
-    show_card_frame, show_tooltip_with_mode, singleline_text_edit, toggle_button,
+    paint_hline_snapped, paint_shortcut_pill_right_aligned, paint_status_badge_in_rect, paint_vertical_scroll_overflow_cue, segmented_control,
+    settings_card, show_card_frame, show_tooltip_with_mode, singleline_text_edit, toggle_button,
 };
 use super::super::widgets::paint_hover_row;
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -383,7 +383,7 @@ pub(super) fn render_prefs_shortcuts(
                     }
                 });
             saved_scroll.restore(ui);
-            paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
+            paint_vertical_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
         });
         let list_card_bottom = ui.cursor().top();
         let list_rect =

@@ -78,6 +78,8 @@ fn render_resource_card(
     let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
     let muted_ink = secondary_text_color(tokens);
 
+    // Crisp calibrated button tiles (`V3.6` inline action language: clean paper surface + quiet
+    // `1 pt` divider hairline at rest, stepping to `hover_bg`/`pressed_bg` + `border` on pointer).
     let bg = if pressed {
         tokens.pressed_bg
     } else if hovered {
@@ -90,9 +92,9 @@ fn render_resource_card(
     } else if is_hc || hovered || pressed {
         Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
     } else {
-        modal_card_stroke(tokens)
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
     };
-    ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_lg), bg, stroke, egui::StrokeKind::Inside);
+    ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_md), bg, stroke, egui::StrokeKind::Inside);
 
     let pad = tokens.metrics.space_lg;
     let top_row_h = tokens.metrics.space_xl + tokens.metrics.space_xs;
@@ -124,12 +126,13 @@ fn render_resource_card(
         let pill_h = top_row_h;
         let pill_rect =
             egui::Rect::from_min_size(egui::pos2(arrow_x - tokens.metrics.space_md - pill_w, top_row_rect.top()), Vec2::new(pill_w, pill_h));
+        let pill_stroke = if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
         ui_kit::paint_rect_snapped(
             ui.painter(),
             pill_rect,
             egui::CornerRadius::same(tokens.metrics.radius_sm),
             tokens.surface_backdrop,
-            modal_card_stroke(tokens),
+            pill_stroke,
             egui::StrokeKind::Inside,
         );
         let ppp = ui.painter().pixels_per_point();
@@ -344,10 +347,30 @@ fn render_copy_env_row(ui: &mut Ui, app: &UiApp, width: f32, tokens: &Tokens, me
     crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, icon_sz, icon_id, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
 
     let text_left = rect.left() + text_left_off;
-    let trailing_col = if copied || hovered || is_hc { tokens.text_strong } else { muted_ink };
+    let trailing_col = tokens.text_strong;
     let trailing_galley = ui.painter().layout_no_wrap(trailing_text.to_owned(), trailing_font, trailing_col);
-    let trailing_x = rect.right() - pad_x - trailing_galley.size().x;
-    let trailing_y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &trailing_galley);
+    let pill_pad_x = tokens.metrics.space_md;
+    let pill_h = tokens.metrics.min_hit_target_pt;
+    let pill_w = (trailing_galley.size().x + pill_pad_x * 2.0).max(tokens.metrics.min_hit_target_pt);
+    let pill_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - pad_x - pill_w, rect.center().y - pill_h * 0.5), Vec2::new(pill_w, pill_h));
+    let pill_bg = if pressed {
+        tokens.pressed_bg
+    } else if hovered {
+        tokens.hover_bg
+    } else {
+        tokens.button_bg
+    };
+    let pill_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.divider });
+    ui_kit::paint_rect_snapped(
+        ui.painter(),
+        pill_rect,
+        egui::CornerRadius::same(tokens.metrics.radius_md),
+        pill_bg,
+        pill_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let trailing_x = pill_rect.center().x - trailing_galley.size().x * 0.5;
+    let trailing_y = ui_kit::centered_singleline_text_y(ui.painter(), pill_rect, &trailing_galley);
 
     let y0 = rect.center().y - text_block_h * 0.5;
     let clip = ui.painter().with_clip_rect(rect.shrink(tokens.metrics.space_xxs));
@@ -401,7 +424,7 @@ pub(super) fn render_help_links_body(
     intents: &mut PendingUiIntents,
 ) -> bool {
     let mut closed = false;
-    let outer_pad = tokens.metrics.space_md;
+    let outer_pad = tokens.metrics.space_xs;
     #[allow(clippy::cast_possible_truncation)]
     let outer_pad_i8 = outer_pad as i8;
     let content_w = (width - outer_pad * 2.0).max(160.0);
@@ -435,8 +458,17 @@ pub(super) fn render_help_links_body(
         );
 
         ui.add_space(tokens.metrics.space_lg);
+        let (hdr_div, _) = ui.allocate_exact_size(Vec2::new(content_w, tokens.metrics.stroke_thin_pt), egui::Sense::hover());
+        ui_kit::paint_hline_snapped(
+            ui.painter(),
+            hdr_div.left(),
+            hdr_div.right(),
+            hdr_div.center().y,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+        );
+        ui.add_space(tokens.metrics.space_lg);
 
-        // 1. Two side-by-side content-sized resource cards (Online Manual + Releases) on clean `surface_card`.
+        // 1. Two side-by-side interactive resource tiles (`Online Manual` + `Releases`).
         let ver_badge = format!("v{}", env!("CARGO_PKG_VERSION"));
         let card_gap = tokens.metrics.space_lg;
         let card_w = ((content_w - card_gap) * 0.5).max(120.0);
@@ -470,68 +502,64 @@ pub(super) fn render_help_links_body(
 
         ui.add_space(tokens.metrics.space_xl);
 
-        // 2. Support & feedback section on clean `surface_card` + `card_edge` border with crisp divider.
+        // 2. Support & feedback rows directly on the clean modal paper separated by `1 pt`
+        //    dividers (`V1.2`, `V7` list rows — no grey slab box).
         ui.label(
             egui::RichText::new(tr(locale, "dialog.help.support_heading"))
                 .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
                 .color(tokens.text_strong),
         );
-        ui.add_space(tokens.metrics.space_md);
+        ui.add_space(tokens.metrics.space_xs);
 
-        let inset = tokens.metrics.space_xs;
-        let row_w = (content_w - inset * 2.0).max(120.0);
+        let row_w = content_w;
         let divider_left_inset = tokens.metrics.space_md + tokens.metrics.space_xl + tokens.metrics.space_lg;
-        modal_card_frame(tokens, inset).show(ui, |ui| {
-            ui.set_width(row_w);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            render_support_row(
-                ui,
-                SupportRow {
-                    widget_id: "dialog.help.github_issues",
-                    icon: IconId::GithubLogo,
-                    title: tr(locale, "dialog.help.github_title"),
-                    subtitle: tr(locale, "dialog.help.github_subtitle"),
-                    tooltip_url: crate::os_integration::GITHUB_ISSUES_URL,
-                    intent: UiIntent::OpenGitHubIssues,
-                },
-                row_w,
-                tokens,
-                meta,
-                intents,
-            );
-            let (div_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, tokens.metrics.stroke_thin_pt), egui::Sense::hover());
-            ui_kit::paint_hline_snapped(
-                ui.painter(),
-                div_rect.left() + divider_left_inset,
-                div_rect.right() - tokens.metrics.space_md,
-                div_rect.center().y,
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
-            );
-            render_support_row(
-                ui,
-                SupportRow {
-                    widget_id: "dialog.help.email",
-                    icon: IconId::Mail,
-                    title: tr(locale, "dialog.help.email_title"),
-                    subtitle: "jakob@curvebook.org",
-                    tooltip_url: crate::os_integration::HELP_MAILTO_URL,
-                    intent: UiIntent::OpenHelpEmail,
-                },
-                row_w,
-                tokens,
-                meta,
-                intents,
-            );
-            let (div_rect_2, _) = ui.allocate_exact_size(Vec2::new(row_w, tokens.metrics.stroke_thin_pt), egui::Sense::hover());
-            ui_kit::paint_hline_snapped(
-                ui.painter(),
-                div_rect_2.left() + divider_left_inset,
-                div_rect_2.right() - tokens.metrics.space_md,
-                div_rect_2.center().y,
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
-            );
-            render_copy_env_row(ui, app, row_w, tokens, meta);
-        });
+        render_support_row(
+            ui,
+            SupportRow {
+                widget_id: "dialog.help.github_issues",
+                icon: IconId::GithubLogo,
+                title: tr(locale, "dialog.help.github_title"),
+                subtitle: tr(locale, "dialog.help.github_subtitle"),
+                tooltip_url: crate::os_integration::GITHUB_ISSUES_URL,
+                intent: UiIntent::OpenGitHubIssues,
+            },
+            row_w,
+            tokens,
+            meta,
+            intents,
+        );
+        let (div_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, tokens.metrics.stroke_thin_pt), egui::Sense::hover());
+        ui_kit::paint_hline_snapped(
+            ui.painter(),
+            div_rect.left() + divider_left_inset,
+            div_rect.right() - tokens.metrics.space_md,
+            div_rect.center().y,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+        );
+        render_support_row(
+            ui,
+            SupportRow {
+                widget_id: "dialog.help.email",
+                icon: IconId::Mail,
+                title: tr(locale, "dialog.help.email_title"),
+                subtitle: "jakob@curvebook.org",
+                tooltip_url: crate::os_integration::HELP_MAILTO_URL,
+                intent: UiIntent::OpenHelpEmail,
+            },
+            row_w,
+            tokens,
+            meta,
+            intents,
+        );
+        let (div_rect_2, _) = ui.allocate_exact_size(Vec2::new(row_w, tokens.metrics.stroke_thin_pt), egui::Sense::hover());
+        ui_kit::paint_hline_snapped(
+            ui.painter(),
+            div_rect_2.left() + divider_left_inset,
+            div_rect_2.right() - tokens.metrics.space_md,
+            div_rect_2.center().y,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+        );
+        render_copy_env_row(ui, app, row_w, tokens, meta);
     });
 
     closed
@@ -668,7 +696,7 @@ pub(super) fn render_user_manual_body(
     section: &mut usize,
 ) -> bool {
     let mut closed = false;
-    let outer_pad = tokens.metrics.space_md;
+    let outer_pad = tokens.metrics.space_xs;
     #[allow(clippy::cast_possible_truncation)]
     let outer_pad_i8 = outer_pad as i8;
     let content_w = (width - outer_pad * 2.0).max(200.0);
