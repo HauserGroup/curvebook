@@ -308,8 +308,8 @@ fn collect_series_exact_values(graph: &GraphSheet, s_idx: usize, col_idx: usize,
                 }
             }
         }
-        TableArchetype::Column(t) => collect_column_exact_values(graph, s_idx, &t.data_sets, col_idx, out),
-        TableArchetype::Grouped(t) => collect_column_exact_values(graph, s_idx, &t.data_sets, col_idx, out),
+        TableArchetype::Column(t) => collect_column_exact_values(graph, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out),
+        TableArchetype::Grouped(t) => collect_column_exact_values(graph, s_idx, &t.data_sets, col_idx, t.subcolumn_mode.is_pre_summarized(), out),
         _ => {}
     }
 }
@@ -319,6 +319,7 @@ fn collect_column_exact_values(
     s_idx: usize,
     cols: &[curvebook_doc::DataSetColumn],
     col_idx: usize,
+    pre_summarized: bool,
     out: &mut Vec<ExactPointValue>,
 ) {
     let Some(col) = cols.get(col_idx) else {
@@ -326,7 +327,8 @@ fn collect_column_exact_values(
     };
     let label = series_display_label(graph, s_idx, &col.title);
     for (r, row) in col.cells.iter().enumerate() {
-        for cell in row {
+        let cells: &[Cell] = if pre_summarized { row.first().map_or(&[], std::slice::from_ref) } else { row.as_slice() };
+        for cell in cells {
             let Some(val) = cell.as_f64() else {
                 continue;
             };
@@ -445,6 +447,7 @@ fn compute_signed_xy_comparisons(
     let diff_unit = value_unit.as_deref().map(|u| if u == "%" { String::from("percentage points") } else { u.to_owned() });
 
     let collect_unique = |xy: &curvebook_doc::XyTable, col: &curvebook_doc::DataSetColumn| -> Result<HashMap<u64, (f64, f64)>, f64> {
+        let pre_summarized = xy.y_subcolumn_mode.is_pre_summarized();
         let mut map = HashMap::new();
         for (r, row) in col.cells.iter().enumerate() {
             let Some(x) = xy.x_value_at(r) else {
@@ -455,7 +458,8 @@ fn compute_signed_xy_comparisons(
             }
             let mut sum = 0.0_f64;
             let mut count = 0_usize;
-            for yc in row {
+            let y_cells: &[Cell] = if pre_summarized { row.first().map_or(&[], std::slice::from_ref) } else { row.as_slice() };
+            for yc in y_cells {
                 if yc.excluded {
                     continue;
                 }
@@ -597,5 +601,53 @@ mod tests {
         gs.spec.y2_axis = Some(AxisSpec::linear("Signal (AU)"));
         let (y2_gaps, y2_note) = compute_signed_xy_comparisons(&gs, &doc, None, Some("mM"));
         assert!(y2_gaps.is_empty() && y2_note.as_deref().is_some_and(|m| m.contains("differ")), "{y2_note:?}");
+    }
+
+    #[test]
+    fn pre_summarized_tables_read_only_central_subcolumn_for_comparisons_and_exact_values() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, GroupedTable};
+
+        // Pre-summarized MeanSdN XY table: SD and N subcolumns must never be averaged into means.
+        let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 2, 1).expect("xy");
+        xy.x_cells = vec![vec![Cell::number(1.0)]].into();
+        xy.data_sets[0].title = String::from("Drug");
+        xy.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(2.0), Cell::number(6.0)];
+        xy.data_sets[1].title = String::from("Ctrl");
+        xy.data_sets[1].cells[0] = vec![Cell::number(4.0), Cell::number(1.0), Cell::number(6.0)];
+        let ds_xy = DataSheet::new(SheetId::new("xy-sum"), "XY Summary", TableArchetype::Xy(xy)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds_xy.clone()).expect("add xy");
+        let gs_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-sum"), &ds_xy).expect("gs");
+
+        let (gaps, note) = compute_signed_xy_comparisons(&gs_xy, &doc, None, None);
+        assert!(note.is_none(), "unexpected note: {note:?}");
+        assert_eq!(gaps.len(), 1);
+        assert!((gaps[0].value_a - 10.0).abs() < 1e-12, "value_a={}", gaps[0].value_a);
+        assert!((gaps[0].value_b - 4.0).abs() < 1e-12, "value_b={}", gaps[0].value_b);
+        assert!((gaps[0].signed_diff - 6.0).abs() < 1e-12, "signed_diff={}", gaps[0].signed_diff);
+
+        // Pre-summarized Column and Grouped tables must emit only the central-tendency subcolumn.
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        col.subcolumn_mode = SubcolumnMode::MeanSdN;
+        col.data_sets[0].title = String::from("G1");
+        col.data_sets[0].cells[0] = vec![Cell::number(12.0), Cell::number(1.5), Cell::number(5.0)];
+        col.data_sets[0].cells[1] = vec![Cell::number(15.0), Cell::number(2.0), Cell::number(5.0)];
+        let ds_col = DataSheet::new(SheetId::new("col-sum"), "Col Summary", TableArchetype::Column(col)).expect("ds");
+        doc.add_data_sheet(ds_col.clone()).expect("add col");
+        let gs_col = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-sum"), &ds_col).expect("gs");
+        let col_vals = collect_exact_values(&gs_col, &doc);
+        assert_eq!(col_vals.len(), 2, "must not emit SD/N subcolumns: {col_vals:?}");
+        assert_eq!(col_vals[0].y, Some(12.0));
+        assert_eq!(col_vals[1].y, Some(15.0));
+
+        let mut grp = GroupedTable::new(SubcolumnMode::MeanSemN, 1, 1).expect("grp");
+        grp.data_sets[0].title = String::from("Treated");
+        grp.data_sets[0].cells[0] = vec![Cell::number(20.0), Cell::number(0.8), Cell::number(4.0)];
+        let ds_grp = DataSheet::new(SheetId::new("grp-sum"), "Grp Summary", TableArchetype::Grouped(grp)).expect("ds");
+        doc.add_data_sheet(ds_grp.clone()).expect("add grp");
+        let gs_grp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-sum"), &ds_grp).expect("gs");
+        let grp_vals = collect_exact_values(&gs_grp, &doc);
+        assert_eq!(grp_vals.len(), 1, "must not emit SEM/N subcolumns: {grp_vals:?}");
+        assert_eq!(grp_vals[0].y, Some(20.0));
     }
 }

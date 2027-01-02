@@ -46,6 +46,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                 let mut observation_accounting: Option<Option<ObservationAccounting>> = None;
                 let mut p_value_method: Option<Option<curvebook_doc::RuntimePValueMethod>> = None;
                 let mut producer_revision: Option<Option<curvebook_doc::ProducerRevision>> = None;
+                let mut legacy_advisory_origin: Option<Option<curvebook_doc::LegacyAdvisoryOrigin>> = None;
                 let mut residual_definition: Option<Option<curvebook_doc::ResidualDefinition>> = None;
                 let mut bootstrap_distributions: Option<Vec<ResultBootstrapDistribution>> = None;
                 let mut floating_notes: Option<Vec<FloatingNote>> = None;
@@ -112,6 +113,11 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                             producer_revision =
                                 Some(map.next_value_seed(BoundedTypedSeed::<Option<curvebook_doc::ProducerRevision>>::new(self.0, 1_000, 10_000))?);
                         }
+                        "legacy_advisory_origin" => {
+                            legacy_advisory_origin = Some(
+                                map.next_value_seed(BoundedTypedSeed::<Option<curvebook_doc::LegacyAdvisoryOrigin>>::new(self.0, 1_000, 10_000))?,
+                            );
+                        }
                         "residual_definition" => {
                             residual_definition = Some(
                                 map.next_value_seed(BoundedTypedSeed::<Option<curvebook_doc::ResidualDefinition>>::new(self.0, 10_000, 50_000))?,
@@ -155,6 +161,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     observation_accounting: observation_accounting.unwrap_or(None),
                     p_value_method: p_value_method.unwrap_or(None),
                     producer_revision: producer_revision.unwrap_or(None),
+                    legacy_advisory_origin: legacy_advisory_origin.unwrap_or(None),
                     residual_definition: residual_definition.unwrap_or(None),
                     bootstrap_distributions: bootstrap_distributions.unwrap_or_default().into(),
                     floating_notes: floating_notes.ok_or_else(|| serde::de::Error::missing_field("floating_notes"))?,

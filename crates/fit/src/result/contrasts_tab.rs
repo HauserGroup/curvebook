@@ -6,12 +6,15 @@ use curvebook_doc::{
     ChecklistItem, ChecklistStatus, CiBound, CurveContrastAdjustment, CurveContrastFamily, PotencyRatioDirection, ResultCell, ResultScalarEntry,
     ResultSheet, ResultTabKind,
 };
-use curvebook_math::{PValueFormat, format_adaptive_scalar};
+use curvebook_math::PValueFormat;
 
 use super::{ci_bounds_cell, format_percent_label};
 use crate::solver::{ContrastCiMethod, CurveParameterContrastReport, ParameterContrastEntry};
 
-const PARALLELISM_REMEDIATION: &str = "Share HillSlope/Top/Bottom in the joint fit if a common-slope bioassay model is biologically justified, or report response-level-specific EDp comparisons.";
+fn format_p_clause(p: f64) -> String {
+    let formatted = PValueFormat::FourDecimal.format_p(p);
+    if formatted.starts_with('<') || formatted.starts_with('>') { format!("P {formatted}") } else { format!("P = {formatted}") }
+}
 
 fn active_ratio_value_and_ci(entry: &ParameterContrastEntry, direction: PotencyRatioDirection) -> (Option<f64>, Option<CiBound>, Option<CiBound>) {
     match direction {
@@ -196,14 +199,13 @@ fn append_contrast_footnotes(
         tab = tab.footnote(format!("Executed CI methods: {prof_n} profile likelihood, {wald_n} joint-covariance Wald, {omit_n} omitted."));
     }
     if let Some(pt) = &report.parallelism_f_test {
-        let verdict = if pt.parallel_at_alpha { "no significant departure from parallelism" } else { "significant departure from parallelism" };
         tab = tab.footnote(format!(
-            "Joint parallelism F-test (common {}): F({}, {}) = {:.4}, P = {} ({verdict}).",
+            "Joint parallelism F-test (common {}): F({}, {}) = {:.4}, {}.",
             pt.slope_parameter,
             pt.df_num,
             pt.df_den,
             pt.f_stat,
-            format_adaptive_scalar(pt.p_value, 4),
+            format_p_clause(pt.p_value),
         ));
     }
     for warning in &report.warnings {
@@ -274,26 +276,24 @@ fn append_contrast_checklist(result: &mut ResultSheet, report: &CurveParameterCo
     for entry in &report.contrasts {
         if let Some(ref warn) = entry.non_parallel_warning {
             non_parallel_count += 1;
-            let explanation = format!("{warn} Remediation: {PARALLELISM_REMEDIATION}");
-            if !result.checklist.iter().any(|c| c.assumption == "Curve parallelism" && c.explanation == explanation) {
+            if !result.checklist.iter().any(|c| c.assumption == "Curve parallelism" && c.explanation == *warn) {
                 result.checklist.push(ChecklistItem {
                     assumption: "Curve parallelism".to_owned(),
                     status: ChecklistStatus::Warn,
                     diagnostic_metric: None,
-                    explanation,
+                    explanation: warn.clone(),
                     remediation: None,
                 });
             }
         }
         if let Some(ref warn) = entry.asymptote_mismatch_warning {
             asymptote_mismatch_count += 1;
-            let explanation = format!("{warn} Remediation: {PARALLELISM_REMEDIATION}");
-            if !result.checklist.iter().any(|c| c.assumption == "Curve asymptote compatibility" && c.explanation == explanation) {
+            if !result.checklist.iter().any(|c| c.assumption == "Curve asymptote compatibility" && c.explanation == *warn) {
                 result.checklist.push(ChecklistItem {
                     assumption: "Curve asymptote compatibility".to_owned(),
                     status: ChecklistStatus::Warn,
                     diagnostic_metric: None,
-                    explanation,
+                    explanation: warn.clone(),
                     remediation: None,
                 });
             }
@@ -302,9 +302,9 @@ fn append_contrast_checklist(result: &mut ResultSheet, report: &CurveParameterCo
     if let Some(pt) = &report.parallelism_f_test
         && !pt.parallel_at_alpha
     {
-        let metric = format!("F({}, {}) = {:.3}, P = {}", pt.df_num, pt.df_den, pt.f_stat, format_adaptive_scalar(pt.p_value, 4));
+        let metric = format!("F({}, {}) = {:.3}, {}", pt.df_num, pt.df_den, pt.f_stat, format_p_clause(pt.p_value));
         let explanation = format!(
-            "Joint extra-sum-of-squares F-test rejected a common {} across curves ({metric}); relative potency is not constant across response levels. Remediation: {PARALLELISM_REMEDIATION}",
+            "Joint extra-sum-of-squares F-test rejected a common {} across curves ({metric}); relative potency is not constant across response levels.",
             pt.slope_parameter
         );
         result.checklist.push(ChecklistItem {
@@ -504,5 +504,75 @@ mod tests {
                 assert!(sheet.scalars.iter().any(|s| s.key == "contrast_parallelism_f_p"));
             }
         }
+    }
+
+    #[test]
+    fn parallelism_checklist_states_factual_consequence_without_prescriptive_remediation() {
+        let mut entry = sample_entry();
+        entry.non_parallel_warning = Some(
+            "Non-parallel curves (Ctrl vs Drug: HillSlope = 0.700 vs 2.100): relative potency depends on response level and is not constant across the curve.".to_owned(),
+        );
+        entry.asymptote_mismatch_warning = Some(
+            "Mismatched curve asymptotes (Ctrl vs Drug: Top = 100.000 vs 52.000): relative EC50 compares half-maximal relative responses at different ceilings/baselines (e.g., partial vs full agonist) rather than a constant potency ratio across response levels.".to_owned(),
+        );
+        let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        let spec = AnalysisSpec::new("res-np", "ds-np", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+        let mut sheet = ResultSheet::new(spec).unwrap();
+        let report = CurveParameterContrastReport {
+            family: CurveContrastFamily::AllPairs,
+            adjustment: CurveContrastAdjustment::Holm,
+            requested_profile_ci: false,
+            potency_ratio_direction: PotencyRatioDirection::RelativePotencyAOverB,
+            include_parallelism_test: true,
+            confidence_level: 0.95,
+            joint_df: 16,
+            curve_count: 2,
+            family_size_per_parameter: 1,
+            total_contrasts: 1,
+            has_shared_nuisance_parameters: false,
+            slope_shared_by_constraint: false,
+            parallelism_f_test: Some(ParallelismTestSummary {
+                slope_parameter: "HillSlope".to_owned(),
+                f_stat: 14.5,
+                df_num: 1,
+                df_den: 16,
+                p_value: 1e-8,
+                parallel_at_alpha: false,
+            }),
+            contrasted_parameters: vec!["LogEC50".to_owned()],
+            contrasts: vec![entry],
+            warnings: Vec::new(),
+        };
+
+        append_parameter_contrasts_tab(&mut sheet, &report, PValueFormat::default());
+
+        let expected_assumptions = ["Curve parallelism", "Curve asymptote compatibility", "Curve parallelism (joint F-test)"];
+        for assumption in expected_assumptions {
+            let item = sheet.checklist.iter().find(|c| c.assumption == assumption).unwrap();
+            assert_eq!(item.status, ChecklistStatus::Warn);
+            assert!(item.remediation.is_none(), "{assumption}: SP3.3 requires remediation: None");
+            assert!(
+                item.explanation.contains("response level"),
+                "{assumption}: expected factual consequence about response levels, got: {}",
+                item.explanation
+            );
+            for forbidden in ["Remediation", "Share HillSlope", "bioassay model", "response-level-specific"] {
+                assert!(
+                    !item.explanation.contains(forbidden),
+                    "{assumption}: SP3.3 forbids prescriptive recommendation `{forbidden}`, got: {}",
+                    item.explanation
+                );
+            }
+        }
+        // F14: tiny P-value uses `< 0.0001` floor (never `P = 0.000`), and footnote avoids binary significance verdict.
+        let joint_item = sheet.checklist.iter().find(|c| c.assumption == "Curve parallelism (joint F-test)").unwrap();
+        let joint_metric = joint_item.diagnostic_metric.as_deref().unwrap();
+        assert!(joint_metric.contains("P < 0.0001"), "expected P < 0.0001 floor in metric, got: {joint_metric}");
+        assert!(!joint_metric.contains("P = 0.000"), "must not format tiny P as zero: {joint_metric}");
+        let tab = sheet.tabs.iter().find(|t| t.id == "curve_parameter_contrasts").unwrap();
+        let f_fn = tab.footnotes.iter().find(|f| f.contains("Joint parallelism F-test")).unwrap();
+        assert!(f_fn.contains("P < 0.0001"), "expected P < 0.0001 floor in footnote, got: {f_fn}");
+        assert!(!f_fn.contains("P = 0.000"), "must not format tiny P as zero in footnote: {f_fn}");
+        assert!(!f_fn.to_ascii_lowercase().contains("significant departure"), "footnote must not emit binary significance verdict: {f_fn}");
     }
 }
