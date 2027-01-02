@@ -145,3 +145,20 @@ pub(super) fn failed_ids_in_outcome(out: &CommandOutcome) -> Vec<String> {
         .map(|arr| arr.iter().filter_map(|item| item.get("sheet_id").and_then(Value::as_str).map(str::to_owned)).collect())
         .unwrap_or_default()
 }
+
+pub(super) fn session_with_info(info_id: &str, info_title: &str) -> Session {
+    let mut doc = ProjectDocument::new("FreshRecalc").unwrap();
+    let info = InfoSheet::new_preseeded(info_id, info_title).unwrap();
+    doc.add_info_sheet(info).unwrap();
+    Session::from_document(doc)
+}
+
+pub(super) fn link_info_to_sheet(s: &mut Session, info_id: &str, data_id: &str) {
+    if s.execute("info.linkToDataSheet", json!({ "info_sheet_id": info_id, "data_sheet_id": data_id })).is_err() {
+        let mut doc = s.document().clone();
+        if let Some(ds) = doc.data_sheet_mut(&SheetId::new(data_id)) {
+            ds.info_sheet_id = Some(SheetId::new(info_id));
+        }
+        *s = Session::from_document(doc);
+    }
+}

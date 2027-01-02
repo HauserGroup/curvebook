@@ -1,7 +1,7 @@
 //! Dependent failure reporting across mutating commands (`CB-1850`) and stale *P*-value bracket
 //! warning coverage across every non-`UpToDate` result status (`CB-1739`).
 
-use super::{assert_matches_fresh_recalc, failed_ids_in_outcome};
+use super::{assert_matches_fresh_recalc, failed_ids_in_outcome, link_info_to_sheet, session_with_info};
 use crate::prelude::*;
 use curvebook_chart::compile_graph;
 
@@ -46,11 +46,10 @@ fn fresh_recalc_dependent_failures_reported_by_every_mutating_command() {
 
     // 2. info.setConstant (setting ScaleMax to 0.0 causes Normalize zero==hundred failure) & info.removeConstant.
     {
-        let mut s = Session::new();
-        ok_cmd(&mut s, "info.create", json!({ "sheet_id": "info-1", "title": "Meta" }));
+        let mut s = session_with_info("info-1", "Meta");
         ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-1", "name": "ScaleMax", "value": 100.0 }));
         ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-1", "kind": "Column", "rows": 3, "cols": 1 }));
-        ok_cmd(&mut s, "info.linkToDataSheet", json!({ "info_sheet_id": "info-1", "data_sheet_id": "ds-1" }));
+        link_info_to_sheet(&mut s, "info-1", "ds-1");
         for r in 0..3 {
             ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-1", "row": r, "col": 0, "value": (r + 1) as f64 * 10.0 }));
         }

@@ -2,17 +2,16 @@
 //! `selected_data_sets` switching, row-filter derived-formula isolation, and Monte Carlo
 //! target-deletion guards.
 
-use super::assert_matches_fresh_recalc;
+use super::{assert_matches_fresh_recalc, link_info_to_sheet, session_with_info};
 use crate::prelude::*;
 
 /// Build a rich multi-archetype, multi-hop DAG covering transforms, calculated variables,
 /// internal links, hooks (`InfoConstant`, `ResultScalar`, `ColumnTitleValue`, `FileConstant`),
 /// analyses across every recompute strategy, deterministic bootstrap/Monte Carlo, and graphs.
 fn build_multi_hop_session() -> Session {
-    let mut s = Session::new();
+    let mut s = session_with_info("info-1", "Assay Info");
 
     // Info sheet with constants driving transforms, formulas, and hooks.
-    ok_cmd(&mut s, "info.create", json!({ "sheet_id": "info-1", "title": "Assay Info" }));
     ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-1", "name": "ScaleMax", "value": 100.0 }));
     ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-1", "name": "Gain", "value": 2.0 }));
     ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-1", "name": "Tag", "value": "Run-A" }));
@@ -30,7 +29,7 @@ fn build_multi_hop_session() -> Session {
             ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-col", "row": r, "col": c, "value": v }));
         }
     }
-    ok_cmd(&mut s, "info.linkToDataSheet", json!({ "info_sheet_id": "info-1", "data_sheet_id": "ds-col" }));
+    link_info_to_sheet(&mut s, "info-1", "ds-col");
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-desc", "source_sheet_id": "ds-col", "kind": "descriptive" }));
     ok_cmd(
         &mut s,
@@ -85,7 +84,7 @@ fn build_multi_hop_session() -> Session {
     // 2. XY table -> Normalize (InfoConstant hook) -> LinearRegression + NonlinearRegression (hooked to ResultScalar + ColumnTitleValue) -> Graph.
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-xy", "title": "Dose", "kind": "Xy", "rows": 6, "cols": 2 }));
     ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-xy", "titles": ["10", "20"] }));
-    ok_cmd(&mut s, "info.linkToDataSheet", json!({ "info_sheet_id": "info-1", "data_sheet_id": "ds-xy" }));
+    link_info_to_sheet(&mut s, "info-1", "ds-xy");
     for r in 0..6 {
         let x = (r + 1) as f64;
         ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "ds-xy", "row": r, "value": x }));
@@ -124,7 +123,7 @@ fn build_multi_hop_session() -> Session {
     // 4. MultipleVariables table with calculated variable -> SelectAndTransform (row filter) -> LinearRegression.
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-mv", "title": "MV", "kind": "MultipleVariables", "rows": 6, "cols": 3 }));
     ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-mv", "titles": ["X", "Y", "Z"] }));
-    ok_cmd(&mut s, "info.linkToDataSheet", json!({ "info_sheet_id": "info-1", "data_sheet_id": "ds-mv" }));
+    link_info_to_sheet(&mut s, "info-1", "ds-mv");
     for r in 0..6 {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-mv", "row": r, "col": 0, "value": (r + 1) as f64 }));
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-mv", "row": r, "col": 2, "value": ((r + 1) * 10) as f64 }));
@@ -258,12 +257,24 @@ fn fresh_recalc_row_filter_preserves_derived_formula_column() {
             "source_sheet_id": "ds-mv",
             "kind": "select_and_transform",
             "filter_formula": "[Age] >= 25",
-            "target_archetype": "MultipleVariables"
+            "target_archetype": "MultipleVariables",
+            "derived_columns": [{ "title": "TripleScore", "formula": "=Score * 3" }]
         }),
     );
     let after_doubled: Vec<Option<f64>> =
         (0..6).map(|r| s.document().data_sheet(&SheetId::new("ds-mv")).unwrap().cell(CellCoord::new(r, 2, 0)).unwrap().active_number()).collect();
     assert_eq!(after_doubled, before_doubled, "row filter must not mutate source derived formula column");
+    // Also verify the derived column in the filtered result matches row-by-row Score * 3 (not shifted/mutated!).
+    let filt_ds = rs(&s, "res-filt").analyzable_data.as_ref().expect("filtered analyzable_data");
+    let filt_rows = filt_ds.archetype.row_count();
+    assert_eq!(filt_rows, 4, "expected 4 rows with Age >= 25");
+    for r in 0..filt_rows {
+        let score = filt_ds.cell(CellCoord::new(r, 1, 0)).unwrap().active_number().unwrap();
+        let doubled = filt_ds.cell(CellCoord::new(r, 2, 0)).unwrap().active_number().unwrap();
+        let tripled = filt_ds.cell(CellCoord::new(r, 3, 0)).unwrap().active_number().unwrap();
+        assert!((doubled - score * 2.0).abs() < 1e-9, "row {r} source formula col drifted: {doubled} vs {}", score * 2.0);
+        assert!((tripled - score * 3.0).abs() < 1e-9, "row {r} derived col drifted: {tripled} vs {}", score * 3.0);
+    }
     assert_matches_fresh_recalc(&s, "after select_and_transform row filter");
 
     // Mutate Score and verify both source formula column and filtered output match fresh recalc.
@@ -308,6 +319,31 @@ fn fresh_recalc_selected_data_sets_switch_recomputes_fresh() {
     // Switch back to [0, 1] (A -> B -> A).
     ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-corr", "selected_data_sets": [0, 1] }));
     assert_matches_fresh_recalc(&s, "MV correlation switched back [0,2] -> [0,1]");
+
+    // GeneralizedLinearModel (GaussianLinear): switch selected_data_sets from [0, 1] to [0, 2]
+    // (must update outcome/predictor or recompute, never keep old variable).
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-glm",
+            "source_sheet_id": "ds-mv",
+            "kind": { "GeneralizedLinearModel": { "family": "Linear", "response_column": 1, "predictor_columns": [0], "reference_levels": [], "compute_vif": false } },
+            "selected_data_sets": [0, 1]
+        }),
+    );
+    let glm_before = rs(&s, "res-glm").tabs.clone();
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-glm", "selected_data_sets": [0, 2] }));
+    assert_ne!(rs(&s, "res-glm").tabs, glm_before, "GLM selected_data_sets [0,1] -> [0,2] kept old variable results");
+    assert_matches_fresh_recalc(&s, "MV GLM switched [0,1] -> [0,2]");
+
+    // TwoGroupComparison (unpaired_t): switch selected_data_sets from [0, 1] to [0, 2].
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-t2", "source_sheet_id": "ds-col", "kind": "unpaired_t", "selected_data_sets": [0, 1] }));
+    let t_before = rs(&s, "res-t2").lookup_scalar("t", None).unwrap();
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-t2", "selected_data_sets": [0, 2] }));
+    let t_after = rs(&s, "res-t2").lookup_scalar("t", None).unwrap();
+    assert!((t_after - t_before).abs() > 1.0, "unpaired_t selected_data_sets [0,1] -> [0,2] kept old column");
+    assert_matches_fresh_recalc(&s, "unpaired_t switched [0,1] -> [0,2]");
 }
 
 #[test]
@@ -364,7 +400,44 @@ fn fresh_recalc_monte_carlo_target_deletion_does_not_retarget() {
         "MC referencing deleted res-a must fail cleanly, got {:?}",
         mc_after.status
     );
-    assert_matches_fresh_recalc(&s, "MC after deleting res-a");
+    // Also test a second MC whose tracked_scalar has explicit result_sheet_id pointing to `res-a`
+    // while `downstream_result_sheet_id` is `res-b` (deleting `res-a` must NOT retarget scalar to `res-b`!).
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-c", "source_sheet_id": "ds-1", "kind": "unpaired_t" }));
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-mc-cross",
+            "source_sheet_id": "ds-1",
+            "kind": {
+                "MonteCarloSimulation": {
+                    "iterations": 20,
+                    "seed": 124,
+                    "downstream_result_sheet_id": "res-b",
+                    "tracked_scalars": [
+                        { "result_sheet_id": "res-c", "parameter_key": "t", "data_set_index": null, "label": "t_stat" }
+                    ]
+                }
+            }
+        }),
+    );
+    ok_cmd(&mut s, "sheet.delete", json!({ "sheet_id": "res-c" }));
+    let mc_cross = rs(&s, "res-mc-cross");
+    if let AnalysisKind::MonteCarloSimulation(ref mc) = mc_cross.analysis.kind {
+        for ts in &mc.tracked_scalars {
+            assert_ne!(
+                ts.result_sheet_id.as_ref().map(SheetId::as_str),
+                None,
+                "deleting res-c must not clear tracked_scalar.result_sheet_id to None (which silently retargets to downstream res-b!)"
+            );
+        }
+    }
+    assert!(
+        matches!(mc_cross.status, ResultStatus::Failed { .. }),
+        "MC cross-sheet tracked scalar referencing deleted res-c must fail cleanly, got {:?}",
+        mc_cross.status
+    );
+    assert_matches_fresh_recalc(&s, "MC cross-sheet after deleting res-c");
 }
 
 #[test]
@@ -373,8 +446,7 @@ fn fresh_recalc_all_archetypes_and_analysis_families_aba_sweep() {
     // Xy transforms/nonlinear fits, MultipleVariables regression/PCA, Normality, Outliers,
     // FrequencyDistribution, ROC, and PowerAnalysis — verifying every incremental edit and
     // A -> B -> A fingerprint round-trip matches a fresh recalculation from scratch.
-    let mut s = Session::new();
-    ok_cmd(&mut s, "info.create", json!({ "sheet_id": "info-all", "title": "Sweep Info" }));
+    let mut s = session_with_info("info-all", "Sweep Info");
     ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-all", "name": "Effect", "value": 0.8 }));
 
     // 1. Grouped (2x2, 2 replicates) -> Two-way ANOVA + Multiple row t-tests.

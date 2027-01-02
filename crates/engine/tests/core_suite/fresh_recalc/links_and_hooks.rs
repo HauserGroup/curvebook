@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::{assert_matches_fresh_recalc, scene_texts};
+use super::{assert_matches_fresh_recalc, link_info_to_sheet, scene_texts, session_with_info};
 use crate::prelude::*;
 use curvebook_chart::compile_graph;
 use curvebook_format::zip::ZipWriter;
@@ -63,13 +63,9 @@ fn build_xlsx_bytes(sheets: &[(&str, Rows<'_>)], table: Option<(usize, &str)>) -
 }
 
 #[test]
-fn fresh_recalc_xlsx_unchanged_refresh_is_noop_across_archetypes_and_options() {
-    // Covers CB-1429 (X/time shifted into Y), CB-1430 (headerRowCount="0"), CB-1431 (row_match),
-    // and CB-1533 (header_rows: 0).
+fn fresh_recalc_xlsx_unchanged_refresh_is_noop_across_archetypes() {
+    // Covers CB-1429 (X/time shifted into Y on refresh across archetypes).
     let plain: Rows<'_> = &[&["A", "B", "C"], &["1", "10", "100"], &["2", "20", "200"], &["3", "30", "300"]];
-    let titled: Rows<'_> = &[&["Id", "Grp", "V"], &["r1", "x", "10"], &["r2", "y", "20"], &["r3", "x", "30"]];
-
-    // 1. All 8 archetypes plain + titled.
     for kind in ["Xy", "Column", "Grouped", "Contingency", "Survival", "PartsOfWhole", "MultipleVariables", "Nested"] {
         let ws = TempWorkspace::new(&format!("fr-noop-{kind}"));
         let path = ws.workdir.join("book.xlsx");
@@ -82,8 +78,12 @@ fn fresh_recalc_xlsx_unchanged_refresh_is_noop_across_archetypes_and_options() {
         assert_eq!(s.document().data_sheet(&sid).unwrap().archetype, before, "unchanged {kind} link mutated on refresh");
         assert!(ref_out.warnings.is_empty(), "unchanged {kind} link emitted warnings: {:?}", ref_out.warnings);
     }
+}
 
-    // 2. headerRowCount="0" structured table (CB-1430).
+#[test]
+fn fresh_recalc_xlsx_headerless_table_and_header_rows_zero_noop() {
+    // Covers CB-1430 (headerRowCount="0") and CB-1533 (header_rows: 0).
+    let plain: Rows<'_> = &[&["A", "B", "C"], &["1", "10", "100"], &["2", "20", "200"], &["3", "30", "300"]];
     {
         let ws = TempWorkspace::new("fr-hdr0-tbl");
         let path = ws.workdir.join("book.xlsx");
@@ -99,8 +99,6 @@ fn fresh_recalc_xlsx_unchanged_refresh_is_noop_across_archetypes_and_options() {
         ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
         assert_eq!(s.document().data_sheet(&sid).unwrap().archetype, before, "headerRowCount=0 link drifted on refresh");
     }
-
-    // 3. header_rows: 0 (CB-1533).
     {
         let ws = TempWorkspace::new("fr-hdr-rows-0");
         let path = ws.workdir.join("book.xlsx");
@@ -116,29 +114,31 @@ fn fresh_recalc_xlsx_unchanged_refresh_is_noop_across_archetypes_and_options() {
         ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
         assert_eq!(s.document().data_sheet(&sid).unwrap().archetype, before, "header_rows=0 link drifted on refresh");
     }
+}
 
-    // 4. row_match with has_row_titles: true (CB-1431).
-    {
-        let ws = TempWorkspace::new("fr-row-match");
-        let path = ws.workdir.join("book.xlsx");
-        fs::write(&path, build_xlsx_bytes(&[("S", titled)], None)).unwrap();
-        let mut s = Session::new().with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
-        let out = ok_cmd(
-            &mut s,
-            "table.importXlsx",
-            json!({
-                "path": path.display().to_string(),
-                "link": true,
-                "archetype": "Column",
-                "has_row_titles": true,
-                "row_match": { "column": 1, "equals": "x" }
-            }),
-        );
-        let sid = SheetId::new(out.payload["imported_sheet_ids"][0].as_str().unwrap());
-        let before = s.document().data_sheet(&sid).unwrap().archetype.clone();
-        ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
-        assert_eq!(s.document().data_sheet(&sid).unwrap().archetype, before, "row_match link drifted on refresh");
-    }
+#[test]
+fn fresh_recalc_xlsx_row_match_with_row_titles_noop() {
+    // Covers CB-1431 (row_match with has_row_titles: true empties table on refresh).
+    let titled: Rows<'_> = &[&["Id", "Grp", "V"], &["r1", "x", "10"], &["r2", "y", "20"], &["r3", "x", "30"]];
+    let ws = TempWorkspace::new("fr-row-match");
+    let path = ws.workdir.join("book.xlsx");
+    fs::write(&path, build_xlsx_bytes(&[("S", titled)], None)).unwrap();
+    let mut s = Session::new().with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
+    let out = ok_cmd(
+        &mut s,
+        "table.importXlsx",
+        json!({
+            "path": path.display().to_string(),
+            "link": true,
+            "archetype": "Column",
+            "has_row_titles": true,
+            "row_match": { "column": 1, "equals": "x" }
+        }),
+    );
+    let sid = SheetId::new(out.payload["imported_sheet_ids"][0].as_str().unwrap());
+    let before = s.document().data_sheet(&sid).unwrap().archetype.clone();
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(s.document().data_sheet(&sid).unwrap().archetype, before, "row_match link drifted on refresh");
 }
 
 #[test]
@@ -217,14 +217,13 @@ fn fresh_recalc_xlsx_and_csv_link_mutation_propagates_and_isolates_unreadable() 
 fn fresh_recalc_file_and_info_hooks_resolve_and_update() {
     // Covers CB-1436 (`{{file:...}}` hooks unresolved) and reactive updates when project metadata
     // or sheet counts change (including `HookSource::FileConstant` in analyses).
-    let mut s = Session::new();
-    ok_cmd(&mut s, "info.create", json!({ "sheet_id": "info-1", "title": "Meta" }));
+    let mut s = session_with_info("info-1", "Meta");
     ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": "info-1", "name": "Lab", "value": "Hauser" }));
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-1", "title": "Primary", "kind": "Column", "rows": 3, "cols": 1 }));
     for r in 0..3 {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-1", "row": r, "col": 0, "value": (r + 1) as f64 * 10.0 }));
     }
-    ok_cmd(&mut s, "info.linkToDataSheet", json!({ "info_sheet_id": "info-1", "data_sheet_id": "ds-1" }));
+    link_info_to_sheet(&mut s, "info-1", "ds-1");
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-1", "title": "Figure 1", "data_sheet_id": "ds-1" }));
     ok_cmd(
         &mut s,

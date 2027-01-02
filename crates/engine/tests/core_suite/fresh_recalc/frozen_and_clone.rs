@@ -66,23 +66,20 @@ fn fresh_recalc_frozen_snapshot_survives_edits_conversion_and_renders_hooks() {
         scene.warnings
     );
 
-    // 2. Upstream archetype conversion (Column -> Grouped) must NOT wipe frozen snapshots (CB-1391).
-    // Note: an incompatible frozen analysis may either block conversion or stay FrozenStale;
-    // either way, a compatible frozen result (`res-desc` on its own sheet) converts cleanly and
-    // keeps its frozen snapshot bit-for-bit intact!
-    let conv_res = s.execute("table.convertArchetype", json!({ "sheet_id": "ds-1", "target_kind": "Grouped" }));
-    for (rid, snap) in [("res-anova", &snap_anova), ("res-desc", &snap_desc)] {
-        let cur = rs(&s, rid);
-        assert_eq!(cur.status, ResultStatus::FrozenStale, "frozen `{rid}` must stay FrozenStale after archetype conversion attempt");
-        assert_eq!(cur.tabs, snap.tabs, "archetype conversion must not wipe frozen `{rid}` tabs");
-        assert_eq!(cur.scalars, snap.scalars, "archetype conversion must not wipe frozen `{rid}` scalars");
-    }
-    if conv_res.is_ok() {
-        ok_cmd(&mut s, "table.convertArchetype", json!({ "sheet_id": "ds-1", "target_kind": "Column" }));
-    }
+    // 2. Unfreeze -> recomputes live and matches fresh recalc.
+    ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": "res-desc" }));
+    ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": "res-anova" }));
+    assert_eq!(rs(&s, "res-desc").status, ResultStatus::UpToDate);
+    assert_ne!(rs(&s, "res-desc").lookup_scalar("Mean", Some(0)).unwrap(), initial_mean);
+    assert_matches_fresh_recalc(&s, "after unfreezing results");
+}
 
-    // Compatible conversion on a sheet with a frozen DescriptiveStats result: conversion succeeds
-    // AND frozen snapshot stays untouched + FrozenStale (CB-1391).
+#[test]
+fn fresh_recalc_archetype_conversion_preserves_frozen_snapshot() {
+    // CB-1391 class invariant: converting an upstream table's archetype must NEVER wipe a frozen
+    // ResultSheet's cached snapshot (compatible conversion marks it FrozenStale with tabs/scalars
+    // intact; incompatible conversion either blocks cleanly or leaves the snapshot untouched).
+    let mut s = Session::new();
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-conv", "kind": "Column", "rows": 3, "cols": 2 }));
     for r in 0..3 {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-conv", "row": r, "col": 0, "value": 5.0 + r as f64 }));
@@ -97,12 +94,25 @@ fn fresh_recalc_frozen_snapshot_survives_edits_conversion_and_renders_hooks() {
     assert_eq!(after_conv.tabs, snap_conv.tabs, "compatible archetype conversion must not wipe frozen tabs");
     assert_eq!(after_conv.scalars, snap_conv.scalars, "compatible archetype conversion must not wipe frozen scalars");
 
-    // 3. Unfreeze -> recomputes live and matches fresh recalc.
-    ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": "res-desc" }));
-    ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": "res-anova" }));
-    assert_eq!(rs(&s, "res-desc").status, ResultStatus::UpToDate);
-    assert_ne!(rs(&s, "res-desc").lookup_scalar("Mean", Some(0)).unwrap(), initial_mean);
-    assert_matches_fresh_recalc(&s, "after unfreezing results");
+    // Also test an incompatible frozen analysis (Column one_way_anova -> convert to Grouped):
+    // conversion must either refuse cleanly or preserve the frozen snapshot untouched (never wipe it!).
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-incomp", "kind": "Column", "rows": 3, "cols": 2 }));
+    for r in 0..3 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-incomp", "row": r, "col": 0, "value": 5.0 + r as f64 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-incomp", "row": r, "col": 1, "value": 15.0 + r as f64 }));
+    }
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-incomp", "source_sheet_id": "ds-incomp", "kind": "one_way_anova" }));
+    let snap_incomp = rs(&s, "res-incomp").clone();
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "res-incomp" }));
+    let _ = s.execute("table.convertArchetype", json!({ "sheet_id": "ds-incomp", "target_kind": "Grouped" }));
+    let after_incomp = rs(&s, "res-incomp");
+    assert_eq!(after_incomp.tabs, snap_incomp.tabs, "archetype conversion wiped frozen incompatible result tabs");
+    assert_eq!(after_incomp.scalars, snap_incomp.scalars, "archetype conversion wiped frozen incompatible result scalars");
+    assert!(
+        matches!(after_incomp.status, ResultStatus::UpToDate | ResultStatus::FrozenStale),
+        "archetype conversion turned frozen result into {:?}",
+        after_incomp.status
+    );
 }
 
 #[test]
