@@ -921,6 +921,7 @@ impl SurvivalStatusCode {
 /// reopen verbatim without mutation. When a slot here is `Some`, it supersedes the corresponding
 /// legacy numeric field.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SurvivalStatusCodes {
     /// Typed event status code override (`None` falls back to `event_code` or `1.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

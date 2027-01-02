@@ -110,6 +110,24 @@ pub(super) fn validate_contradictory_params(kind: &AnalysisKind, map: &Map<Strin
             if has_non_null(map, "mv_group_column") && has_non_null(map, "mv_group_columns") {
                 return reject_pair("mv_group_column", "mv_group_columns", "single vs multi-column group selectors");
             }
+            if let Some(sc) = map.get("status_codes").and_then(Value::as_object) {
+                if has_non_null(sc, "event") && has_non_null(map, "event_code") {
+                    return reject_pair("status_codes.event", "event_code", "typed status_codes.event conflicts with legacy event_code");
+                }
+                if has_non_null(sc, "censored") && has_non_null(map, "censored_code") {
+                    return reject_pair("status_codes.censored", "censored_code", "typed status_codes.censored conflicts with legacy censored_code");
+                }
+            }
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => {
+            if let Some(sc) = map.get("status_codes").and_then(Value::as_object) {
+                if has_non_null(sc, "event") && has_non_null(map, "event_code") {
+                    return reject_pair("status_codes.event", "event_code", "typed status_codes.event conflicts with legacy event_code");
+                }
+                if has_non_null(sc, "censored") && has_non_null(map, "censored_code") {
+                    return reject_pair("status_codes.censored", "censored_code", "typed status_codes.censored conflicts with legacy censored_code");
+                }
+            }
         }
         AnalysisKind::FitSplineLowess(_) => {
             if has_non_null(map, "smoothing_knots") && has_non_null(map, "smoothing_df") {

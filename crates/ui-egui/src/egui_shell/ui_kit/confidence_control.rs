@@ -90,8 +90,10 @@ pub(in crate::egui_shell) fn render_confidence_level_control(
     form.ui.horizontal(|row| {
         row.label(egui::RichText::new("Custom level (%)").size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
         let edit_w = 88.0;
+        let dec = spec.decimal_separator;
+        let hint = format!("0{dec}01\u{2013}99{dec}99");
         let resp = super::input_border_scope(row, tokens, |ui| {
-            ui.add(super::singleline_text_edit(&mut draft.raw).id(input_id).desired_width(edit_w).hint_text("0.01\u{2013}99.99"))
+            ui.add(super::singleline_text_edit(&mut draft.raw).id(input_id).desired_width(edit_w).hint_text(hint))
         });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, String::from("Custom confidence level (%)")));
         if resp.changed() {

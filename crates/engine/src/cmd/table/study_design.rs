@@ -9,6 +9,36 @@ use crate::cmd::Ctx;
 use crate::cmd::helpers::{parse_sheet_id, require_unfrozen_data_sheet_mut};
 use crate::{CommandOutcome, EngineError};
 
+fn inline_sheet_id_refs(val: &mut serde_json::Value) {
+    if let Some(obj) = val.as_object_mut() {
+        if obj.get("$ref").and_then(|v| v.as_str()) == Some("#/$defs/SheetId") {
+            obj.clear();
+            obj.insert(String::from("type"), json!("string"));
+            obj.insert(String::from("minLength"), json!(1));
+            return;
+        }
+        for child in obj.values_mut() {
+            inline_sheet_id_refs(child);
+        }
+    } else if let Some(arr) = val.as_array_mut() {
+        for item in arr {
+            inline_sheet_id_refs(item);
+        }
+    }
+}
+
+fn study_declaration_param_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut inner = serde_json::to_value(curvebook_doc::study_design::study_declaration_schema()).unwrap_or_else(|_| json!({ "type": "object" }));
+    inline_sheet_id_refs(&mut inner);
+    let val = json!({
+        "anyOf": [
+            inner,
+            { "type": "null" }
+        ]
+    });
+    serde_json::from_value(val).unwrap_or_else(|_| schemars::json_schema!({ "type": ["object", "null"] }))
+}
+
 /// Parameters for `table.setStudyDesign` (`R38.7`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -18,7 +48,7 @@ pub struct SetStudyDesignParams {
     pub sheet_id: String,
     /// Reusable study-role and quantity declaration (`null` clears the declaration).
     #[serde(default)]
-    #[schemars(with = "Option<serde_json::Value>")]
+    #[schemars(schema_with = "study_declaration_param_schema")]
     pub study_design: Option<StudyDeclaration>,
 }
 

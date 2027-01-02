@@ -15,7 +15,7 @@ use crate::i18n::{tr, tr_template};
 use crate::inspect::ZLayer;
 
 use super::TrailingStudioContext;
-use super::helpers::{StudioButtonSpec, studio_disclosure_button_with_tooltip, studio_full_button, studio_two_col_row};
+use super::helpers::{StudioButtonSpec, effective_disabled_reason, studio_disclosure_button_with_tooltip, studio_full_button, studio_two_col_row};
 
 /// Persistent UI state for the optional Study Design section (transient draft only, never persisted).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -180,7 +180,8 @@ pub(super) fn render_study_design_section(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
-    let disabled_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen"));
+    let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen"));
+    let disabled_reason = effective_disabled_reason(ctx_in.enabled, frozen_reason, locale);
     sd_state.sync_from_sheet(ds, mutation_seq);
 
     let saved = ds.study_design.as_ref();
@@ -268,6 +269,9 @@ pub(super) fn render_study_design_section(
                         .interactive(editable),
                 )
             });
+            if let Some(reason) = disabled_reason {
+                let _ = ui_kit::show_tooltip(&q_resp, tokens, ui_kit::TooltipSpec::new("Quantity label").with_disabled_reason(reason));
+            }
             FormCtx::workspace(ui, tokens, meta).record_visible(
                 &q_resp,
                 FrameInspectEntryInput::new("inspector.study_design.quantity_label", "textbox", "Quantity label")
@@ -288,6 +292,9 @@ pub(super) fn render_study_design_section(
                         .interactive(editable),
                 )
             });
+            if let Some(reason) = disabled_reason {
+                let _ = ui_kit::show_tooltip(&u_resp, tokens, ui_kit::TooltipSpec::new("Units").with_disabled_reason(reason));
+            }
             FormCtx::workspace(ui, tokens, meta).record_visible(
                 &u_resp,
                 FrameInspectEntryInput::new("inspector.study_design.units", "textbox", "Units")
@@ -327,7 +334,6 @@ pub(super) fn render_study_design_section(
                     "Saves study facts for new analyses only without rewriting existing analyses.",
                     can_apply,
                 )
-                .with_primary(true)
                 .with_command_id(Some("table.setStudyDesign"))
                 .with_disabled_reason(apply_disabled_reason),
             ) {

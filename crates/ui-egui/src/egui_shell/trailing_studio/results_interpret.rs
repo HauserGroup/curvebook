@@ -10,10 +10,10 @@ use crate::dialogs_canvas::{AssumptionDiagnosticBanner, sanitize_diagnostics_onl
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::ui_kit::{
-    InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, UnderlineTabSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip,
+    self, InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, UnderlineTabSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip,
     underline_tab_bar_with_enabled,
 };
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 
@@ -647,7 +647,17 @@ fn render_producer_provenance_section(
             let adv_hdr = row.add(egui::Label::new(egui::RichText::new(&headline).size(small).strong().color(color)).wrap());
             let wid = format!("inspector.results.provenance_advisory.{idx}");
             record_prov_text(row, meta, &adv_hdr, &wid, &headline);
-            if row.small_button("Dismiss").clicked() {
+            let dismiss_wid = format!("inspector.results.provenance_dismiss.{idx}");
+            let modal_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, tokens.locale);
+            let dismiss_resp = row.add_enabled(ctx_in.enabled, ui_kit::egui_button(row, "Dismiss", ui_kit::ButtonRole::Secondary, false));
+            if let Some(reason) = modal_disabled_reason {
+                let _ = show_tooltip(&dismiss_resp, tokens, TooltipSpec::new("Dismiss").with_disabled_reason(reason));
+            }
+            FormCtx::workspace(row, tokens, meta).record_visible(
+                &dismiss_resp,
+                FrameInspectEntryInput::new(&dismiss_wid, "button", "Dismiss").enabled(ctx_in.enabled).disabled_reason(modal_disabled_reason),
+            );
+            if ctx_in.enabled && dismiss_resp.clicked() {
                 row.data_mut(|d| d.insert_temp(dismiss_id, true));
             }
         });
