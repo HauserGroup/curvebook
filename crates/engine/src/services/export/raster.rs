@@ -2,7 +2,6 @@
 
 use std::sync::atomic::AtomicBool;
 
-use curvebook_chart::ChartWarning;
 use curvebook_chart::scene::preflight_check_scene_for_raster;
 use curvebook_doc::{ErrorCode, ProjectDocument};
 use curvebook_render::{
@@ -17,8 +16,8 @@ use crate::EngineError;
 
 use super::{
     EmfSheetKind, ExportSceneOptions, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_emf_transparency_warning,
-    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_options,
-    resolve_strict_raster_target, resolve_visual_scene_with_options,
+    append_fallback_warnings, append_preflight_warnings, append_strict_preflight_warnings, check_cancelled,
+    compile_visual_scene_for_export_with_options, resolve_strict_raster_target, resolve_visual_scene_with_options,
 };
 
 pub(super) enum RasterCodec {
@@ -48,8 +47,8 @@ pub(super) fn export_raster_artifact(
 ) -> Result<ExportedArtifact, EngineError> {
     let (id, scene) = resolve_visual_scene_with_options(doc, target, typography, &params.scene_opts)?;
     check_cancelled(cancelled, context)?;
-    let spec = match params.sizing {
-        RasterSizingPolicy::StrictLimits => resolve_strict_raster_target(&scene, params.width_px, params.height_px, params.dpi)?,
+    let (spec, capped_warning) = match params.sizing {
+        RasterSizingPolicy::StrictLimits => (resolve_strict_raster_target(&scene, params.width_px, params.height_px, params.dpi)?, None),
         RasterSizingPolicy::CapToLimits { default_dpi } => {
             if params.width_px == Some(0) || params.height_px == Some(0) {
                 return Err(EngineError::with_code(ErrorCode::BadInput, "raster width and height must be greater than 0")
@@ -59,7 +58,20 @@ pub(super) fn export_raster_artifact(
             if eff_dpi == 0 {
                 return Err(EngineError::with_code(ErrorCode::BadInput, "`dpi` must be greater than 0").with_details(json!({ "pointer": "/dpi" })));
             }
-            RenderTargetSpec::from_scene_capped(&scene, params.width_px, params.height_px, eff_dpi)
+            let capped_spec = RenderTargetSpec::from_scene_capped(&scene, params.width_px, params.height_px, eff_dpi);
+            let was_capped = params.width_px.is_some_and(|w| capped_spec.width_px < w)
+                || params.height_px.is_some_and(|h| capped_spec.height_px < h)
+                || capped_spec.dpi < eff_dpi;
+            let warn = was_capped.then(|| {
+                curvebook_chart::ChartWarning::new(
+                    "raster_dimensions_capped",
+                    format!(
+                        "requested raster size was capped to {}x{} px at {} DPI to stay within export pixel limits",
+                        capped_spec.width_px, capped_spec.height_px, capped_spec.dpi
+                    ),
+                )
+            });
+            (capped_spec, warn)
         }
     };
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
@@ -79,11 +91,10 @@ pub(super) fn export_raster_artifact(
         RasterCodec::Jpg { quality } => encode_jpeg(&raster, quality, params.grayscale)?,
     };
     let mut warnings = scene.warnings.clone();
-    for issue in preflight_check_scene_for_raster(&scene, typography, spec.width_px, spec.height_px, spec.dpi) {
-        if !warnings.iter().any(|w| w.code == issue.code) {
-            warnings.push(ChartWarning::new(issue.code, issue.message));
-        }
+    if let Some(w) = capped_warning {
+        warnings.push(w);
     }
+    append_preflight_warnings(&mut warnings, preflight_check_scene_for_raster(&scene, typography, spec.width_px, spec.height_px, spec.dpi));
     append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),

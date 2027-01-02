@@ -7,9 +7,9 @@ use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus
 use curvebook_engine::EngineError;
 use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{
-    self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec, ExportTarget,
-    RasterSizingPolicy, export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning,
-    has_unpacked_dir_suffix, resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
+    self, DocumentExportFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
+    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
+    resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
@@ -824,7 +824,7 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     };
     let mut spec = ExportOptionsSpec::new(doc_format);
     spec.pretty = req.pretty;
-    spec.dpi = Some(req.dpi.unwrap_or(DEFAULT_EXPORT_DPI));
+    spec.dpi = req.dpi;
     spec.sizing = RasterSizingPolicy::StrictLimits;
     spec.transparent_bg = req.advanced.transparent_bg;
     spec.grayscale = req.advanced.grayscale;

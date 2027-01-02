@@ -81,12 +81,14 @@ pub fn export_result_tab_csv_with_neutralization(tab: &ResultTab, opts: &CsvOpti
     let col_count = usize::from(include_row_labels).saturating_add(tab.column_headers.len());
     let mut writer = CsvStreamWriter::with_estimated_cells(tab.rows.len(), col_count, opts, neutralize_formulas);
 
-    writer.start_row();
-    if include_row_labels {
-        writer.write_field("Row", false);
-    }
-    for header in &tab.column_headers {
-        writer.write_neutralized_field(header);
+    if opts.include_column_titles {
+        writer.start_row();
+        if include_row_labels {
+            writer.write_field("Row", false);
+        }
+        for header in &tab.column_headers {
+            writer.write_neutralized_field(header);
+        }
     }
 
     for (r_idx, row) in tab.rows.iter().enumerate() {
@@ -158,9 +160,11 @@ pub fn export_result_sheet_tidy_csv_with_neutralization(sheet: &ResultSheet, opt
         .saturating_add(sheet.checklist.len());
 
     let mut writer = CsvStreamWriter::with_estimated_cells(est_rows, TIDY_HEADERS.len(), opts, neutralize_formulas);
-    writer.start_row();
-    for header in TIDY_HEADERS {
-        writer.write_field(header, false);
+    if opts.include_column_titles {
+        writer.start_row();
+        for header in TIDY_HEADERS {
+            writer.write_field(header, false);
+        }
     }
 
     let res_id = neutralize_csv_formula_cow(sheet.id.as_str(), neutralize_formulas);

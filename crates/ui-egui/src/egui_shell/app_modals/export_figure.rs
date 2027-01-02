@@ -501,8 +501,18 @@ pub(crate) fn collect_export_preflight_issues(
         let Some(scene) = recompiled.or_else(|| crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas")) else {
             continue;
         };
-        let issues: Vec<PreflightIssue> =
-            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, typography, *width_px, *height_px, dpi) };
+        let issues = if is_vector {
+            preflight_check_scene(&scene)
+        } else {
+            // The crop export fixes the width and derives the height from the cropped scene.
+            let export_height = (!ef.crop_to_content).then_some(*height_px);
+            match curvebook_engine::services::resolve_strict_raster_target(&scene, Some(*width_px), export_height, Some(dpi)) {
+                Ok(target) => preflight_check_scene_for_raster(&scene, typography, target.width_px, target.height_px, target.dpi),
+                Err(err) => {
+                    vec![PreflightIssue { code: err.code.as_str().to_owned(), severity: String::from("error"), message: err.message().to_owned() }]
+                }
+            }
+        };
         for issue in issues {
             if issue.severity.eq_ignore_ascii_case("info") {
                 continue;

@@ -815,3 +815,59 @@ fn cross_surface_inapplicable_and_duplicate_option_refusals() -> TestResult {
     assert_eq!(bench_out["ok"], json!(true));
     Ok(())
 }
+
+#[test]
+fn width_only_raster_export_infers_print_resolution_on_each_frontend() -> TestResult {
+    use curvebook_doc::{LayoutSheet, LayoutSpec, PageOrientation, PhysicalUnit};
+
+    let dir = TempDir::new("raster-print-resolution")?;
+    let wd = CliHarness::path_str(dir.path())?;
+    let source = dir.child("source.curvebook");
+    let mut doc = ProjectDocument::default();
+    let spec =
+        LayoutSpec { width: 288.0, height: 144.0, unit: PhysicalUnit::Points, orientation: PageOrientation::Landscape, ..LayoutSpec::default() };
+    let layout = LayoutSheet::new("paper", "Paper", spec).map_err(|err| err.to_string())?;
+    doc.add_layout_sheet(layout).map_err(|err| err.to_string())?;
+    save_project_file(&source, &doc).map_err(|err| err.to_string())?;
+
+    let engine_out = dir.child("engine.png");
+    Session::from_document(doc)
+        .execute("export.png", json!({ "sheet_id": "paper", "width_px": 360, "path": engine_out }))
+        .map_err(|err| err.to_string())?;
+    CliHarness::run_ok_json(&[
+        "export",
+        CliHarness::path_str(&source)?,
+        CliHarness::path_str(&dir.child("cli.png"))?,
+        "--sheet",
+        "paper",
+        "--width-px",
+        "360",
+        "--json",
+    ])?;
+
+    let manifest = json!({
+        "schema": BATCH_SCHEMA_V1,
+        "project": "source.curvebook",
+        "exports": [{ "out": "batch.png", "sheet": "paper", "width_px": 360 }]
+    });
+    let batch = dir.child("batch.json");
+    fs::write(&batch, manifest.to_string()).map_err(|err| err.to_string())?;
+    CliHarness::run_ok_json(&["batch", CliHarness::path_str(&batch)?, "--workdir", wd, "--json"])?;
+
+    let mut state = McpServerState::with_workdir(dir.path()).map_err(|err| err.to_string())?;
+    mcp_ok(&mut state, "open_file", json!({ "path": "source.curvebook" }))?;
+    mcp_ok(&mut state, "export_file", json!({ "format": "png", "sheet_id": "paper", "width_px": 360, "output_path": "mcp.png" }))?;
+
+    let mut densities = BTreeMap::new();
+    for file in ["engine.png", "cli.png", "batch.png", "mcp.png"] {
+        let bytes = fs::read(dir.child(file)).map_err(|err| err.to_string())?;
+        assert_eq!(png_dimensions(&bytes)?, (360, 180), "{file}");
+        let chunk = bytes.windows(17).find(|chunk| chunk.starts_with(b"\x00\x00\x00\x09pHYs")).ok_or("missing PNG pHYs")?;
+        let x = u32::from_be_bytes(chunk[8..12].try_into().map_err(|_| "invalid X density")?);
+        let y = u32::from_be_bytes(chunk[12..16].try_into().map_err(|_| "invalid Y density")?);
+        densities.insert(file, (x, y, chunk[16]));
+    }
+    let expected = (90.0_f64 / 0.0254).round() as u32;
+    assert!(densities.values().all(|&density| density == (expected, expected, 1)), "90 DPI expected for a 4-inch canvas: {densities:?}");
+    Ok(())
+}

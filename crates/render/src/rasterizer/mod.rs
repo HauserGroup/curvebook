@@ -124,17 +124,20 @@ fn cap_explicit_pixel_dims(w: u32, h: u32) -> (u32, u32) {
     (cw, ch)
 }
 
-fn scale_to_effective_dpi(scale: f64, fallback_dpi: u16) -> u16 {
-    if fallback_dpi == 0 || !scale.is_finite() || scale <= 0.0 {
-        fallback_dpi
-    } else {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-        rounded
-    }
-}
-
 impl RenderTargetSpec {
+    /// Convert a uniform pixel-per-point scale to a whole-number physical DPI.
+    /// Falls back to `fallback_dpi` when the scale is invalid.
+    #[must_use]
+    pub fn dpi_for_scale(scale: f64, fallback_dpi: u16) -> u16 {
+        if fallback_dpi == 0 || !scale.is_finite() || scale <= 0.0 {
+            fallback_dpi
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
+            rounded
+        }
+    }
+
     /// Compute the effective physical DPI for a `(width_px x height_px)` raster of `scene`
     /// (falling back to `fallback_dpi` when aspect ratios diverge or scene bounds are invalid;
     /// shared by strict and capped target resolution, `CB-1788`).
@@ -152,7 +155,7 @@ impl RenderTargetSpec {
         }
         let sx = f64::from(width_px) / scene.width_pt;
         let sy = f64::from(height_px) / scene.height_pt;
-        if (sx - sy).abs() <= 1e-3 * sx.max(sy) { scale_to_effective_dpi(0.5 * (sx + sy), fallback_dpi) } else { fallback_dpi }
+        if (sx - sy).abs() <= 1e-3 * sx.max(sy) { Self::dpi_for_scale(0.5 * (sx + sy), fallback_dpi) } else { fallback_dpi }
     }
 
     /// Resolve strict raster dimensions from scene point size, optional pixel overrides, and
@@ -207,7 +210,7 @@ impl RenderTargetSpec {
                 }
                 let raw_scale = f64::from(w) / scene.width_pt;
                 let (cw, ch) = check_pair(f64::from(w), (scene.height_pt * raw_scale).round())?;
-                let eff_dpi = dpi.unwrap_or_else(|| scale_to_effective_dpi(raw_scale, base_dpi));
+                let eff_dpi = dpi.unwrap_or_else(|| Self::dpi_for_scale(raw_scale, base_dpi));
                 (cw, ch, eff_dpi)
             }
             (None, Some(h)) => {
@@ -216,7 +219,7 @@ impl RenderTargetSpec {
                 }
                 let raw_scale = f64::from(h) / scene.height_pt;
                 let (cw, ch) = check_pair((scene.width_pt * raw_scale).round(), f64::from(h))?;
-                let eff_dpi = dpi.unwrap_or_else(|| scale_to_effective_dpi(raw_scale, base_dpi));
+                let eff_dpi = dpi.unwrap_or_else(|| Self::dpi_for_scale(raw_scale, base_dpi));
                 (cw, ch, eff_dpi)
             }
             (None, None) => {
@@ -269,7 +272,7 @@ impl RenderTargetSpec {
         #[allow(clippy::cast_precision_loss)]
         let max_area_scale = (MAX_RASTER_PIXELS as f64 / (w_pt * h_pt)).sqrt();
         let max_scale = (max_dim / w_pt).min(max_dim / h_pt).min(max_area_scale);
-        let to_eff_dpi = |scale: f64| scale_to_effective_dpi(scale, dpi);
+        let to_eff_dpi = |scale: f64| Self::dpi_for_scale(scale, dpi);
 
         match (requested_width_px, requested_height_px) {
             (Some(w), Some(h)) => {

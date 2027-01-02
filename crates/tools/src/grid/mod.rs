@@ -1403,9 +1403,9 @@ mod tests {
         let mut quoted = Cell::text("a\"b\nc");
         quoted.excluded = true;
         let tok = format_cell_tsv_token(&quoted, '.');
-        assert_eq!(tok, "\"a\"\"b\nc*\"");
+        assert_eq!(tok, "\"[excluded]:a\"\"b\nc\"");
         let tsv = format_grid_tsv(&[vec![quoted]], '.');
-        assert_eq!(tsv, "\"a\"\"b\nc*\"");
+        assert_eq!(tsv, "\"[excluded]:a\"\"b\nc\"");
         let mut tool = GridToolState::default();
         let intent = tool.emit_paste_intent(&SheetId::new("d1"), &tsv, false, true).expect("valid quoted multiline TSV");
         assert_eq!(intent.command_id, "table.paste");
