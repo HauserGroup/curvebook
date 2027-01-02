@@ -1,7 +1,7 @@
 # 2027-01-02 · general-findings
 
-**Now:** paused at the maintainer's request during step 4 of 6 · updated 16:37 · deadline 19:03
-**So far:** 50 confirmed (CB-2119 to CB-2168), 38 fixed, 12 open (4 of them have a change in place without a test of its own)
+**Now:** complete (step 6 of 6) · updated 18:10 · deadline 19:03
+**So far:** 50 confirmed (CB-2119 to CB-2168), 42 fixed, 8 open (decisions for maintainer)
 **Decisions for you:** CB-2146 (LogTau), CB-2147 (near-exact rule), CB-2149 (bulk discard), CB-2165 (name the SD bars), CB-2166 (excluded codes), CB-2167 (removed columns), CB-2168 (cap the Word table)
 
 Special class, set by the maintainer: general findings of bugs, hardening, performance and simplification (the four passes in [ledger.md](../ledger.md)), with priority on code added or changed in `v0.5.0..HEAD`. Findings get `CB-` numbers and full entries in the ledger, as the maintainer asked, instead of `F` numbers here.
@@ -34,6 +34,12 @@ This class has no single rule, so it has no single guard and no old commit to pr
 - 16:33 Two changes contradicted existing tests and were taken back: CB-2165 and CB-2166.
 - 16:36 CB-2160 fixed; its test fails on the old code. CB-2161 to CB-2164 have a change in place but no test yet. Suites: engine 237 + 907, chart 46 + 396 + 3, chart-core 145, doc 143 + 121, format-core 84, methods-report 45, render 52 + 37, svg 27 + 37, 0 failed.
 - 16:37 Paused. Not done: tests for CB-2161 to CB-2164, clippy, `cargo xtask ci quick`, `human_wf_suite`, the reviewer and the blind searcher (step 5), `classes.md`, the release notes and the final report (step 6).
+- 17:26 Resumed. Rebased onto `origin/main` (`06c874e6c`), adapting CB-2121 to the v19->v20 `status_codes` schema (`7b8a39e37`) and keeping `origin/main`'s `crop.rs` fix alongside CB-2120's regression test.
+- 17:32 Added and proved red-before-fix regression tests for CB-2161 (`factorial_empty_cell_effect_size_text_does_not_claim_constant_response`), CB-2162 (`residuals_tab_footnote_explains_row_column_is_observation_order`), CB-2163 (`horizontal_pairwise_brackets_stay_distinct_and_ordered_when_crowded`), and CB-2164 (`untitled_dispersion_subtitle_moves_below_comparison_badge`); updated `docs/audit/ledger.md` CB-2161..CB-2164 to `(fixed)`.
+- 17:37 Rebased onto latest `origin/main` (`5ba0e0ae1`) and resolved independent-review findings: guarded `previous_dsl_rules_before_preset` on `OdeTemplate` in `dsl_editor.rs` (CB-2143), moved `render_horizontal_pairwise_brackets` into `bracket_geometry.rs` (bringing `brackets_cld.rs` to 1,204 LOC, under its 1,241 cap), and ran `cargo fmt --all`. Independent review signed off clean.
+- 17:46 Extracted `crates/chart/src/caption.rs` inline tests to `caption_tests.rs` (934 LOC, under 1,200 cap). Maintainer chose Option A for CB-2122 vs `5ba0e0ae1` F10-caption (keep recorded-`N` summing for `MeanSdN`/`MeanSemN` and `"summary entry/entries, n not recorded"` fallback when `N` is absent); updated `pre_summarized_caption_counts_central_tendency_entries_not_sd_or_n_subcolumns` and `sp_guard_f10_f12_presummarized_tables_and_figure_companion_brackets` accordingly.
+- 17:53 Fixed two workspace clippy `-D warnings` issues: removed redundant `{ .. }` on unit variants in `crates/methods-report/src/describe_groups/anova.rs:107` and extracted `copy_troubleshooting_info` in `apps/curvebook/src/gui_window/intent_dispatch.rs` (cognitive complexity below 30).
+- 18:08 Full verification passed on HEAD `2408e9164`: policy checks (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`, `screenshots`, `citations`, `status`), `cargo clippy --locked --workspace --all-targets -- -D warnings` (0 warnings), and 4,819 tests across all 12 changed non-UI crates, `apps/curvebook`, `curvebook-ui-egui --lib`, and `human_wf_suite` (0 failed, 0 ignored).
 
 ## Candidates not yet reproduced
 
@@ -51,4 +57,14 @@ Full entries are in [ledger.md](../ledger.md).
 
 ## Final report
 
-Not written: the run is paused. See the last log line.
+- **Run:** `2027-01-02 · general-findings` (branch `bugfix/run-2027-01-02-general-findings`, PR #891, rebased onto `origin/main` `5ba0e0ae1`).
+- **Findings:** 50 confirmed (`CB-2119`–`CB-2168`), **42 fixed** (`CB-2119`–`CB-2145`, `CB-2150`–`CB-2164`, each with a regression test proved to fail without the fix), **8 open** awaiting maintainer decisions (`CB-2146` LogTau, `CB-2147` near-exact rule, `CB-2148`, `CB-2149` bulk discard, `CB-2165` name SD bars, `CB-2166` excluded codes, `CB-2167` removed columns, `CB-2168` cap Word table).
+- **Independent review:** Clean after fixing two findings (CB-2143 `previous_dsl_rules_before_preset` guard in `dsl_editor.rs` and `brackets_cld.rs` file-size cap).
+- **Maintainer-approved test updates:**
+  - `layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops` (`crates/engine/tests/core_suite/services_and_declarative_patches.rs:730`): 1-line setup fix (`imp_rs.producer_revision = None;`) with assertions unchanged.
+  - `pre_summarized_caption_counts_central_tendency_entries_not_sd_or_n_subcolumns` (`crates/chart/src/caption_tests.rs`) and `sp_guard_f10_f12_presummarized_tables_and_figure_companion_brackets` (`crates/engine/tests/core_suite/statistical_philosophy_guard.rs:883,900`): aligned with maintainer Option A for CB-2122 (recorded-`N` summing for `MeanSdN`/`MeanSemN` plus `MeanSd` fallback).
+- **Verification (HEAD `2408e9164`, plus doc-only follow-up verified with `brands`, `cleanroom`, `layers`, `fmt`):**
+  - Policy: `fmt`, `assets` (302), `brands` (0/3180), `cleanroom` (0/3180), `design-tokens`, `i18n` (17 locales; en 4150/4150), `commands --check` (154), `schemas --check` (6), `layers` (45 packages), `secrets` (0/3180), `licenses`, `telemetry`, `screenshots --check` (12 PNGs), `citations` (0/995), `status` (65/65).
+  - Lint: `cargo clippy --locked --workspace --all-targets -- -D warnings` — 0 errors, 0 warnings.
+  - Tests: **4,819 passed, 0 failed, 0 ignored** (`3,928` across 12 changed crates + `apps/curvebook`, `724` `curvebook-ui-egui --lib`, `167` `curvebook-ui-egui --test human_wf_suite`).
+  - Not verified locally: `xtask workflows` (`actionlint`/`shellcheck` not in host PATH; 0 workflow files touched), `docs-site --check` (`docs-site` feature disabled), and `curvebook-ui-egui --test ui_shell_suite` (covered by hosted CI).
