@@ -441,6 +441,12 @@ fn render_shortcuts_toolbar(
                     .min_size(Vec2::new(width, ctrl_h)),
             )
         });
+        if state.preferences.shortcut_search_focus_requested {
+            search_resp.request_focus();
+            if !ui.ctx().will_discard() {
+                state.preferences.shortcut_search_focus_requested = false;
+            }
+        }
         FormCtx::modal(ui, tokens, meta).record_input(&search_resp, "prefs.shortcuts.search", placeholder, &state.preferences.shortcut_search, true);
     };
 

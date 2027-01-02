@@ -184,6 +184,8 @@ pub struct PreferencesModalState {
     pub ui_scale_spinner: ScrubUnitFieldState,
     pub shortcut_filter: ShortcutFilterMode,
     pub shortcut_capture_armed: bool,
+    /// Focus `prefs.shortcuts.search` on open or tab switch to Keyboard Shortcuts (cleared when `!ctx.will_discard()`).
+    pub shortcut_search_focus_requested: bool,
     /// Staged shortcut bindings edited inside the modal and committed to `app.shortcuts` only on OK.
     pub staged_shortcuts: Option<ShortcutRegistry>,
     /// Live preference values captured when `Preferences` opens so `Cancel` / `Escape` restores them.
@@ -203,6 +205,7 @@ impl Default for PreferencesModalState {
             ui_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
             shortcut_filter: ShortcutFilterMode::All,
             shortcut_capture_armed: false,
+            shortcut_search_focus_requested: false,
             staged_shortcuts: None,
             initial_snapshot: None,
             open_session_seq: 0,
@@ -239,6 +242,7 @@ impl PreferencesModalState {
         self.shortcut_conflict_error = None;
         self.shortcut_filter = ShortcutFilterMode::All;
         self.shortcut_capture_armed = false;
+        self.shortcut_search_focus_requested = false;
     }
 
     /// Borrow the staged shortcut registry when active, falling back to `fallback`.
@@ -291,6 +295,10 @@ pub struct AppModalsEguiState {
     print_saved_bleed_pt: Option<f64>,
     last_print_open_seq: u64,
     pub checkpoint_pending_restore_id: Option<String>,
+    pub checkpoint_focus_requested: bool,
+    pub(super) checkpoint_was_open: bool,
+    pub export_docx_focus_requested: bool,
+    pub(super) export_docx_was_open: bool,
     pub shell_action: Option<ShellActionModal>,
 }
 
@@ -326,6 +334,10 @@ impl Default for AppModalsEguiState {
             print_saved_bleed_pt: None,
             last_print_open_seq: 0,
             checkpoint_pending_restore_id: None,
+            checkpoint_focus_requested: false,
+            checkpoint_was_open: false,
+            export_docx_focus_requested: false,
+            export_docx_was_open: false,
             shell_action: None,
         }
     }
@@ -372,6 +384,7 @@ impl AppModalsEguiState {
         self.preferences.open_session_seq = self.preferences.open_session_seq.wrapping_add(1);
         self.preferences.reset_scale_spinner();
         self.preferences.begin_shortcut_session(shortcuts);
+        self.preferences.shortcut_search_focus_requested = self.preferences.active_category == PreferencesCategory::KeyboardShortcuts;
         self.preferences_open = true;
     }
 
@@ -432,6 +445,10 @@ impl AppModalsEguiState {
         self.reset_export_figure();
         self.reset_print_spinners();
         self.checkpoint_pending_restore_id = None;
+        self.checkpoint_focus_requested = false;
+        self.checkpoint_was_open = false;
+        self.export_docx_focus_requested = false;
+        self.export_docx_was_open = false;
         self.shell_action = None;
     }
 }
@@ -521,6 +538,18 @@ fn render_app_modal_inner(
 
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints) {
         state.checkpoint_pending_restore_id = None;
+        state.checkpoint_was_open = false;
+        state.checkpoint_focus_requested = false;
+    } else if !state.checkpoint_was_open {
+        state.checkpoint_was_open = true;
+        state.checkpoint_focus_requested = true;
+    }
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportDocx) {
+        state.export_docx_was_open = false;
+        state.export_docx_focus_requested = false;
+    } else if !state.export_docx_was_open {
+        state.export_docx_was_open = true;
+        state.export_docx_focus_requested = true;
     }
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
         state.reset_export_figure();
@@ -541,7 +570,7 @@ fn render_app_modal_inner(
     match &app.canvas_dialogs.active_dialog {
         ActiveDialog::ExportFigure { sheet_id } => render_export_modal(ctx, app, state, sheet_id.clone(), tokens, meta, intents),
         ActiveDialog::ExportPptx => render_export_pptx_modal(ctx, app, tokens, meta, intents),
-        ActiveDialog::ExportDocx => render_export_docx_modal(ctx, app, tokens, meta, intents),
+        ActiveDialog::ExportDocx => render_export_docx_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::Print { .. } => render_print_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::Checkpoints => render_checkpoints_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::About => render_about_modal(ctx, app, state, tokens, meta, intents),

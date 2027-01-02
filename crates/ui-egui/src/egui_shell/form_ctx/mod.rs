@@ -360,47 +360,53 @@ impl<'a> FormCtx<'a> {
     }
 
     /// Render a self-recording modal textbox row aligned to shared two-column lines (`V4.11`).
-    pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, spec: ModalTextboxSpec<'_>, draft: &mut String) {
+    pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, spec: ModalTextboxSpec<'_>, draft: &mut String) -> Response {
         let ModalTextboxSpec { widget_id, label, hint, width } = spec;
         let avail_w = self.ui.available_width();
         let row_h = self.tokens.metrics.min_hit_target_pt;
         let tip_mode = self.tooltip_mode();
         let z_layer = self.z_layer;
-        self.ui.horizontal(|ui| {
-            let te_id = egui::Id::unique(widget_id);
-            let lbl_id = if avail_w >= 260.0 {
-                let gap = self.tokens.metrics.space_md;
-                let label_w = (avail_w - width - gap).clamp_or_lo(80.0, 280.0);
-                let font = FontId::proportional(self.tokens.metrics.font_ui_body_pt);
-                let fg = self.tokens.text_primary;
-                let (galley, ellipsized) = ui_kit::elided_galley(ui.painter(), label, font, fg, label_w, false);
-                let (lbl_rect, lbl_resp) = ui.allocate_exact_size(Vec2::new(label_w, row_h), ui_kit::static_text_sense(ui).union(Sense::hover()));
-                let text_pos = Pos2::new(lbl_rect.left(), ui_kit::centered_singleline_text_y(ui.painter(), lbl_rect, &galley));
-                ui_kit::paint_static_text(ui, &lbl_resp, text_pos, galley, fg);
-                let a11y_lbl = label.to_owned();
-                lbl_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y_lbl.clone()));
-                if ellipsized && !label.trim().is_empty() {
-                    let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, self.tokens, TooltipSpec::new(label), tip_mode);
+        self.ui
+            .horizontal(|ui| {
+                let te_id = egui::Id::unique(widget_id);
+                let lbl_id = if avail_w >= 260.0 {
+                    let gap = self.tokens.metrics.space_md;
+                    let label_w = (avail_w - width - gap).clamp_or_lo(80.0, 280.0);
+                    let font = FontId::proportional(self.tokens.metrics.font_ui_body_pt);
+                    let fg = self.tokens.text_primary;
+                    let (galley, ellipsized) = ui_kit::elided_galley(ui.painter(), label, font, fg, label_w, false);
+                    let (lbl_rect, lbl_resp) = ui.allocate_exact_size(Vec2::new(label_w, row_h), ui_kit::static_text_sense(ui).union(Sense::hover()));
+                    let text_pos = Pos2::new(lbl_rect.left(), ui_kit::centered_singleline_text_y(ui.painter(), lbl_rect, &galley));
+                    ui_kit::paint_static_text(ui, &lbl_resp, text_pos, galley, fg);
+                    let a11y_lbl = label.to_owned();
+                    lbl_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y_lbl.clone()));
+                    if ellipsized && !label.trim().is_empty() {
+                        let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, self.tokens, TooltipSpec::new(label), tip_mode);
+                    }
+                    (!label.trim().is_empty()).then_some(lbl_resp.id)
+                } else {
+                    let lbl_resp = ui.add(egui::Label::new(egui::RichText::new(label).color(self.tokens.text_primary)).wrap());
+                    (!label.trim().is_empty()).then_some(lbl_resp.id)
+                };
+                let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
+                    ui.add_sized(Vec2::new(width, row_h), super::ui_kit::singleline_text_edit(draft).id(te_id).hint_text(hint))
+                });
+                attach_text_input_a11y(ui, &resp, lbl_id, if label.trim().is_empty() { hint } else { label });
+                if resp.changed() {
+                    intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
                 }
-                (!label.trim().is_empty()).then_some(lbl_resp.id)
-            } else {
-                let lbl_resp = ui.add(egui::Label::new(egui::RichText::new(label).color(self.tokens.text_primary)).wrap());
-                (!label.trim().is_empty()).then_some(lbl_resp.id)
-            };
-            let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
-                ui.add_sized(Vec2::new(width, row_h), super::ui_kit::singleline_text_edit(draft).id(te_id).hint_text(hint))
-            });
-            attach_text_input_a11y(ui, &resp, lbl_id, if label.trim().is_empty() { hint } else { label });
-            if resp.changed() {
-                intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
-            }
-            ui_kit::record_widget(
-                ui,
-                self.meta,
-                &resp,
-                ui_kit::WidgetMetaSpec { value: Some(json!(draft.as_str())), ..ui_kit::WidgetMetaSpec::new(widget_id, "textbox", label, z_layer) },
-            );
-        });
+                ui_kit::record_widget(
+                    ui,
+                    self.meta,
+                    &resp,
+                    ui_kit::WidgetMetaSpec {
+                        value: Some(json!(draft.as_str())),
+                        ..ui_kit::WidgetMetaSpec::new(widget_id, "textbox", label, z_layer)
+                    },
+                );
+                resp
+            })
+            .inner
     }
 
     /// Record a modal text input response via [`ui_kit::record_modal_input`].

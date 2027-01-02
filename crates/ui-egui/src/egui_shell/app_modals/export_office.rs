@@ -13,6 +13,7 @@ use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::AppModalsEguiState;
 use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorMode) -> Vec<SegmentItem<'a, OoxmlVectorMode>> {
@@ -273,6 +274,7 @@ pub(super) fn render_export_pptx_modal(
 pub(super) fn render_export_docx_modal(
     ctx: &Context,
     app: &UiApp,
+    state: &mut AppModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -281,7 +283,7 @@ pub(super) fn render_export_docx_modal(
     let doc = app.document();
     let can_export = app.canvas_dialogs.export_docx.can_export(doc);
 
-    render_office_export_modal(
+    let capture = render_office_export_modal(
         ctx,
         locale,
         tokens,
@@ -303,7 +305,7 @@ pub(super) fn render_export_docx_modal(
             let mut dirty = false;
 
             let title_before = draft.title.clone();
-            form.modal_textbox_row(
+            let title_resp = form.modal_textbox_row(
                 intents,
                 crate::egui_shell::form_ctx::ModalTextboxSpec {
                     widget_id: "export_docx.title",
@@ -313,6 +315,12 @@ pub(super) fn render_export_docx_modal(
                 },
                 &mut draft.title,
             );
+            if state.export_docx_focus_requested {
+                title_resp.request_focus();
+                if !ctx.will_discard() {
+                    state.export_docx_focus_requested = false;
+                }
+            }
             if draft.title != title_before {
                 dirty = true;
             }
@@ -411,7 +419,18 @@ pub(super) fn render_export_docx_modal(
             intents.push(UiIntent::UpdateExportDocxState(Box::new(draft)));
             Some(params)
         },
-    )
+    );
+
+    if intents
+        .intents()
+        .iter()
+        .any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "cancel") || matches!(i, UiIntent::CloseAllModals))
+    {
+        state.export_docx_focus_requested = false;
+        state.export_docx_was_open = false;
+    }
+
+    capture
 }
 
 #[cfg(test)]
@@ -429,19 +448,20 @@ mod tests {
         assert!(app.canvas_dialogs.export_docx.can_export(app.document()));
         let ctx = Context::default();
         let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
         let raw_plain =
             || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
 
         let mut meta0 = FrameInspectMeta::default();
         let mut out0 = ctx.run_ui(raw_plain(), |ui| {
-            let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut meta0, &mut PendingUiIntents::default());
+            let _ = render_export_docx_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut PendingUiIntents::default());
         });
         out0.textures_delta.clear();
 
         let title_id = meta0.entries.iter().find(|e| e.widget_id == "export_docx.title").expect("title input").egui_id;
         ctx.memory_mut(|m| m.request_focus(title_id));
         let mut out1 = ctx.run_ui(raw_plain(), |ui| {
-            let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+            let _ = render_export_docx_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
         });
         out1.textures_delta.clear();
 
@@ -459,7 +479,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+                let _ = render_export_docx_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
             },
         );
         out2.textures_delta.clear();
@@ -468,5 +488,84 @@ mod tests {
             !intents.intents().iter().any(|i| matches!(i, UiIntent::CloseAllModals)),
             "pressing Enter inside export_docx.title must not prematurely export and close the modal"
         );
+    }
+
+    #[test]
+    fn export_docx_modal_auto_focuses_title_on_open_and_reopen_without_stealing() {
+        let mut doc = ProjectDocument::new("Docx Focus Test").unwrap();
+        let layout = curvebook_doc::LayoutSheet::new(SheetId::try_new("layout-1").unwrap(), "L1", curvebook_doc::LayoutSpec::default()).unwrap();
+        doc.layout_sheets.push(layout);
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let doc_snap = app.document().clone();
+        assert!(app.canvas_dialogs.open_export_docx_for_doc(&doc_snap));
+
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = super::super::render_app_modal(ui.ctx(), &app, &mut state, false, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+        let title_id = meta0.entries.iter().find(|e| e.widget_id == "export_docx.title").expect("title input").egui_id;
+        assert_eq!(ctx.memory(|m| m.focused()), Some(title_id), "export_docx.title must auto-focus on open");
+        assert!(!state.export_docx_focus_requested, "focus request flag must clear after non-discarded pass");
+
+        // Clearing focus must not cause export_docx.title to steal focus back on subsequent frames.
+        ctx.memory_mut(|m| m.surrender_focus(title_id));
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = super::super::render_app_modal(
+                ui.ctx(),
+                &app,
+                &mut state,
+                false,
+                &tokens,
+                &mut FrameInspectMeta::default(),
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out1.textures_delta.clear();
+        assert_ne!(ctx.memory(|m| m.focused()), Some(title_id), "export_docx.title must not steal focus after initial open");
+
+        // Escape cancels and resets open state; reopening immediately re-focuses export_docx.title.
+        let mut cancel_intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ =
+                    super::super::render_app_modal(ui.ctx(), &app, &mut state, false, &tokens, &mut FrameInspectMeta::default(), &mut cancel_intents);
+            },
+        );
+        out2.textures_delta.clear();
+        assert!(cancel_intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "cancel")));
+        assert!(!state.export_docx_focus_requested);
+
+        assert!(app.canvas_dialogs.open_export_docx_for_doc(&doc_snap));
+        let mut out3 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = super::super::render_app_modal(
+                ui.ctx(),
+                &app,
+                &mut state,
+                false,
+                &tokens,
+                &mut FrameInspectMeta::default(),
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out3.textures_delta.clear();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(title_id), "export_docx.title must auto-focus on reopen");
     }
 }
