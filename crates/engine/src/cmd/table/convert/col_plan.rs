@@ -143,6 +143,15 @@ const fn target_table_kind_from(target: TargetArchetypeKind) -> TableKind {
 }
 
 impl ConversionColPlan {
+    /// New position of a column that the study design refers to, or `None` when it is gone.
+    pub(crate) fn study_design_column(&self, col: usize) -> Option<usize> {
+        match self.cols.get(col)? {
+            ColMapTarget::Exact(new_col) => Some(*new_col),
+            ColMapTarget::Expanded(new_cols) => new_cols.first().copied(),
+            ColMapTarget::MovedToX | ColMapTarget::Unmappable => None,
+        }
+    }
+
     /// Build a column-index mapping from `donor` to an already-populated `target` of the same [`TableKind`].
     ///
     /// Matches columns by unique trimmed case-insensitive header title first across all table kinds

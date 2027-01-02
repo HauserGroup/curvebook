@@ -144,7 +144,7 @@ impl FigureDescription {
         let exact_values = collect_exact_values(graph, doc);
         let visible_total = scene.display_accounting.iter().fold(0_usize, |acc, d| acc.saturating_add(d.visible_count));
         let is_empty_view = if scene.display_accounting.is_empty() {
-            scene.plotted_points.is_empty() && exact_values.iter().all(|v| !v.visible)
+            scene.plotted_points.is_empty() && exact_values.iter().all(|v| !v.visible) && !draws_unlisted_values(graph, doc)
         } else {
             visible_total == 0
         };
@@ -282,6 +282,15 @@ fn collect_exact_values(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<ExactP
     out
 }
 
+/// Whether the graph draws from a table type whose values [`collect_exact_values`] does not list, so
+/// that an empty list does not mean an empty figure.
+fn draws_unlisted_values(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
+    graph.spec.series.iter().filter_map(|s| doc.resolve_source_data_sheet(&s.source_sheet_id)).any(|ds| {
+        !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Column(_) | TableArchetype::Grouped(_))
+            && ds.archetype.allocated_cell_slots() > 0
+    })
+}
+
 fn collect_series_exact_values(
     graph: &GraphSheet,
     hidden: &crate::PointOverrideIndex<'_>,
@@ -342,6 +351,7 @@ fn collect_column_exact_values(
         return;
     };
     let label = series_display_label(graph, s_idx, &col.title);
+    // In a summary table only the first subcolumn is a Y value; the others hold its SD, N or limits.
     for (r, row) in col.cells.iter().enumerate() {
         let cells: &[Cell] = if pre_summarized { row.first().map_or(&[], std::slice::from_ref) } else { row.as_slice() };
         for (subcol, cell) in cells.iter().enumerate() {

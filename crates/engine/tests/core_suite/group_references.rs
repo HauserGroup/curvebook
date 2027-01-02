@@ -738,3 +738,48 @@ S4,Post,46
 
     Ok(())
 }
+
+/// A replaced table keeps its study design on the same columns, wherever they are in the new file.
+#[test]
+fn replacing_a_table_keeps_the_study_design_on_its_columns() {
+    let dir = TempDir::new("study-design-replace");
+    let allocation = |s: &Session| {
+        let allocation = s.document().data_sheet(&SheetId::new("d")).unwrap().study_design.as_ref().unwrap().allocation.clone();
+        serde_json::to_value(allocation).unwrap()
+    };
+    let by_arm = "arm,site,v\nctl,n,1\ntrt,n,2\nctl,s,3\ntrt,s,5\nctl,n,2\ntrt,s,4\n";
+    let by_site = "site,arm,v\nn,ctl,1\nn,trt,2\ns,ctl,3\ns,trt,5\nn,ctl,2\ns,trt,4\n";
+    let without_arm = "site,v\nn,1\nn,2\ns,3\ns,5\n";
+    for (csv, link, expected) in [
+        (by_arm, false, json!({ "kind": "column", "col": 0 })),
+        (by_site, false, json!({ "kind": "column", "col": 1 })),
+        (by_arm, true, json!({ "kind": "column", "col": 0 })),
+        (by_site, true, json!({ "kind": "column", "col": 1 })),
+    ] {
+        let mut s = Session::new();
+        ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "d", "archetype": "multiple_variables", "csv": by_arm, "header_rows": 1 }));
+        ok_cmd(&mut s, "table.setStudyDesign", json!({ "sheet_id": "d", "study_design": { "allocation": { "kind": "column", "col": 0 } } }));
+        let mut params = json!({ "sheet_id": "d", "archetype": "multiple_variables", "replace": true, "header_rows": 1, "link": link });
+        if link {
+            let path = dir.child("new.csv");
+            std::fs::write(&path, csv).unwrap();
+            params["path"] = json!(path.to_string_lossy());
+        } else {
+            params["csv"] = json!(csv);
+        }
+        ok_cmd(&mut s, "table.importCsv", params);
+        assert_eq!(allocation(&s), expected, "link = {link}, file = {csv}");
+        ok_cmd(&mut s, "stats.run", json!({ "source_sheet_id": "d", "sheet_id": "r", "kind": "unpaired_t_test" }));
+        let AnalysisKind::TwoGroupComparison(spec) = &rs(&s, "r").analysis.kind else { panic!("unexpected analysis") };
+        assert_eq!(spec.mv_group_column, expected["col"].as_u64().map(|c| c as usize), "the test must compare the treatment arms");
+    }
+    let mut s = Session::new();
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "d", "archetype": "multiple_variables", "csv": by_arm, "header_rows": 1 }));
+    ok_cmd(&mut s, "table.setStudyDesign", json!({ "sheet_id": "d", "study_design": { "allocation": { "kind": "column", "col": 2 } } }));
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({ "sheet_id": "d", "archetype": "multiple_variables", "replace": true, "csv": without_arm, "header_rows": 1 }),
+    );
+    assert_eq!(allocation(&s), json!({ "kind": "column", "col": 1 }), "a column that moved is followed");
+}
