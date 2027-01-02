@@ -507,7 +507,7 @@ pub fn render_canvas_view_for_sheet(
         },
     );
 
-    ui.painter().rect_filled(mat_rect, CornerRadius::ZERO, tokens.canvas_mat);
+    ui.painter().rect_filled(content_rect, CornerRadius::ZERO, tokens.canvas_mat);
 
     let cached_scene = resolve_cached_scene_entry(ui.ctx(), app, target_id);
     let scene = cached_scene.as_ref().map(|entry| entry.scene.clone());

@@ -1684,8 +1684,10 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, enabled, splitter_label));
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            crate::egui_shell::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
+        } else {
+            crate::egui_shell::leading_dock::paint_dock_workspace_seam(ui.painter(), tokens, split_rect, ctx_in.layout.rtl_mirrored);
         }
-        crate::egui_shell::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
 
         if enabled {
             if resp.double_clicked() {

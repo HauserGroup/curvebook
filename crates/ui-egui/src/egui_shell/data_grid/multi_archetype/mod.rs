@@ -349,7 +349,7 @@ fn render_multi_gutter_body(
 
     ui.scope_builder(UiBuilder::new().max_rect(g_rect), |gui| {
         gui.set_clip_rect(g_rect);
-        gui.painter().rect_filled(g_rect, 0.0, tokens.panel_bg);
+        gui.painter().rect_filled(g_rect, 0.0, tokens.sheet_gutter_bg);
         for row in vis_rows {
             #[allow(clippy::cast_precision_loss)]
             let y0 = g_rect.min.y + (row as f32) * geom.row_h - scroll_y;

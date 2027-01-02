@@ -1377,3 +1377,38 @@ fn failed_clipboard_write_during_x_cut_does_not_clear_x_values_cb1839() {
         h.run_with_input(egui::RawInput::default(), |ui, _, _, _| super::shortcuts::copy_x_range_to_clipboard(ui, &app, &ds, 0, 1, 0, 0)).value;
     assert!(copy_res.is_err(), "failing clipboard writer must return Err so X cut aborts before clearing");
 }
+
+#[test]
+fn frozen_gutter_and_readonly_x_use_sheet_gutter_bg() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    app.execute_command(
+        "sheet.createData",
+        serde_json::json!({
+            "sheet_id": "xy-seq-gutter",
+            "kind": "xy",
+            "cols": 2,
+            "rows": 3,
+            "x_mode": { "GeneratedSequence": { "start": 0.0, "step": 1.0, "progression": "Arithmetic" } }
+        }),
+    )?;
+    app.sync_views();
+    let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+    assert_ne!(tokens.sheet_gutter_bg, tokens.panel_bg, "Light sheet_gutter_bg must be distinct from panel_bg");
+    let ctx = egui::Context::default();
+    let mut grid_state = super::DataGridEguiState::default();
+    let (out, meta, _, _) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, egui::vec2(800.0, 420.0), Vec::new(), 0.0, false);
+    let mut shapes = Vec::new();
+    collect_grid_shapes_recursive(&out.shapes, &mut shapes);
+
+    let rn_rect = meta.find_by_widget_id("grid.row_num.1").ok_or("grid.row_num.1")?.clipped_rect;
+    let x_rect = meta.find_by_widget_id("grid.xcell.1.0").ok_or("grid.xcell.1.0")?.clipped_rect;
+    assert!(
+        shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == tokens.sheet_gutter_bg && r.rect.contains(rn_rect.center()))),
+        "frozen row gutter must fill with tokens.sheet_gutter_bg"
+    );
+    assert!(
+        shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == tokens.sheet_gutter_bg && r.rect.contains(x_rect.center()))),
+        "read-only generated X column must fill with tokens.sheet_gutter_bg"
+    );
+    Ok(())
+}

@@ -622,3 +622,146 @@ fn every_other_row_is_a_reorder_target_and_the_last_row_reaches_the_end_of_the_s
     }
     Ok(())
 }
+
+fn collect_line_segments_recursive(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<([Pos2; 2], Stroke)>) {
+    for clipped in shapes {
+        collect_line_segments_from_shape(&clipped.shape, out);
+    }
+}
+
+fn collect_line_segments_from_shape(shape: &egui::Shape, out: &mut Vec<([Pos2; 2], Stroke)>) {
+    match shape {
+        egui::Shape::LineSegment { points, stroke } => out.push((*points, *stroke)),
+        egui::Shape::Vec(children) => {
+            for child in children {
+                collect_line_segments_from_shape(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn structural_pane_seams_snap_to_physical_pixels_and_preserve_dock_hit_targets() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState, render_trailing_studio};
+
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    assert_ne!(tokens.pane_divider, tokens.surface_backdrop, "Light pane_divider must contrast with surface_backdrop");
+
+    // 1. Direct physical-pixel snapping check at 1x and 2x for both workspace-adjoining sides.
+    for ppp in [1.0_f32, 2.0_f32] {
+        for workspace_on_right in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let split_rect = Rect::from_min_max(Pos2::new(240.0, 48.0), Pos2::new(244.0, 680.0));
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() },
+                |ui| {
+                    paint_dock_workspace_seam(ui.painter(), &tokens, split_rect, workspace_on_right);
+                },
+            );
+            out.textures_delta.clear();
+            let mut lines = Vec::new();
+            collect_line_segments_recursive(&out.shapes, &mut lines);
+            let seam_lines: Vec<_> = lines.into_iter().filter(|(_, s)| s.color == tokens.pane_divider).collect();
+            assert_eq!(seam_lines.len(), 1, "expected exactly 1 pane_divider seam at {ppp}x (right={workspace_on_right})");
+            let ([p0, p1], stroke) = seam_lines[0];
+            assert!((p0.x - p1.x).abs() < 1e-4, "seam must be vertical");
+            let phys_thick = stroke.width * ppp;
+            assert!((phys_thick - ppp).abs() < 1e-4, "1 pt seam must be {ppp} physical px at {ppp}x, got {phys_thick}");
+            let left_px = (p0.x - stroke.width * 0.5) * ppp;
+            let right_px = (p0.x + stroke.width * 0.5) * ppp;
+            assert!(
+                (left_px - left_px.round()).abs() < 1e-4 && (right_px - right_px.round()).abs() < 1e-4,
+                "seam edges must snap to physical pixels"
+            );
+            if workspace_on_right {
+                assert!((right_px - split_rect.right() * ppp).abs() < 1e-4, "right-adjoining seam must sit flush inside split_rect.right()");
+            } else {
+                assert!((left_px - split_rect.left() * ppp).abs() < 1e-4, "left-adjoining seam must sit flush inside split_rect.left()");
+            }
+        }
+    }
+
+    // 2. Full leading + trailing dock pass at 1x and 2x, LTR and RTL, expanded vs collapsed.
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", json!({ "sheet_id": "ds-seam", "kind": "column", "cols": 2, "rows": 3 }))?;
+    app.sync_views();
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+
+    for ppp in [1.0_f32, 2.0_f32] {
+        for is_rtl in [false, true] {
+            for collapsed in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                    viewport_w_pt: vp.width(),
+                    viewport_h_pt: vp.height(),
+                    empty_workspace: false,
+                    navigator_open: true,
+                    inspector_open: true,
+                    family_open: false,
+                    leading_user_collapsed: collapsed,
+                    trailing_user_collapsed: collapsed,
+                    leading_width_override_pt: None,
+                    trailing_width_override_pt: None,
+                    host_draws_menu_bar: false,
+                    is_rtl,
+                });
+                let mut lead_state = LeadingDockEguiState::default();
+                let mut trail_state = TrailingStudioEguiState::default();
+                let mut meta = FrameInspectMeta::new();
+                meta.viewport_rect = vp;
+                let mut intents = PendingUiIntents::default();
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(vp), ..Default::default() }, |ui| {
+                    let _ = render_leading_dock(
+                        ui,
+                        &app,
+                        &mut lead_state,
+                        LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false, family_focused: false },
+                        &mut meta,
+                        &mut intents,
+                    );
+                    let _ = render_trailing_studio(
+                        ui,
+                        &app,
+                        &mut trail_state,
+                        TrailingStudioContext {
+                            tokens: &tokens,
+                            layout,
+                            enabled: true,
+                            focused: false,
+                            selected_panel_index: None,
+                            selected_graph_annotation: None,
+                        },
+                        &mut meta,
+                        &mut intents,
+                    );
+                });
+                out.textures_delta.clear();
+                let mut lines = Vec::new();
+                collect_line_segments_recursive(&out.shapes, &mut lines);
+                let seam_lines: Vec<_> = lines.into_iter().filter(|(_, s)| s.color == tokens.pane_divider).collect();
+                if collapsed {
+                    assert!(seam_lines.is_empty(), "collapsed panes must not emit pane_divider seams (ppp={ppp}, rtl={is_rtl})");
+                    assert!(meta.find_by_widget_id("nav.dock_splitter").is_none());
+                    assert!(meta.find_by_widget_id("inspector.dock_splitter").is_none());
+                } else {
+                    assert_eq!(seam_lines.len(), 2, "expanded docks must emit exactly 2 pane_divider seams (ppp={ppp}, rtl={is_rtl})");
+                    let nav_hit = meta.find_by_widget_id("nav.dock_splitter").ok_or("nav.dock_splitter")?.clipped_rect;
+                    let insp_hit = meta.find_by_widget_id("inspector.dock_splitter").ok_or("inspector.dock_splitter")?.clipped_rect;
+                    assert!((nav_hit.width() - tokens.metrics.splitter_hit_slop_w).abs() <= 0.5, "nav splitter hit width preserved");
+                    assert!((insp_hit.width() - tokens.metrics.splitter_hit_slop_w).abs() <= 0.5, "inspector splitter hit width preserved");
+                    let mut xs: Vec<f32> = seam_lines.iter().map(|([p0, _], _)| p0.x).collect();
+                    xs.sort_by(|a, b| a.total_cmp(b));
+                    let left_seam = xs[0];
+                    let right_seam = xs[1];
+                    let (left_hit, right_hit) = if is_rtl { (insp_hit, nav_hit) } else { (nav_hit, insp_hit) };
+                    assert!(left_hit.x_range().contains(left_seam), "left seam must lie inside left splitter hit target (rtl={is_rtl})");
+                    assert!(right_hit.x_range().contains(right_seam), "right seam must lie inside right splitter hit target (rtl={is_rtl})");
+                }
+            }
+        }
+    }
+    Ok(())
+}
