@@ -826,114 +826,87 @@ fn km_stroke_clips(r: RectPt, stroke_width_pt: f64, legacy_v1: bool) -> (RectPt,
     if legacy_v1 { (r, r) } else { (r.expand((0.5 * stroke_width_pt + 0.5).max(1.5)), r.expand(4.0)) }
 }
 
-fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) -> Path2D {
-    let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
-    let mut step_path = Path2D::new();
-    for seg_x in &x_axis.segments {
-        let seg_lo = seg_x.domain_min.min(seg_x.domain_max);
-        let seg_hi = seg_x.domain_min.max(seg_x.domain_max);
-        let (Some(first_all), Some(last_all)) = (cohort.steps.first(), cohort.steps.last()) else {
-            continue;
-        };
-        let tail_hi = max_cens.map_or(last_all.time, |mc| mc.max(last_all.time));
-        if tail_hi < seg_lo || first_all.time > seg_hi {
-            continue;
+/// Append the stroke `from -> to`, lifting the pen only when it is not already at `from`.
+fn km_stroke_to(path: &mut Path2D, pen: &mut Option<PointPt>, from: PointPt, to: PointPt) {
+    let same = |p: PointPt, q: PointPt| (p.x - q.x).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6;
+    if !pen.is_some_and(|p| same(p, from)) {
+        if same(from, to) {
+            return;
         }
-        let seg_end_t = tail_hi.min(seg_hi);
+        path_move(path, from);
+    }
+    path_line(path, to);
+    *pen = Some(to);
+}
 
-        let mut started = false;
-        let mut prev_ya: Option<f64> = None;
-        let mut prev_yseg: Option<usize> = None;
-        let mut last_x_t: Option<f64> = None;
-        if first_all.time < seg_lo {
-            let y0_val = transform_km_value(eval_km_at(&cohort.steps, seg_lo, cohort.staircase), cohort.display_metric, scale_pct);
-            if let (Some(x0), Some((y0_seg, y0))) = (seg_x.map_strict(seg_lo), y_axis.map_value(y0_val)) {
-                path_move(&mut step_path, PointPt::new(x0, y0));
-                started = true;
-                prev_ya = Some(y0);
-                prev_yseg = Some(y0_seg);
-                last_x_t = Some(seg_lo);
-            }
+/// Draw the survival curve as plateaus and drops, each cut to the axis segments it runs through, so
+/// limits and breaks crop the curve and never hide the part that is on the axis (`CB-1733`).
+fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) -> Path2D {
+    let mut step_path = Path2D::new();
+    let mut levels: Vec<(f64, f64)> = cohort
+        .steps
+        .iter()
+        .map(|st| (st.time, transform_km_value(st.survival, cohort.display_metric, scale_pct)))
+        .filter(|(t, v)| t.is_finite() && !v.is_nan())
+        // Keep infinite log(-log) levels as values far outside any axis.
+        .map(|(t, v)| (t, crate::clamp_f64_safe(v, f64::MIN, f64::MAX)))
+        .collect();
+    let events = levels.len();
+    let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
+    if let (Some(&(last_t, last_v)), Some(tail)) = (levels.last(), max_cens)
+        && tail > last_t
+    {
+        levels.push((tail, last_v));
+    }
+    if !cohort.staircase {
+        let mut diag = crate::scales::ScaleDiagnostics::default();
+        for seg_path in crate::scales::split_polyline_across_segments(&levels, &x_axis.resolved, &y_axis.resolved, &mut diag) {
+            step_path.commands.extend(seg_path.path.commands);
         }
-        for st in &cohort.steps {
-            if st.time < seg_lo - 1e-12 || st.time > seg_hi + 1e-12 {
-                continue;
+        return step_path;
+    }
+    let mut y_segments: Vec<&crate::scales::ResolvedSegment> = y_axis.segments.iter().collect();
+    y_segments.sort_by(|a, b| a.domain_min.min(a.domain_max).total_cmp(&b.domain_min.min(b.domain_max)));
+    for seg_x in &x_axis.segments {
+        let mut pen: Option<PointPt> = None;
+        for (i, pair) in levels.windows(2).enumerate() {
+            let [(t0, v0), (t1, v1)] = *pair else { continue };
+            if let (Some((_, y)), Some(span)) = (y_axis.map_value(v0), seg_x.map_interval(t0, t1)) {
+                km_stroke_to(&mut step_path, &mut pen, PointPt::new(span.start_pt, y), PointPt::new(span.end_pt, y));
             }
-            let clamped_t = st.time.clamp_or_lo(seg_lo, seg_hi);
-            let Some(xb) = seg_x.map_strict(clamped_t) else {
-                prev_ya = None;
-                prev_yseg = None;
-                started = false;
-                continue;
-            };
-            let y_val = transform_km_value(st.survival, cohort.display_metric, scale_pct);
-            let Some((yb_seg, yb)) = y_axis.map_value(y_val) else {
-                // Before resetting across an off-axis Y step (e.g. dropping below Y min or into a
-                // Y break gap), complete the horizontal plateau up to `xb` and exit cleanly at the
-                // current Y-segment boundary (`CB-1733`).
-                if started
-                    && cohort.staircase
-                    && let Some(ya) = prev_ya
-                {
-                    path_line(&mut step_path, PointPt::new(xb, ya));
-                    if let Some(py_seg) = prev_yseg.and_then(|i| y_axis.segments.get(i)) {
-                        let (edge_y, _) = py_seg.map_clamped(y_val);
-                        if (edge_y - ya).abs() > 1e-6 {
-                            path_line(&mut step_path, PointPt::new(xb, edge_y));
-                        }
-                    }
+            // The last plateau ends with follow-up, not with an event.
+            if i + 1 < events
+                && let Some(x) = seg_x.map_strict(t1)
+            {
+                let mut drops: Vec<(f64, f64)> =
+                    y_segments.iter().filter_map(|seg_y| seg_y.map_interval(v0, v1)).map(|s| (s.start_pt, s.end_pt)).collect();
+                if v1 < v0 {
+                    drops = drops.into_iter().rev().map(|(lo, hi)| (hi, lo)).collect();
                 }
-                prev_ya = None;
-                prev_yseg = None;
-                started = false;
-                last_x_t = Some(clamped_t);
-                continue;
-            };
-            if !started {
-                path_move(&mut step_path, PointPt::new(xb, yb));
-                started = true;
-            } else if prev_yseg != Some(yb_seg) {
-                // Never draw a segment across a broken Y-axis gap: finish the horizontal run in the
-                // previous Y segment and restart the path inside the new one.
-                if cohort.staircase
-                    && let Some(ya) = prev_ya
-                {
-                    path_line(&mut step_path, PointPt::new(xb, ya));
-                }
-                path_move(&mut step_path, PointPt::new(xb, yb));
-            } else {
-                if cohort.staircase
-                    && let Some(ya) = prev_ya
-                {
-                    path_line(&mut step_path, PointPt::new(xb, ya));
-                }
-                path_line(&mut step_path, PointPt::new(xb, yb));
-            }
-            prev_ya = Some(yb);
-            prev_yseg = Some(yb_seg);
-            last_x_t = Some(clamped_t);
-        }
-        // Extend the curve at its current survival level to the end of this X-axis segment (or
-        // `tail_hi` if follow-up ends earlier) so shortened/broken time axes never stop early (`CB-1733`).
-        if started
-            && last_x_t.is_none_or(|lt| seg_end_t > lt + 1e-12)
-            && let Some(xe) = seg_x.map_strict(seg_end_t)
-        {
-            if cohort.staircase {
-                if let Some(ya) = prev_ya {
-                    path_line(&mut step_path, PointPt::new(xe, ya));
-                }
-            } else {
-                let end_val = transform_km_value(eval_km_at(&cohort.steps, seg_end_t, false), cohort.display_metric, scale_pct);
-                if let Some((ye_seg, ye)) = y_axis.map_value(end_val)
-                    && prev_yseg == Some(ye_seg)
-                {
-                    path_line(&mut step_path, PointPt::new(xe, ye));
+                for (from, to) in drops {
+                    km_stroke_to(&mut step_path, &mut pen, PointPt::new(x, from), PointPt::new(x, to));
                 }
             }
         }
     }
     step_path
+}
+
+/// Say how many steps and censored times of a curve have no place on the axes.
+fn warn_cut_km_curve(warnings: &mut Vec<ChartWarning>, cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) {
+    let hidden = |t: f64, survival: f64| {
+        let v = transform_km_value(survival, cohort.display_metric, scale_pct);
+        t.is_finite() && v.is_finite() && (x_axis.map_value(t).is_none() || y_axis.map_value(v).is_none())
+    };
+    let steps = cohort.steps.iter().filter(|st| st.time > 0.0 && hidden(st.time, st.survival)).count();
+    let censored = cohort.censored_times.iter().filter(|(t, _, _)| hidden(*t, eval_km_at(&cohort.steps, *t, cohort.staircase))).count();
+    if steps + censored > 0 {
+        let message = format!(
+            "{steps} step(s) and {censored} censored time(s) of the curve '{}' are outside the axis range or in an axis break and are not shown",
+            cohort.label
+        );
+        warnings.push(ChartWarning::new("axis_segment_out_of_range", message));
+    }
 }
 
 fn draw_single_km_cohort(
@@ -955,6 +928,7 @@ fn draw_single_km_cohort(
         draw_km_ci_band(scene, r, stroke_clip, cohort, x_axis, y_axis, scale_pct);
     }
 
+    warn_cut_km_curve(&mut scene.warnings, cohort, x_axis, y_axis, scale_pct);
     let step_path = build_km_step_path(cohort, x_axis, y_axis, scale_pct);
     scene.primitives.push(ScenePrimitive::Path {
         path: step_path,
@@ -972,21 +946,14 @@ fn draw_single_km_cohort(
             let lo_raw = (st.survival - st.greenwood_se).clamp_or_lo(0.0, 1.0);
             let hi_raw = (st.survival + st.greenwood_se).clamp_or_lo(0.0, 1.0);
             let (lo_v, hi_v) = transform_km_ci(lo_raw, hi_raw, cohort.display_metric, scale_pct);
-            if let (Some((_, xp)), Some((_, yp_lo)), Some((_, yp_hi))) = (x_axis.map_value(st.time), y_axis.map_value(lo_v), y_axis.map_value(hi_v)) {
+            let Some((_, xp)) = x_axis.map_value(st.time) else { continue };
+            let mut se_lines: Vec<(PointPt, PointPt)> =
+                y_axis.map_interval(lo_v, hi_v).iter().map(|s| (PointPt::new(xp, s.start_pt), PointPt::new(xp, s.end_pt))).collect();
+            let caps = [lo_v, hi_v].into_iter().filter_map(|v| y_axis.map_value(v));
+            se_lines.extend(caps.map(|(_, yp)| (PointPt::new(xp - 2.0, yp), PointPt::new(xp + 2.0, yp))));
+            for (p0, p1) in se_lines {
                 scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(xp, yp_lo), PointPt::new(xp, yp_hi)),
-                    fill: None,
-                    stroke: Some(se_stroke),
-                    clip: Some(stroke_clip),
-                });
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(xp - 2.0, yp_lo), PointPt::new(xp + 2.0, yp_lo)),
-                    fill: None,
-                    stroke: Some(se_stroke),
-                    clip: Some(stroke_clip),
-                });
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(xp - 2.0, yp_hi), PointPt::new(xp + 2.0, yp_hi)),
+                    path: Path2D::line(p0, p1),
                     fill: None,
                     stroke: Some(se_stroke),
                     clip: Some(stroke_clip),

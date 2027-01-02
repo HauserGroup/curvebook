@@ -415,6 +415,17 @@ pub struct AxisErrorTarget<'a> {
     pub style: &'a crate::ResolvedFigureStyle,
 }
 
+/// Say once per figure that an error bar reaches past the axis.
+#[doc(hidden)]
+pub fn warn_cut_error_bar(warnings: &mut Vec<ChartWarning>) {
+    if !warnings.iter().any(|w| w.code == "error_bar_cut") {
+        warnings.push(ChartWarning::new(
+            "error_bar_cut",
+            "at least one error bar ends outside the axis range or in an axis break; the part beyond the axis is not shown",
+        ));
+    }
+}
+
 /// Directional vertical or horizontal error-bar rendering with clean log-axis floor clipping
 /// and continuation across discontinuous broken-axis segments.
 #[doc(hidden)]
@@ -459,6 +470,12 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
             "log_axis_floor_clip",
             format!("lower error-bar endpoint ({lo_data:.4e}) is non-positive on {:?} axis; clipped cleanly to segment floor", log_seg.scale),
         ));
+    }
+
+    // An end at or below zero on a log axis has its own message above.
+    let hidden_end = |v: f64| axis.map_value(v).is_none() && !(v <= 0.0 && axis.segments.iter().any(|s| is_log_like(s.scale)));
+    if (draw_lo && hidden_end(lo_data)) || (draw_hi && hidden_end(hi_data)) {
+        warn_cut_error_bar(warnings);
     }
 
     let eff_lo = if draw_lo { lo_data } else { center_data };

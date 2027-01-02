@@ -110,11 +110,18 @@ fn extract_parts_of_whole_slices(graph: &GraphSheet, doc: &ProjectDocument, warn
     let Some(ds) = resolve_fresh_data_sheet_or_upstream(doc, &graph.spec.primary_source_sheet_id, warnings) else { return Vec::new() };
     let series_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
     match &ds.archetype {
-        TableArchetype::PartsOfWhole(pow) => pow.fractions_for_series(series_idx).unwrap_or_default(),
+        TableArchetype::PartsOfWhole(pow) => match pow.fractions_for_series(series_idx) {
+            Ok(slices) => slices,
+            Err(err) => {
+                warnings.push(ChartWarning::new("invalid_slice_value", format!("figure not drawn: {err}")));
+                Vec::new()
+            }
+        },
         TableArchetype::Column(col) => {
             let Some(col_data) = col.data_sets.get(series_idx) else { return Vec::new() };
             let mut raw = Vec::new();
             let mut max_val = 0.0_f64;
+            let mut negative = 0_usize;
             for (r, subs) in col_data.cells.iter().enumerate() {
                 if let Some(val) = subs.first().and_then(|c| c.active_number())
                     && val.is_finite()
@@ -125,7 +132,13 @@ fn extract_parts_of_whole_slices(graph: &GraphSheet, doc: &ProjectDocument, warn
                     }
                     let lbl = col.row_titles.get(r).cloned().unwrap_or_else(|| format!("Item {}", r + 1));
                     raw.push((r, lbl, val));
+                } else if subs.first().and_then(|c| c.active_number()).is_some() {
+                    negative += 1;
                 }
+            }
+            if negative > 0 {
+                let message = format!("{negative} value(s) left out of the figure: a slice cannot be negative");
+                warnings.push(ChartWarning::new("negative_slices_omitted", message));
             }
             let scaled_total = if max_val > 0.0 {
                 let scaled: Vec<f64> = raw.iter().map(|(_, _, val)| *val / max_val).collect();

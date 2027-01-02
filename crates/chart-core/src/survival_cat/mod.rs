@@ -11,9 +11,9 @@ use curvebook_text::ExportTypography;
 
 #[doc(hidden)]
 pub use shared::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, draw_graph_annotations, layout_and_render_segmented_chrome,
-    normalize_domain_fraction, path_close, path_line, path_move, polygon_path, resolve_graph_text, sanitize_range, solid_stroke, text_metrics,
-    update_plot_rect_for_labels,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, draw_graph_annotations, fit_names_under_axis,
+    layout_and_render_segmented_chrome, normalize_domain_fraction, path_close, path_line, path_move, polygon_path, resolve_graph_text,
+    sanitize_range, solid_stroke, text_metrics, update_plot_rect_for_labels,
 };
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};

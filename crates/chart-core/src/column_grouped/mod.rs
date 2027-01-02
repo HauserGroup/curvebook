@@ -36,7 +36,7 @@ pub use nested::{
 #[doc(hidden)]
 pub use raincloud::{RaincloudRenderCfg, render_raincloud_obs};
 #[doc(hidden)]
-pub use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds};
+pub use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds, warn_hidden_summary};
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
@@ -163,43 +163,66 @@ fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool, legacy_v1
 struct HorizontalPlotLayout<'a> {
     has_y2: bool,
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    legend_repeats_axis: bool,
     tick_positions: &'a [(f64, String)],
     active_bracket_est: usize,
     has_cld: bool,
     bottom_caption_extra_pt: f64,
 }
 
+/// Returns the width taken on the right for comparisons, and `false` when the legend has to go: it
+/// only repeats the names beside the axis, and the page is too narrow for both.
 fn configure_horizontal_plot_rect(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
     layout: HorizontalPlotLayout<'_>,
     typography: &curvebook_text::ExportTypography,
-) -> f64 {
-    configure_plot_rect_for_y_ticks(
-        graph,
-        Some(doc),
-        scene,
-        &YTickMarginLayout {
-            has_y2: layout.has_y2,
-            extra_bottom_pt: cld_reserved_bottom_margin_pt(layout.has_cld) + layout.bottom_caption_extra_pt,
-            legend_reserve: layout.legend_reserve,
-            y_ticks: layout.tick_positions,
-            ..Default::default()
-        },
-        typography,
-    );
+) -> (f64, bool) {
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let mut margins = YTickMarginLayout {
+        has_y2: layout.has_y2,
+        extra_bottom_pt: cld_reserved_bottom_margin_pt(layout.has_cld) + layout.bottom_caption_extra_pt,
+        legend_reserve: layout.legend_reserve,
+        y_ticks: layout.tick_positions,
+        ..Default::default()
+    };
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &margins, typography);
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
+    let name_pt = if legacy_v1 { 8.0 } else { style.tick_pt };
     let max_cat_w_pt = layout
         .tick_positions
         .iter()
-        .map(|(_, lbl)| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), 8.0, typography, None).width_pt)
+        .map(|(_, lbl)| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), name_pt, typography, None).width_pt)
         .fold(0.0_f64, f64::max);
+    let mut legend_fits = true;
     if max_cat_w_pt > 0.0 {
         let min_left = if has_y_title { 28.0 + max_cat_w_pt + 10.0 } else { 14.0 + max_cat_w_pt + 8.0 };
+        let max_left_frac = if legacy_v1 { 0.42 } else { 0.65 };
+        let max_left = |r: crate::scene::RectPt, canvas_w: f64| (canvas_w * max_left_frac).min((r.right() - 40.0).max(r.x));
+        if !legacy_v1
+            && layout.legend_repeats_axis
+            && matches!(layout.legend_reserve, Some(crate::scales::AutoLegendReserve::RightGutter(_)))
+            && min_left > max_left(scene.plot_rect_pt, scene.width_pt)
+        {
+            legend_fits = false;
+            margins.legend_reserve = None;
+            configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &margins, typography);
+        }
+        // A legend below takes height, which the names need to stand one above the other.
+        let row_h = scene.plot_rect_pt.height / (layout.tick_positions.len().max(1) as f64);
+        if !legacy_v1
+            && layout.legend_repeats_axis
+            && matches!(layout.legend_reserve, Some(crate::scales::AutoLegendReserve::BottomBand(_)))
+            && row_h < name_pt * 1.15
+        {
+            legend_fits = false;
+            margins.legend_reserve = None;
+            configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &margins, typography);
+        }
         let right = scene.plot_rect_pt.right();
-        let max_left = (scene.width_pt * 0.42).min((right - 40.0).max(scene.plot_rect_pt.x));
-        let new_left = scene.plot_rect_pt.x.max(min_left).min(max_left);
+        let new_left = scene.plot_rect_pt.x.max(min_left).min(max_left(scene.plot_rect_pt, scene.width_pt));
         scene.plot_rect_pt.x = new_left;
         scene.plot_rect_pt.width = (right - new_left).max(40.0);
     }
@@ -208,9 +231,9 @@ fn configure_horizontal_plot_rect(
     if extra_right > 0.0 {
         let shrink = extra_right.min((scene.plot_rect_pt.width - 40.0).max(0.0));
         scene.plot_rect_pt.width -= shrink;
-        shrink
+        (shrink, legend_fits)
     } else {
-        0.0
+        (0.0, legend_fits)
     }
 }
 
@@ -219,19 +242,23 @@ struct VerticalPlotLayout<'a> {
     top_extra_pt: f64,
     bottom_extra_pt: f64,
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    legend_repeats_axis: bool,
     tick_positions: &'a [(f64, String)],
+    cat_vals: &'a [f64],
     val_vals: &'a [f64],
     include_zero: bool,
     headroom: f64,
 }
 
+/// Returns `false` when the legend has to go: it only repeats the slanted names under the axis, and
+/// the page is too short for both.
 fn configure_vertical_plot_rect(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
     layout: VerticalPlotLayout<'_>,
     typography: &curvebook_text::ExportTypography,
-) {
+) -> bool {
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, layout.top_extra_pt);
     let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
@@ -253,11 +280,53 @@ fn configure_vertical_plot_rect(
         ..Default::default()
     };
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
-    let cat_x = estimate_categorical_x_margins_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
-    if cat_x.extra_bottom_pt > 0.0 || cat_x.min_left_pt > 0.0 {
-        (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt + layout.bottom_extra_pt, cat_x.min_left_pt);
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
+    let names_need = |plot_w: f64| {
+        if legacy_v1 {
+            return estimate_categorical_x_margins_pt(graph, doc, plot_w, layout.tick_positions, typography);
+        }
+        let axis = build_category_axis(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            0.0,
+            plot_w,
+            layout.cat_vals,
+            !layout.tick_positions.is_empty(),
+            legacy_v1,
+        );
+        let mapped: Vec<(f64, &str)> =
+            layout.tick_positions.iter().filter_map(|(x, name)| axis.map_value(*x).map(|(_, x_pt)| (x_pt, name.as_str()))).collect();
+        crate::cartesian::mapped_categorical_x_margins_pt(graph, doc, plot_w, &mapped, typography)
+    };
+    let mut cat_x = names_need(scene.plot_rect_pt.width);
+    // Slanted names narrow the plot, and a narrower plot may turn them further.
+    for _ in 0..if legacy_v1 { 1 } else { 5 } {
+        if cat_x.extra_bottom_pt > 0.0 || cat_x.min_left_pt > 0.0 {
+            (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt + layout.bottom_extra_pt, cat_x.min_left_pt);
+            configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
+        }
+        let again = names_need(scene.plot_rect_pt.width);
+        if legacy_v1 || (again.extra_bottom_pt <= cat_x.extra_bottom_pt + 0.1 && again.min_left_pt <= scene.plot_rect_pt.x + 0.1) {
+            break;
+        }
+        // Only grow: a wider plot would turn the names back and ask for the other margin again.
+        cat_x.extra_bottom_pt = cat_x.extra_bottom_pt.max(again.extra_bottom_pt);
+        cat_x.min_left_pt = cat_x.min_left_pt.max(again.min_left_pt);
     }
+    if !legacy_v1
+        && layout.legend_repeats_axis
+        && cat_x.extra_bottom_pt > 0.0
+        && let Some(crate::scales::AutoLegendReserve::BottomBand(band_pt)) = layout.legend_reserve
+    {
+        let with_legend = scene.plot_rect_pt;
+        y_margin_layout.legend_reserve = None;
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
+        let names_only = scene.plot_rect_pt;
+        if names_only.bottom() - with_legend.bottom() < band_pt - 0.5 {
+            return false;
+        }
+        scene.plot_rect_pt = with_legend;
+    }
+    true
 }
 
 struct OrientedAxisDomains<'a> {
@@ -472,6 +541,24 @@ fn series_draw_order(items: &[CategorySlotItem], legacy_v1: bool) -> Vec<(usize,
     draw_order
 }
 
+/// True when every legend entry only repeats the name of a group on the axis.
+///
+/// In a grouped table the axis names the rows and the legend the columns, also when the names are equal.
+fn legend_repeats_axis_names(items: &[CategorySlotItem], legend: &[crate::scales::LegendEntry], ticks: &[(f64, String)]) -> bool {
+    items.iter().all(|it| it.row_label.is_none()) && legend.iter().all(|it| ticks.iter().any(|(_, name)| name.trim() == it.label.trim()))
+}
+
+fn leave_out_legend_unless(fits: bool, legend: &mut Vec<crate::scales::LegendEntry>, warnings: &mut Vec<ChartWarning>) {
+    if fits {
+        return;
+    }
+    legend.clear();
+    warnings.push(ChartWarning::new(
+        "legend_omitted_repeats_axis",
+        "legend left out: it repeats the group names on the axis, and the page has no room for both",
+    ));
+}
+
 #[doc(hidden)]
 pub fn compile_column_or_grouped_graph_with_typography(
     graph: &GraphSheet,
@@ -517,7 +604,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt)
             + if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 }
     };
-    let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary, Some(doc))).unwrap_or_default();
+    let mut legend_items = primary_opt.map(|primary| build_legend_items(graph, primary, Some(doc))).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let legend_reserve = crate::scales::auto_legend_reserve(
         &graph.spec.legend,
@@ -530,7 +617,8 @@ pub fn compile_column_or_grouped_graph_with_typography(
 
     let (nested_caption_lines, bottom_caption_extra_pt) = resolve_nested_caption_lines(graph, primary_opt, scene.width_pt, typography);
 
-    let applied_extra_right = if is_horizontal {
+    let legend_repeats_axis = legend_repeats_axis_names(&items, &legend_items, &tick_positions);
+    let (applied_extra_right, mut legend_fits) = if is_horizontal {
         configure_horizontal_plot_rect(
             graph,
             doc,
@@ -538,6 +626,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
             HorizontalPlotLayout {
                 has_y2,
                 legend_reserve,
+                legend_repeats_axis,
                 tick_positions: &tick_positions,
                 active_bracket_est,
                 has_cld: resolved_cld.is_some(),
@@ -546,7 +635,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
             typography,
         )
     } else {
-        0.0
+        (0.0, true)
     };
 
     let Some(primary) = primary_opt else {
@@ -591,7 +680,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1)
     };
     if !is_horizontal {
-        configure_vertical_plot_rect(
+        legend_fits = configure_vertical_plot_rect(
             graph,
             doc,
             scene,
@@ -600,7 +689,9 @@ pub fn compile_column_or_grouped_graph_with_typography(
                 top_extra_pt,
                 bottom_extra_pt: cld_reserved_bottom_margin_pt(resolved_cld.is_some()) + bottom_caption_extra_pt,
                 legend_reserve,
+                legend_repeats_axis,
                 tick_positions: &tick_positions,
+                cat_vals: &cat_vals,
                 val_vals: &val_vals,
                 include_zero,
                 headroom,
@@ -608,6 +699,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
             typography,
         );
     }
+    leave_out_legend_unless(legend_fits, &mut legend_items, &mut scene.warnings);
     if matches!(graph.spec.aspect_mode, curvebook_doc::AspectMode::Fixed(_)) {
         scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(scene.plot_rect_pt, graph.spec.aspect_mode, None, None);
     }

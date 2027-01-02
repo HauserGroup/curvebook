@@ -4,6 +4,7 @@ use curvebook_doc::{AxisThreshold, BreakOrnament, FigureStyleProfile, FramePrese
 use curvebook_palette::Rgba8;
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText};
 
+use super::label_thinning::{LabelThinning, XTickLabel, clear_label_thinning, clear_labels_across_breaks};
 use super::resolve_categorical_x_tick_layout;
 use super::segmented_axis::{SegmentedAxis, expand_doc_text, primary_info_sheet_id, resolve_segmented_additional_ticks, stroke_with_dash};
 use crate::scales::{
@@ -649,6 +650,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     let mut emitted_mult = None;
     let num_rotated = axis.tick_angle_deg.abs() > 15.0;
     let num_y_off = if num_rotated { 10.0 } else { 13.0 };
+    let mut segment_labels: Vec<Vec<XTickLabel>> = Vec::with_capacity(axis.segments.len());
     for seg in &axis.segments {
         let label_spec = crate::scales::SegmentTickLabelSpec {
             is_horizontal: true,
@@ -673,7 +675,20 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for (_, x_pt, rich) in majors {
+        let half_w = |rich: &RichText| 0.5 * curvebook_text::measure_text_pt_with_typography(rich, style.tick_pt, typography, None).width_pt;
+        let mut labels: Vec<XTickLabel> =
+            majors.into_iter().map(|(value, x_pt, rich)| XTickLabel { value, x_pt, half_w: half_w(&rich), rich, shown: true }).collect();
+        if !legacy_v1 && seg.major_tick_interval.is_none() && axis.tick_angle_deg == 0.0 {
+            let thinning = clear_label_thinning(&labels.iter().map(|l| (l.value, l.x_pt, l.half_w)).collect::<Vec<_>>(), 1.0);
+            labels.iter_mut().enumerate().for_each(|(i, l)| l.shown = thinning.shows(i));
+        }
+        segment_labels.push(labels);
+    }
+    if !legacy_v1 && axis.tick_angle_deg == 0.0 {
+        clear_labels_across_breaks(&mut segment_labels);
+    }
+    for labels in segment_labels {
+        for XTickLabel { x_pt, rich, shown, .. } in labels {
             major_pts.push(x_pt);
             if let Some((o0, o1)) = major_span {
                 primitives.push(ScenePrimitive::Path {
@@ -683,7 +698,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                     clip: None,
                 });
             }
-            if axis.show_tick_labels {
+            if axis.show_tick_labels && shown {
                 let anchor = if num_rotated { TextAnchor::End } else { TextAnchor::Middle };
                 let (_, right_ext, drop_ext) =
                     crate::cartesian::x_tick_extents_pt(&rich, style.tick_pt, axis.tick_angle_deg, anchor, num_y_off, typography);
@@ -800,7 +815,14 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for (_, y_pt, rich) in majors {
+        let thinning = if legacy_v1 || seg.major_tick_interval.is_some() || axis.tick_angle_deg != 0.0 {
+            LabelThinning::NONE
+        } else {
+            // Digits are about 0.72 em tall.
+            let half_h = 0.36 * ctx.style.tick_pt;
+            clear_label_thinning(&majors.iter().map(|(value, y_pt, _)| (*value, *y_pt, half_h)).collect::<Vec<_>>(), 1.0)
+        };
+        for (i, (_, y_pt, rich)) in majors.into_iter().enumerate() {
             major_pts.push(y_pt);
             if let Some((o0, o1)) = major_span {
                 primitives.push(ScenePrimitive::Path {
@@ -810,7 +832,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                     clip: None,
                 });
             }
-            if axis.show_tick_labels {
+            if axis.show_tick_labels && thinning.shows(i) {
                 primitives.push(ScenePrimitive::Text(PositionedText {
                     rich,
                     anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),

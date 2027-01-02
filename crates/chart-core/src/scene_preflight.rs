@@ -4,7 +4,7 @@ use curvebook_text::{
     ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, effective_span_scale, measure_text_pt_with_typography, metrics::split_rich_text_lines,
 };
 
-use super::{ChartScene, Path2D, PathCmd, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage};
+use super::{ChartScene, Path2D, PathCmd, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, TextAnchor};
 
 fn intersect_clip_rect(a: RectPt, b: RectPt) -> RectPt {
     let x0 = a.x.max(b.x);
@@ -239,15 +239,19 @@ fn text_overflow_edges(t: &PositionedText, scene: &ChartScene, active_clip: Opti
     edges
 }
 
-fn format_clipped_label_sample(t: &PositionedText, edges: &[&'static str]) -> String {
+fn text_snippet(t: &PositionedText) -> String {
     let raw = t.rich.plain_text();
     let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let snippet = if compact.chars().count() > 36 {
+    if compact.chars().count() > 36 {
         let prefix: String = compact.chars().take(35).collect();
         format!("{prefix}…")
     } else {
         compact
-    };
+    }
+}
+
+fn format_clipped_label_sample(t: &PositionedText, edges: &[&'static str]) -> String {
+    let snippet = text_snippet(t);
     let edge_str = edges.join("/");
     let edge_noun = if edges.len() == 1 { "edge" } else { "edges" };
     format!("\"{snippet}\" ({edge_str} {edge_noun})")
@@ -443,6 +447,7 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
             ),
         });
     }
+    issues.extend(detect_text_overlaps(scene, typography));
     issues.extend(detect_inlay_overlaps(scene));
     issues
 }
@@ -630,6 +635,84 @@ fn is_data_group(id: &str) -> bool {
         || id.starts_with("curve")
         || id.starts_with("fit-")
         || id == "error-bars"
+}
+
+/// Corners of the ink of each line of a text: capitals and digits, without the empty space above
+/// and below them, turned with the text.
+fn text_line_corners(t: &PositionedText, typography: &ExportTypography) -> Vec<[PointPt; 4]> {
+    let (sin, cos) = t.rotation_deg.to_radians().sin_cos();
+    let line_step = t.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
+    let mut out = Vec::new();
+    for (i, line) in split_rich_text_lines(&t.rich).iter().enumerate() {
+        let width = measure_text_pt_with_typography(line, t.font_size_pt, typography, None).width_pt;
+        let x0 = match t.anchor {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => -0.5 * width,
+            TextAnchor::End => -width,
+        };
+        let bottom = (i as f64) * line_step;
+        let top = bottom - 0.72 * t.font_size_pt;
+        let corners = [(x0, top), (x0 + width, top), (x0 + width, bottom), (x0, bottom)]
+            .map(|(x, y)| PointPt::new(t.anchor_pt.x + x * cos - y * sin, t.anchor_pt.y + x * sin + y * cos));
+        if width > 0.0 && corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            out.push(corners);
+        }
+    }
+    out
+}
+
+/// Smallest shift that separates two turned boxes, or a value `<= 0` when they are apart.
+fn corners_overlap_depth(a: &[PointPt; 4], b: &[PointPt; 4]) -> f64 {
+    let mut depth = f64::INFINITY;
+    for [p0, p1, p2, _] in [a, b] {
+        for (from, to) in [(p0, p1), (p1, p2)] {
+            let (nx, ny) = (to.y - from.y, from.x - to.x);
+            let len = nx.hypot(ny);
+            if len <= 1e-9 {
+                return 0.0;
+            }
+            let span = |q: &[PointPt; 4]| {
+                q.iter().map(|p| (p.x * nx + p.y * ny) / len).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)))
+            };
+            let ((a_lo, a_hi), (b_lo, b_hi)) = (span(a), span(b));
+            depth = depth.min(a_hi.min(b_hi) - a_lo.max(b_lo));
+        }
+    }
+    depth
+}
+
+/// Report texts drawn over each other (`text_overlap`).
+fn detect_text_overlaps(scene: &ChartScene, typography: &ExportTypography) -> Option<PreflightIssue> {
+    const MIN_DEPTH_PT: f64 = 1.5;
+    let mut texts: Vec<(f64, f64, [PointPt; 4], &PositionedText)> = Vec::new();
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Text(t) = prim
+            && text_is_visible(t)
+        {
+            for corners in text_line_corners(t, typography) {
+                let (lo, hi) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+                texts.push((lo, hi, corners, t));
+            }
+        }
+    }
+    texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut count = 0_usize;
+    let mut sample = None;
+    for (i, (_, hi, corners, t)) in texts.iter().enumerate() {
+        for (_, _, other_corners, other) in texts.iter().skip(i + 1).take_while(|o| o.0 < *hi) {
+            if corners_overlap_depth(corners, other_corners) > MIN_DEPTH_PT {
+                count += 1;
+                sample.get_or_insert_with(|| format!("\"{}\" and \"{}\"", text_snippet(t), text_snippet(other)));
+            }
+        }
+    }
+    let sample = sample?;
+    let noun = if count == 1 { "pair of labels is" } else { "pairs of labels are" };
+    Some(PreflightIssue {
+        code: String::from("text_overlap"),
+        severity: String::from("warn"),
+        message: format!("{count} {noun} drawn over each other, for example {sample}"),
+    })
 }
 
 /// Detect pairwise inlay-on-inlay overlaps (`inlay_overlap`) and inlays colliding with plotted

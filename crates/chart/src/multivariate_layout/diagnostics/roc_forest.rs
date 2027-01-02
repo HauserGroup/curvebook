@@ -13,18 +13,16 @@ use curvebook_text::{RichText, parse_markup};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
 use super::scatter_common::{
-    apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
+    apply_default_axis_titles, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame,
+    proportional_axis_pad, warn_hidden_marks,
 };
 use super::{
     find_header_col, find_matching_result_where_checked, has_blocked_matching_result, raw_matching_results, resolve_source_data_sheet_checked,
     result_cell_num,
 };
 use crate::markers::emit_marker;
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, ScenePrimitive, TextAnchor};
-use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, layout_and_render_segmented_chrome, path_close, path_line, path_move, polygon_path,
-    solid_stroke, text_metrics,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, polygon_path, solid_stroke, text_metrics};
 use crate::xy::is_log_like;
 
 // 2d. ROC Curve (Sensitivity vs 1-Specificity + Diagonal + AUC)
@@ -51,52 +49,22 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, x_scale), (0.0, y_scale), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
-    if let (Some((_, x0)), Some((_, y0)), Some((_, x1)), Some((_, y1))) =
-        (x_axis.map_value(0.0), y_axis.map_value(0.0), x_axis.map_value(x_scale), y_axis.map_value(y_scale))
-    {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(x0, y0), PointPt::new(x1, y1)),
-            fill: None,
-            stroke: Some(solid_stroke(Rgba8::rgb(130, 138, 148), 1.0, LineDashStyle::Dashed)),
-            clip: Some(r),
-        });
-    }
+    let chance_stroke = solid_stroke(Rgba8::rgb(130, 138, 148), 1.0, LineDashStyle::Dashed);
+    emit_mapped_polyline(scene, &x_axis, &y_axis, [(0.0, 0.0), (x_scale, y_scale)].into_iter(), chance_stroke);
 
     let color = graph.spec.palette.color_at(0);
-    let mut curve_p = Path2D::new();
-    let mut area_p = Path2D::new();
-    let mut started = false;
-    let mut last_px = r.right();
-    for &(fpr, tpr) in &points {
-        let (Some((_, px)), Some((_, py))) =
-            (x_axis.map_value(crate::clamp_f64_safe(fpr, 0.0, 1.0) * x_scale), y_axis.map_value(crate::clamp_f64_safe(tpr, 0.0, 1.0) * y_scale))
-        else {
-            continue;
-        };
-        if !started {
-            path_move(&mut curve_p, PointPt::new(px, py));
-            path_move(&mut area_p, PointPt::new(px, r.bottom()));
-            path_line(&mut area_p, PointPt::new(px, py));
-            started = true;
-        } else {
-            path_line(&mut curve_p, PointPt::new(px, py));
-            path_line(&mut area_p, PointPt::new(px, py));
-        }
-        last_px = px;
-    }
+    let curve: Vec<(f64, f64)> =
+        points.iter().map(|&(fpr, tpr)| (crate::clamp_f64_safe(fpr, 0.0, 1.0) * x_scale, crate::clamp_f64_safe(tpr, 0.0, 1.0) * y_scale)).collect();
+    let hidden = curve.iter().filter(|&&(x, y)| x_axis.map_value(x).is_none() || y_axis.map_value(y).is_none()).count();
+    warn_hidden_marks(scene, hidden, "ROC curve point");
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let curve_clip = if legacy_v1 { r } else { r.expand(1.5) };
-    if started {
-        path_line(&mut area_p, PointPt::new(last_px, r.bottom()));
-        path_close(&mut area_p);
-        scene.primitives.push(ScenePrimitive::Path { path: area_p, fill: Some(alpha_fill(color, 34)), stroke: None, clip: Some(r) });
-        scene.primitives.push(ScenePrimitive::Path {
-            path: curve_p,
-            fill: None,
-            stroke: Some(solid_stroke(color, 2.0, LineDashStyle::Solid)),
-            clip: Some(curve_clip),
-        });
+    crate::xy::emit_area_under_line(scene, &curve, (&x_axis, &y_axis), 0.0, color.with_alpha(34));
+    let curve_stroke = solid_stroke(color, 2.0, LineDashStyle::Solid);
+    let mut diag = crate::scales::ScaleDiagnostics::default();
+    for part in crate::scales::split_polyline_across_segments(&curve, &x_axis.resolved, &y_axis.resolved, &mut diag) {
+        let clip = if legacy_v1 { part.clip_rect } else { part.clip_rect.expand(1.5) };
+        scene.primitives.push(ScenePrimitive::Path { path: part.path, fill: None, stroke: Some(curve_stroke), clip: Some(clip) });
     }
 
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -380,6 +348,8 @@ struct ForestExtracted {
     is_fdr: bool,
     is_unadjusted: bool,
     disclosure_label: Option<String>,
+    /// Title of the estimate column of a raw table when it names a ratio (`Hazard ratio`).
+    ratio_column: Option<String>,
 }
 
 pub(in crate::multivariate_layout) fn compile_forest_plot(
@@ -402,6 +372,12 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             is_log_init || extracted.is_ratio_scale || title_implies_ratio
         }
     };
+    if let Some(title) = extracted.ratio_column.take().filter(|_| !is_ratio && graph.spec.forest_ratio_scale.is_none()) {
+        let message = format!(
+            "'{title}' sounds like a ratio, but the figure treats it as a difference (no effect = 0); turn on the ratio scale if it is a ratio"
+        );
+        scene.warnings.push(ChartWarning::new("forest_ratio_read_as_difference", message));
+    }
     let mut working_graph = graph.clone();
     if is_ratio
         && let [seg] = working_graph.spec.x_axis.segments.as_mut_slice()
@@ -503,6 +479,8 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let pooled_col = graph.spec.palette.color_at(1);
     let avail_left_w = (r.x - 6.0 - 2.0).max(8.0);
     let avail_right_w = (scene.width_pt - 2.0 - (r.right() + 6.0)).max(8.0);
+    let mut hidden_estimates = 0_usize;
+    let mut hidden_limits = 0_usize;
     for (idx, (entry, ci_text)) in entries.iter().zip(ci_labels.iter()).enumerate() {
         let cy = r.y + ((idx as f64) + 0.5) * row_h;
         let mut raw_rich = RichText::plain(&entry.label);
@@ -554,6 +532,11 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             continue;
         }
         let x_est_opt = x_axis.map_value(entry.estimate);
+        hidden_estimates += usize::from(x_est_opt.is_none());
+        let cut_end = |v: f64, open: bool| !open && !(is_log && v <= 0.0) && x_axis.map_value(v).is_none();
+        if !entry.is_point_only {
+            hidden_limits += usize::from(cut_end(entry.lower, entry.lower_open)) + usize::from(cut_end(entry.upper, entry.upper_open));
+        }
         if is_log && (entry.lower <= 0.0 || entry.upper <= 0.0 || entry.estimate <= 0.0) {
             scene.warnings.push(ChartWarning::new(
                 "log_axis_floor_clip",
@@ -640,6 +623,8 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             }
         }
     }
+    warn_hidden_marks(scene, hidden_estimates, "estimate");
+    warn_hidden_marks(scene, hidden_limits, "confidence limit");
     if let Some(lbl) = disclosure_label {
         super::contrast_forest::emit_comparison_disclosure_badge(scene, &lbl, typography);
     }
@@ -897,6 +882,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         is_fdr: false,
         is_unadjusted: false,
         disclosure_label: None,
+        ratio_column: None,
     };
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_forest_result_sheet) {
         if let Some(cf) = super::contrast_forest::extract_contrast_forest_entries(graph, res, warnings) {
@@ -912,6 +898,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 is_fdr: cf.is_fdr,
                 is_unadjusted: cf.is_unadjusted,
                 disclosure_label: cf.disclosure_label,
+                ratio_column: None,
             };
         }
         if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals || t.kind == ResultTabKind::MainSummary)
@@ -1016,6 +1003,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     is_fdr: false,
                     is_unadjusted: false,
                     disclosure_label: None,
+                    ratio_column: None,
                 };
             }
         }
@@ -1028,6 +1016,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     }
 
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else { return empty };
+    let mut ratio_column = None;
     let mut sink = ForestEntrySink { entries: Vec::new(), warnings, omitted_zero_width_ci: false };
     match &ds.archetype {
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 3 => {
@@ -1054,6 +1043,9 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             let (Some(&c_est), Some(&c_lo), Some(&c_hi)) = (num_cols.first(), num_cols.get(1), num_cols.get(2)) else {
                 return empty;
             };
+            super::warn_incomplete_rows(ds, &[c_est, c_lo, c_hi], sink.warnings);
+            let names_ratio = mv.variables.get(c_est).is_some_and(|v| title_implies_ratio_scale(&v.title));
+            ratio_column = mv.variables.get(c_est).filter(|_| names_ratio).map(|v| v.title.clone());
             for r in 0..mv.row_count() {
                 if let (Some(est), Some(s1), Some(s2)) = (
                     mv.variables.get(c_est).and_then(|v| v.cells.get(r)).and_then(|c| c.active_number()),
@@ -1086,6 +1078,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 [a, b, c, ..] => (*a, *b, *c),
                 _ => (0, 1, 2),
             };
+            super::warn_incomplete_rows(ds, &[c0, c1, c2], sink.warnings);
             for r in 0..col.row_count() {
                 if let (Some(est), Some(s1), Some(s2)) = (
                     col.data_sets.get(c0).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
@@ -1117,6 +1110,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         is_fdr: false,
         is_unadjusted: false,
         disclosure_label: None,
+        ratio_column,
     }
 }
 

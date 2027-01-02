@@ -12,6 +12,7 @@ use curvebook_text::RichText;
 
 use super::scatter_common::{
     apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, layout_diag_xy_frame,
+    warn_hidden_marks,
 };
 use super::{find_header_col, find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
@@ -104,7 +105,11 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         && let Some(seg) = frame_graph.spec.x_axis.segments.first_mut()
         && seg.major_tick_interval.is_none()
     {
-        seg.major_tick_interval = Some(1.0);
+        // Whole numbers only, as many as have room.
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+        let pt_per_k = 0.7 * scene.width_pt / (k_max - k_min + 1.0);
+        seg.major_tick_interval = Some(if legacy_v1 { 1.0 } else { (1.6 * style.tick_pt / pt_per_k).ceil().max(1.0) });
     }
 
     let (x_axis, y_axis) = layout_diag_xy_frame(
@@ -133,13 +138,19 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
             ((x_opt_pt + 4.0).min(r.right() - 28.0), TextAnchor::Start)
         };
         let style = crate::resolve_figure_style(doc, &graph.spec);
+        let paper = scene.background.unwrap_or(Rgba8::WHITE);
+        let label_color = if matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+            accent
+        } else {
+            accent.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK)
+        };
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(k_text),
             anchor_pt: PointPt::new(lbl_x, r.y + 11.0),
             anchor,
             font_size_pt: style.threshold_label_pt,
             rotation_deg: 0.0,
-            color: accent,
+            color: label_color,
         }));
     }
 
@@ -155,8 +166,10 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         ErrorBarSpec { stroke_width_pt: Some(style.error_bar_pt), cap_width_pt: Some(6.4), color: Some(primary), ..ErrorBarSpec::default() };
     let opt_eb =
         ErrorBarSpec { stroke_width_pt: Some(style.error_bar_pt * 1.15), cap_width_pt: Some(6.4), color: Some(accent), ..ErrorBarSpec::default() };
+    let mut hidden = 0_usize;
     for (idx, pt) in pts.iter().enumerate() {
         let (Some((_, px)), Some((y_seg_idx, py))) = (x_axis.map_value(pt.k), y_axis.map_value(pt.gap)) else {
+            hidden += 1;
             continue;
         };
         let is_opt = optimal_k.is_some_and(|ok| (pt.k - ok).abs() <= 1e-6);
@@ -196,6 +209,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
             value_summary: format!("k={}, Gap={} ± {}", format_point_value(pt.k), format_point_value(pt.gap), format_point_value(pt.se)),
         });
     }
+    warn_hidden_marks(scene, hidden, "gap value");
 
     Ok(())
 }
@@ -269,6 +283,7 @@ fn extract_gap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
             if num_cols.is_empty() {
                 return GapExtracted { points: Vec::new(), optimal_k: None };
             }
+            super::warn_incomplete_rows(ds, &num_cols, warnings);
             let rows: Vec<Vec<f64>> = (0..mv.row_count())
                 .filter_map(|r| {
                     let vals: Option<Vec<f64>> =
