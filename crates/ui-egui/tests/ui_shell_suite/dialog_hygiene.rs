@@ -1418,11 +1418,20 @@ fn transform_y_method_disclosure_and_cycle_button_removal_auto_open_never_mutate
     )?)
     .map_err(err_str)?;
 
-    // Standalone Transform Values: 6 primary Y visible, 5 specialist collapsed, redundant Cycle/Toggle buttons removed.
+    // Standalone Transform Values: compact combobox dropdowns for X and Y (no long radio lists or More transforms disclosure).
     let mut app_tr = app_from_doc(doc.clone());
     app_tr.egui_views.transform_modals.open_kind = Some(TransformModalKind::TransformValues);
     app_tr.egui_views.transform_modals.target_sheet_id = Some(SheetId::new("ds-xy"));
-    let drv_tr = make_commit_driver(app_tr);
+    let mut drv_tr = make_commit_driver(app_tr);
+    assert_present(
+        &drv_tr,
+        &["edit.transform.x_transform", "edit.transform.y_transform", "edit.transform.hook_k"],
+        "primary Transform Values controls",
+    );
+    for removed in ["edit.transform.error_propagation", "edit.transform.y_more_toggle"] {
+        assert!(drv_tr.frame_meta().find_by_widget_id(removed).is_none(), "removed control `{removed}` must be absent");
+    }
+    drv_tr.click_widget_id("edit.transform.y_transform")?;
     assert_present(
         &drv_tr,
         &[
@@ -1432,36 +1441,21 @@ fn transform_y_method_disclosure_and_cycle_button_removal_auto_open_never_mutate
             "edit.transform.y_transform.log2",
             "edit.transform.y_transform.multiply_k",
             "edit.transform.y_transform.divide_k",
-            "edit.transform.hook_k",
+            "edit.transform.y_transform.exp10",
+            "edit.transform.y_transform.reciprocal",
+            "edit.transform.y_transform.sqrt",
+            "edit.transform.y_transform.logit",
+            "edit.transform.y_transform.affine_k",
         ],
-        "primary Transform Values controls",
+        "all 11 Transform Y dropdown options",
     );
-    for removed in ["edit.transform.x_transform", "edit.transform.y_transform", "edit.transform.error_propagation"] {
-        assert!(drv_tr.frame_meta().find_by_widget_id(removed).is_none(), "redundant Cycle/Toggle `{removed}` must be removed");
-    }
-    for hidden in [
-        "edit.transform.y_transform.exp10",
-        "edit.transform.y_transform.reciprocal",
-        "edit.transform.y_transform.sqrt",
-        "edit.transform.y_transform.logit",
-        "edit.transform.y_transform.affine_k",
-    ] {
-        assert!(drv_tr.frame_meta().find_by_widget_id(hidden).is_none(), "specialist Y `{hidden}` must start collapsed");
-    }
 
-    // Reopening saved specialist Y transforms auto-opens, toggling emits zero draft edits, and German fits at 640x420.
+    // Reopening saved specialist Y transforms displays the active value directly in the combobox without mutating draft, and German fits at 640x420.
     let mut app_tr_edit = app_from_doc(doc.clone());
     let snap_sqrt = app_tr_edit.document().clone();
     app_tr_edit.canvas_dialogs.open_edit_parameters(&snap_sqrt, &SheetId::new("res-tr-sqrt"));
-    let mut drv_tr_edit = make_commit_driver(app_tr_edit);
-    assert!(drv_tr_edit.frame_meta().find_by_widget_id("edit.transform.y_transform.sqrt").is_some(), "saved sqrt(Y) must auto-open");
-    let tr_draft_before = drv_tr_edit.state().app.canvas_dialogs.edit_params.draft.clone();
-    drv_tr_edit.click_widget_id("edit.transform.y_more_toggle")?;
-    assert_eq!(drv_tr_edit.state().app.canvas_dialogs.edit_params.draft, tr_draft_before, "closing Y more disclosure must not mutate draft");
-    assert_eq!(widget_label(&drv_tr_edit, "edit.transform.y_more_toggle")?, "More transforms: sqrt(Y)");
-    drv_tr_edit.click_widget_id("edit.transform.y_more_toggle")?;
-    assert_eq!(drv_tr_edit.state().app.canvas_dialogs.edit_params.draft, tr_draft_before, "opening Y more disclosure must not mutate draft");
-    assert_eq!(widget_label(&drv_tr_edit, "edit.transform.y_more_toggle")?, "More transforms");
+    let drv_tr_edit = make_commit_driver(app_tr_edit);
+    assert_eq!(widget_value(&drv_tr_edit, "edit.transform.y_transform")?, Some(json!("sqrt(Y)")), "saved sqrt(Y) must show in Y dropdown");
 
     let mut app_addk = app_from_doc(doc.clone());
     app_addk.set_locale("de");
@@ -1469,17 +1463,10 @@ fn transform_y_method_disclosure_and_cycle_button_removal_auto_open_never_mutate
     app_addk.canvas_dialogs.open_edit_parameters(&snap_addk, &SheetId::new("res-tr-addk"));
     let mut drv_addk_de = ShellFixture::driver_at(app_addk, 640.0, 420.0);
     drv_addk_de.run_settled();
-    assert!(drv_addk_de.state().views.transform_modals.values.y_more_open, "saved Y + K must auto-open More transforms");
-    scroll_modal_until_visible(&mut drv_addk_de, "edit.transform.y_transform.affine_k");
-    assert!(
-        drv_addk_de.frame_meta().find_by_widget_id("edit.transform.y_transform.affine_k").is_some(),
-        "saved Y + K radio must be visible when scrolled"
-    );
-    scroll_modal_until_visible(&mut drv_addk_de, "edit.transform.y_more_toggle");
-    drv_addk_de.click_widget_id("edit.transform.y_more_toggle")?;
-    let y_hdr_de = drv_addk_de.frame_meta().find_by_widget_id("edit.transform.y_more_toggle").ok_or("missing de y_more_toggle")?;
-    assert_eq!(y_hdr_de.label, "Weitere Transformationen: Y + K");
-    assert!(!y_hdr_de.ellipsized && y_hdr_de.clipped_rect.right() <= 640.0, "de Y header must fit at 640x420: {:?}", y_hdr_de.clipped_rect);
+    scroll_modal_until_visible(&mut drv_addk_de, "edit.transform.y_transform");
+    let y_dd_de = drv_addk_de.frame_meta().find_by_widget_id("edit.transform.y_transform").ok_or("missing de y_transform dropdown")?;
+    assert_eq!(y_dd_de.value, Some(json!("Y + K")));
+    assert!(!y_dd_de.ellipsized && y_dd_de.clipped_rect.right() <= 640.0, "de Y dropdown must fit at 640x420: {:?}", y_dd_de.clipped_rect);
     audit_dialog_inspect_sec91(&drv_addk_de.state().app, "transform_values_y_de_640x420");
 
     // Remove Baseline & Extract/Rearrange: redundant Cycle buttons absent while radio controls remain.

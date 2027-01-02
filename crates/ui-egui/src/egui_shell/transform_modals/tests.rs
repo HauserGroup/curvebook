@@ -1204,8 +1204,8 @@ fn transform_modals_accesskit_inspect_and_screenshot_parity() {
         &mut app,
         "Transform Values",
         &[
-            "edit.transform.x_transform.conc_log_m",
-            "edit.transform.x_transform.conc_neg_log_m",
+            "edit.transform.x_transform",
+            "edit.transform.y_transform",
             "edit.transform.x_conc_unit",
             "edit.transform.zero_x_substitute",
             "edit.transform.interchange_xy",
@@ -1387,6 +1387,7 @@ fn untouched_tab_visit_and_commit_preserve_pharmacology_baseline_and_extract_spe
     assert!(commit_edit_transform_draft_if_needed(&app, Some(&xy_ds), TransformModalKind::TransformValues, &mut st, &mut commit_intents));
     assert!(commit_intents.intents().is_empty(), "untouched OK must not emit draft patch");
     let _ = click(&app, &mut st, "edit.transform.mode.pharmacology");
+    let _ = click(&app, &mut st, "edit.transform.pharmacology");
     let clear_intents = click(&app, &mut st, "edit.transform.pharmacology.none");
     assert!(clear_intents.intents().iter().any(|i| matches!(
         i,

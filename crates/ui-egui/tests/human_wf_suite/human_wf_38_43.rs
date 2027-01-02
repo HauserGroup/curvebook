@@ -615,7 +615,9 @@ fn wf43_human_xy_serial_dilution_constrained_4pl_and_auc() -> TestRes {
     let xform_id = run.run_analyze_entry("Transform", "analyze.entry.transform.math")?;
     run.select_sheet(&xform_id)?;
     run.open_cmd_t()?;
+    run.click("edit.transform.x_transform")?;
     run.click("edit.transform.x_transform.log10")?;
+    run.click("edit.transform.y_transform")?;
     run.click("edit.transform.y_transform.none")?;
     run.commit_modal_ok()?;
 

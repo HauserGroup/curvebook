@@ -988,7 +988,7 @@ fn edit_analysis_params_mode_toggle_off_clears_stale_fields_and_passes_engine_up
         "rowstats-away-from-pct",
         "ds-grp",
         AnalysisKind::RowStatistics(RowStatisticsSpec { summary: RowSummaryKind::MedianPercentiles, upper_percentile: Some(90.0) }),
-        &["edit.row_stats.summary.mean_sd"],
+        &["edit.row_stats.summary", "edit.row_stats.summary.mean_sd"],
         &|saved| match saved {
             AnalysisKind::RowStatistics(r) => {
                 assert_eq!(r.summary, RowSummaryKind::MeanSd);

@@ -2141,9 +2141,8 @@ fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10()
     let mut driver = build_pharma_xy_driver();
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
-    click_seq(&mut driver, &["edit.transform.mode.pharmacology", "edit.transform.y_transform.none"])?;
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.none")?, Some(json!(true)));
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!(false)));
+    click_seq(&mut driver, &["edit.transform.mode.pharmacology", "edit.transform.y_transform", "edit.transform.y_transform.none"])?;
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform")?, Some(json!("None")));
     assert_absent(&driver, &["edit.transform.zero_conc_sub", "edit.transform.create_graph"], "pharmacology transform");
 
     driver.click_widget_id("modal.ok")?;
@@ -2174,9 +2173,8 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     let mut driver = build_pharma_xy_driver();
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
-    driver.click_widget_id("edit.transform.y_transform.divide_k")?;
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.divide_k")?, Some(json!(true)));
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!(false)));
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.divide_k"])?;
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform")?, Some(json!("Y / K")));
 
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some());
@@ -2186,7 +2184,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     assert_eq!(driver.state().views.transform_modals.open_kind, Some(TransformModalKind::TransformValues));
     assert!(driver.state().app.document().result_sheets.is_empty());
 
-    driver.click_widget_id("edit.transform.y_transform.multiply_k")?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.multiply_k"])?;
     set_textbox(&mut driver, "edit.transform.constant_k", "2")?;
     assert!(driver.state().views.transform_modals.validation_error.is_none());
     driver.click_widget_id("modal.ok")?;
@@ -2215,7 +2213,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     commit_shell_intents(&mut driver)?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
 
-    driver.click_widget_id("edit.transform.y_transform.multiply_k")?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.multiply_k"])?;
     set_textbox(&mut driver, "edit.transform.constant_k", "3")?;
     driver.click_widget_id("modal.ok")?;
     assert!(driver.state().last_intent_error.is_none());
@@ -2223,7 +2221,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
 
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({}));
     commit_shell_intents(&mut driver)?;
-    driver.click_widget_id("edit.transform.y_transform.divide_k")?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.divide_k"])?;
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
     driver.click_widget_id("modal.cancel")?;

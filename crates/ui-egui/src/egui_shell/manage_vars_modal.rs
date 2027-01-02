@@ -580,7 +580,17 @@ pub fn render_manage_vars_modal(
     );
 
     let (state, intents) = shared;
-    if !wants_kb_before
+    let cur_var =
+        mv_ctx.and_then(|(_, mv)| mv.variables.get(app.grid.variables_dialog.selected_column.unwrap_or(0).min(mv.variables.len().saturating_sub(1))));
+    let manage_vars_clean = compute_manage_vars_revert_steps(app, state) == 0
+        && state.staged_title_unit_drafts.is_empty()
+        && state.staged_level_renames.is_empty()
+        && [state.recode_from_draft.as_str(), state.recode_to_draft.as_str(), state.rename_draft.as_str()].iter().all(|s| s.trim().is_empty())
+        && cur_var.is_none_or(|var| title_unit_draft_matches(&var.title, &state.title_draft, &state.unit_draft));
+    if out.backdrop_clicked && manage_vars_clean && !egui::Popup::is_any_open(ctx) {
+        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
+        intents.push(UiIntent::CancelManageVariables { revert_steps: 0 });
+    } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Enter)
     {

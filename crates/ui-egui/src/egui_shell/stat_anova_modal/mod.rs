@@ -329,6 +329,8 @@ pub fn render_one_way_anova_modal(
         super::ui_kit::dismiss_active_term_definition_popover(ctx);
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents) {
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
     } else {
         super::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
         if let Some(drill_up) = super::ui_kit::take_method_reference_drill_up(ctx) {

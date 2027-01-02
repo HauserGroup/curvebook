@@ -23,7 +23,7 @@ use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-pub(super) use choices::{CheckItem, RadioItem, SegmentItem};
+pub(super) use choices::{CheckItem, DropdownItem, RadioItem, SegmentItem};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(super) use choices::{ChoiceGroupLayout, MAX_INLINE_CHOICE_OPTIONS, MAX_SEGMENTED_OPTIONS, resolve_choice_group_layout};

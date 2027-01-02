@@ -37,7 +37,7 @@ pub fn render_duplicate_analysis_modal(
 
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.duplicate_analysis", tr(locale, "w6.view.modal.analysis_already_exists"), 520.0, 380.0)
             .with_banner(Some("An analysis of this type already exists on this source sheet."), "analyze_picker.dup.banner")
             .with_footer_reserve(40.0),
@@ -111,7 +111,7 @@ pub fn render_change_data_analyzed_modal(
 
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.change_data_analyzed", tr(locale, "btn.change_data_analyzed"), 620.0, 480.0)
             .with_banner(Some(&subtitle), "change_data.status_banner")
             .with_footer_reserve(40.0),

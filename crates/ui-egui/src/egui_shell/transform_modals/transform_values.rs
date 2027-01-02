@@ -9,7 +9,7 @@ use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input}
 use crate::i18n::{LocalePreset, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::{DropdownItem, FormCtx, RadioItem};
 use super::super::ui_kit::{ButtonSpec, ModalUnderlineTabSpec, ghost_button, modal_underline_tab_bar};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{TransformModalCtx, modal_checkbox, modal_secondary_btn, modal_text_field, render_modal_dropdown};
@@ -189,15 +189,20 @@ enum XChoiceKind {
     ConcNegLogM,
 }
 
-fn x_choice_matches(cur_x: Option<MathTransformPreset>, kind: XChoiceKind) -> bool {
-    match kind {
-        XChoiceKind::None => cur_x.is_none(),
-        XChoiceKind::Log10 => cur_x == Some(MathTransformPreset::Log10),
-        XChoiceKind::Ln => cur_x == Some(MathTransformPreset::Ln),
-        XChoiceKind::Exp10 => cur_x == Some(MathTransformPreset::Exp10),
-        XChoiceKind::ConcLogM => matches!(cur_x, Some(MathTransformPreset::ConcentrationToLogM { .. })),
-        XChoiceKind::ConcNegLogM => matches!(cur_x, Some(MathTransformPreset::ConcentrationToNegativeLogM { .. })),
+fn x_choice_for_preset(cur_x: Option<MathTransformPreset>) -> Option<XChoiceKind> {
+    match cur_x {
+        None => Some(XChoiceKind::None),
+        Some(MathTransformPreset::Log10) => Some(XChoiceKind::Log10),
+        Some(MathTransformPreset::Ln) => Some(XChoiceKind::Ln),
+        Some(MathTransformPreset::Exp10) => Some(XChoiceKind::Exp10),
+        Some(MathTransformPreset::ConcentrationToLogM { .. }) => Some(XChoiceKind::ConcLogM),
+        Some(MathTransformPreset::ConcentrationToNegativeLogM { .. }) => Some(XChoiceKind::ConcNegLogM),
+        Some(_) => None,
     }
+}
+
+fn x_choice_matches(cur_x: Option<MathTransformPreset>, kind: XChoiceKind) -> bool {
+    x_choice_for_preset(cur_x) == Some(kind)
 }
 
 pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
@@ -304,17 +309,21 @@ fn render_x_transform_section(
     // Transform X choices (`edit.transform.x_transform`).
     form.section_title("Transform X values");
     let x_items = [
-        RadioItem::new("edit.transform.x_transform.none", "None", XChoiceKind::None),
-        RadioItem::new("edit.transform.x_transform.log10", "log10(X)", XChoiceKind::Log10),
-        RadioItem::new("edit.transform.x_transform.ln", "ln(X)", XChoiceKind::Ln),
-        RadioItem::new("edit.transform.x_transform.exp10", "10^X", XChoiceKind::Exp10),
-        RadioItem::new("edit.transform.x_transform.conc_log_m", "Concentration \u{2192} log10[M]", XChoiceKind::ConcLogM)
+        DropdownItem::new("edit.transform.x_transform.none", "None", XChoiceKind::None),
+        DropdownItem::new("edit.transform.x_transform.log10", "log10(X)", XChoiceKind::Log10),
+        DropdownItem::new("edit.transform.x_transform.ln", "ln(X)", XChoiceKind::Ln),
+        DropdownItem::new("edit.transform.x_transform.exp10", "10^X", XChoiceKind::Exp10),
+        DropdownItem::new("edit.transform.x_transform.conc_log_m", "Concentration \u{2192} log10[M]", XChoiceKind::ConcLogM)
             .with_tooltip("Recommended for log dose-response fits (e.g., 1 \u{00b5}M \u{2192} \u{2212}6)."),
-        RadioItem::new("edit.transform.x_transform.conc_neg_log_m", "Concentration \u{2192} \u{2212}log10[M] (pX)", XChoiceKind::ConcNegLogM)
+        DropdownItem::new("edit.transform.x_transform.conc_neg_log_m", "Concentration \u{2192} \u{2212}log10[M] (pX)", XChoiceKind::ConcNegLogM)
             .with_tooltip("Converts molar concentration to pX = \u{2212}log10[M] (e.g., 1 \u{00b5}M \u{2192} 6)."),
     ];
+    let cur_x_choice = x_choice_for_preset(cur_x);
+    let x_display = cur_x_choice
+        .and_then(|kind| x_items.iter().find(|it| it.value == kind).map(|it| it.label.to_string()))
+        .unwrap_or_else(|| cur_x.map_or_else(|| String::from("None"), |p| format_math_transform_preset(p, &app.locale_preset)));
     let mut effective_x = cur_x;
-    if let Some(choice) = form.radio_grid(x_items, |&k| x_choice_matches(cur_x, k)) {
+    if let Some(choice) = form.modal_dropdown("edit.transform.x_transform", "Transform X values", &x_display, 280.0, &x_items, cur_x_choice) {
         state.values.pharmacology_seeded_x = false;
         let factor =
             if state.values.conc_unit_factor.is_finite() && state.values.conc_unit_factor > 0.0 { state.values.conc_unit_factor } else { 1e-6 };
@@ -432,35 +441,6 @@ fn render_x_transform_section(
     (effective_x, interchange_checked)
 }
 
-/// Return the display label of an active specialist Y transform for the collapsed
-/// `"More transforms: <choice>"` disclosure header (`I5.6`, `R36.13`).
-pub(super) fn specialist_y_transform_label(active_k_op: Option<ConstantKOp>, cur_y: Option<MathTransformPreset>) -> Option<&'static str> {
-    if let Some(k_op) = active_k_op {
-        return match k_op {
-            ConstantKOp::Add => Some("Y + K"),
-            ConstantKOp::Multiply | ConstantKOp::Divide => None,
-        };
-    }
-    match cur_y {
-        Some(MathTransformPreset::Exp10) => Some("10^Y"),
-        Some(MathTransformPreset::Reciprocal) => Some("1/Y"),
-        Some(MathTransformPreset::Sqrt) => Some("sqrt(Y)"),
-        Some(MathTransformPreset::Logit) => Some("logit(Y)"),
-        Some(MathTransformPreset::Exp) => Some("exp(Y)"),
-        Some(MathTransformPreset::Square) => Some("Y\u{00b2}"),
-        Some(MathTransformPreset::Probit) => Some("probit(Y)"),
-        Some(MathTransformPreset::ArcsinSqrt) => Some("arcsin(sqrt(Y))"),
-        Some(MathTransformPreset::LinearScale { slope, intercept }) if (slope - 1.0).abs() < 1e-12 && intercept.abs() >= 1e-12 => Some("Y + K"),
-        _ => None,
-    }
-}
-
-/// Return `true` when the active Y transform is staged inside `"More transforms"` (`I5.6`, `R36.13`).
-#[must_use]
-pub(super) fn is_specialist_y_transform(active_k_op: Option<ConstantKOp>, cur_y: Option<MathTransformPreset>) -> bool {
-    specialist_y_transform_label(active_k_op, cur_y).is_some()
-}
-
 fn render_y_transform_section(
     form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
@@ -475,51 +455,30 @@ fn render_y_transform_section(
     form.ui.add_space(tokens.metrics.space_md);
     // Transform Y choices (`edit.transform.y_transform`).
     form.section_title("Transform Y values");
-    let is_y_selected = |&(slug, preset_opt): &(&str, Option<MathTransformPreset>)| match ConstantKOp::from_slug(slug) {
-        Some(k_op) => active_k_op == Some(k_op),
-        None => active_k_op.is_none() && cur_y == preset_opt,
-    };
-    let y_primary_items = [
-        RadioItem::new("edit.transform.y_transform.none", "None", ("none", None)),
-        RadioItem::new("edit.transform.y_transform.log10", "log10(Y)", ("log10", Some(MathTransformPreset::Log10))),
-        RadioItem::new("edit.transform.y_transform.ln", "ln(Y)", ("ln", Some(MathTransformPreset::Ln))),
-        RadioItem::new("edit.transform.y_transform.log2", "log2(Y)", ("log2", Some(MathTransformPreset::Log2))),
-        RadioItem::new("edit.transform.y_transform.multiply_k", "Y * K", ("multiply_k", None)),
-        RadioItem::new("edit.transform.y_transform.divide_k", "Y / K", ("divide_k", None)),
+    let y_items = [
+        DropdownItem::new("edit.transform.y_transform.none", "None", ("none", None)),
+        DropdownItem::new("edit.transform.y_transform.log10", "log10(Y)", ("log10", Some(MathTransformPreset::Log10))),
+        DropdownItem::new("edit.transform.y_transform.ln", "ln(Y)", ("ln", Some(MathTransformPreset::Ln))),
+        DropdownItem::new("edit.transform.y_transform.log2", "log2(Y)", ("log2", Some(MathTransformPreset::Log2))),
+        DropdownItem::new("edit.transform.y_transform.multiply_k", "Y * K", ("multiply_k", None)),
+        DropdownItem::new("edit.transform.y_transform.divide_k", "Y / K", ("divide_k", None)),
+        DropdownItem::new("edit.transform.y_transform.exp10", "10^Y", ("exp10", Some(MathTransformPreset::Exp10))),
+        DropdownItem::new("edit.transform.y_transform.reciprocal", "1/Y", ("reciprocal", Some(MathTransformPreset::Reciprocal))),
+        DropdownItem::new("edit.transform.y_transform.sqrt", "sqrt(Y)", ("sqrt", Some(MathTransformPreset::Sqrt))),
+        DropdownItem::new("edit.transform.y_transform.logit", "logit(Y)", ("logit", Some(MathTransformPreset::Logit))),
+        DropdownItem::new("edit.transform.y_transform.affine_k", "Y + K", ("affine_k", None)),
     ];
-    let mut picked_y = form.radio_grid(y_primary_items, is_y_selected);
-
-    if form.modal_method_disclosure_with_tooltip(
-        "edit.transform.y_more_toggle",
-        tr(tokens.locale, "transform.more_transforms"),
-        state.values.y_more_open,
-        specialist_y_transform_label(active_k_op, cur_y),
-        "Show antilog, reciprocal, square-root, logit, and additive shift transforms for Y.",
-    ) {
-        state.values.y_more_open = !state.values.y_more_open;
-    }
-    if state.values.y_more_open {
-        let card_tokens = form.tokens;
-        let card_meta = &mut *form.meta;
-        crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
-            let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
-            sub.disclosure_subgroup_title(
-                "Additional Y Transforms",
-                Some("Power, reciprocal, square-root, logit, and additive constant transforms for Y."),
-                true,
-            );
-            let y_more_items = [
-                RadioItem::new("edit.transform.y_transform.exp10", "10^Y", ("exp10", Some(MathTransformPreset::Exp10))),
-                RadioItem::new("edit.transform.y_transform.reciprocal", "1/Y", ("reciprocal", Some(MathTransformPreset::Reciprocal))),
-                RadioItem::new("edit.transform.y_transform.sqrt", "sqrt(Y)", ("sqrt", Some(MathTransformPreset::Sqrt))),
-                RadioItem::new("edit.transform.y_transform.logit", "logit(Y)", ("logit", Some(MathTransformPreset::Logit))),
-                RadioItem::new("edit.transform.y_transform.affine_k", "Y + K", ("affine_k", None)),
-            ];
-            if let Some(choice) = sub.radio_two_col(y_more_items, is_y_selected) {
-                picked_y = Some(choice);
-            }
-        });
-    }
+    let cur_y_choice = y_items
+        .iter()
+        .find(|it| match ConstantKOp::from_slug(it.value.0) {
+            Some(k_op) => active_k_op == Some(k_op),
+            None => active_k_op.is_none() && cur_y == it.value.1,
+        })
+        .map(|it| it.value);
+    let y_display = cur_y_choice
+        .and_then(|choice| y_items.iter().find(|it| it.value == choice).map(|it| it.label.to_string()))
+        .unwrap_or_else(|| cur_y.map_or_else(|| String::from("None"), |p| format_math_transform_preset(p, &app.locale_preset)));
+    let picked_y = form.modal_dropdown("edit.transform.y_transform", "Transform Y values", &y_display, 280.0, &y_items, cur_y_choice);
 
     if let Some((slug, preset_opt)) = picked_y {
         if let Some(k_op) = ConstantKOp::from_slug(slug) {
@@ -717,19 +676,24 @@ fn render_pharmacology_section(
 ) {
     let tokens = form.tokens;
     form.ui.add_space(tokens.metrics.space_xs);
-    form.section_title(tr(tokens.locale, "transform.pharmacology.kinetics_heading"));
+    let heading = tr(tokens.locale, "transform.pharmacology.kinetics_heading");
+    form.section_title(heading);
     let pharm_items = [
-        RadioItem::new("edit.transform.pharmacology.none", "None (use X/Y above)", None),
-        RadioItem::new(
+        DropdownItem::new("edit.transform.pharmacology.none", "None (use X/Y above)", None),
+        DropdownItem::new(
             "edit.transform.pharmacology.lineweaver_burk",
             tr(tokens.locale, "transform.pharmacology.lineweaver_burk"),
             Some(PharmacologyTransformPreset::LineweaverBurk),
         ),
-        RadioItem::new("edit.transform.pharmacology.eadie_hofstee", "Eadie-Hofstee (Y/X vs Y)", Some(PharmacologyTransformPreset::EadieHofstee)),
-        RadioItem::new("edit.transform.pharmacology.hanes_woolf", "Hanes-Woolf (X vs X/Y)", Some(PharmacologyTransformPreset::HanesWoolf)),
-        RadioItem::new("edit.transform.pharmacology.scatchard", "Scatchard (Y vs Y/X)", Some(PharmacologyTransformPreset::Scatchard)),
+        DropdownItem::new("edit.transform.pharmacology.eadie_hofstee", "Eadie-Hofstee (Y/X vs Y)", Some(PharmacologyTransformPreset::EadieHofstee)),
+        DropdownItem::new("edit.transform.pharmacology.hanes_woolf", "Hanes-Woolf (X vs X/Y)", Some(PharmacologyTransformPreset::HanesWoolf)),
+        DropdownItem::new("edit.transform.pharmacology.scatchard", "Scatchard (Y vs Y/X)", Some(PharmacologyTransformPreset::Scatchard)),
     ];
-    if let Some(preset) = form.radio_grid(pharm_items, |p| cur_pharm == *p) {
+    let cur_pharm_choice = pharm_items.iter().find(|it| it.value == cur_pharm).map(|it| it.value);
+    let pharm_display = cur_pharm_choice
+        .and_then(|choice| pharm_items.iter().find(|it| it.value == choice).map(|it| it.label.to_string()))
+        .unwrap_or_else(|| cur_pharm.map_or_else(|| String::from("None (use X/Y above)"), |p| format_pharmacology_preset(p).to_owned()));
+    if let Some(preset) = form.modal_dropdown("edit.transform.pharmacology", heading, &pharm_display, 300.0, &pharm_items, cur_pharm_choice) {
         apply_standalone_pharmacology_preset(state, preset, from_edit);
         if from_edit {
             apply_math_pharmacology_patch(draft_spec, preset, intents);

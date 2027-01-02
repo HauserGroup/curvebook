@@ -148,7 +148,7 @@ fn render_randomize_groups_modal(
 ) -> StatsModalFrameReport {
     let rg = &app.canvas_dialogs.randomize_groups;
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.randomize_groups", tr(locale, "w6.view.modal.randomize_groups"), 580.0, 460.0)
             .with_banner(Some("Generate balanced or permuted-block treatment group assignments."), "rand_groups.banner")
             .with_footer_reserve(40.0),
@@ -280,7 +280,7 @@ fn render_random_sample_modal(
     };
 
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.random_sample_rows", tr(locale, "cmd.table.randomSampleRows"), 660.0, 480.0)
             .with_banner(Some("Draw a simple or stratified random sample of rows using the recorded seed."), "rand_sample.banner")
             .with_footer_reserve(40.0),
@@ -424,7 +424,7 @@ fn render_simulate_dist_modal(
     let col_idx = sd.selected_col_idx.min(sd.columns.len().saturating_sub(1));
 
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.simulate_distributions", tr(locale, "cmd.table.simulateDistributions"), 600.0, 480.0)
             .with_banner(Some("Simulate synthetic probability columns using a reproducible RNG seed."), "sim_dist.banner")
             .with_footer_reserve(40.0),

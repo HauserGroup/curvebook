@@ -67,6 +67,8 @@ fn review_f1_standard_xy_edit_clears_pharmacology_preset_while_tab_visit_preserv
     sync_app_to_driver(&mut driver);
     driver.click_widget_id("edit.transform.mode.standard").expect("click standard tab");
     driver.run_settled();
+    driver.click_widget_id("edit.transform.x_transform").expect("open X dropdown");
+    driver.run_settled();
     driver.click_widget_id("edit.transform.x_transform.log10").expect("click log10(X)");
     driver.run_settled();
     driver.click_widget_id("modal.ok").expect("click ok");
@@ -86,6 +88,8 @@ fn review_f1_standard_xy_edit_clears_pharmacology_preset_while_tab_visit_preserv
     ui_cmd(&mut driver.state_mut().app, "ui.editParams.open", json!({ "sheet_id": sid_edit_y_k.as_str() })).expect("open");
     sync_app_to_driver(&mut driver);
     driver.click_widget_id("edit.transform.mode.standard").expect("click standard tab");
+    driver.run_settled();
+    driver.click_widget_id("edit.transform.y_transform").expect("open Y dropdown");
     driver.run_settled();
     driver.click_widget_id("edit.transform.y_transform.multiply_k").expect("click Y*K");
     driver.run_settled();
@@ -114,9 +118,13 @@ fn review_f1_standard_xy_edit_clears_pharmacology_preset_while_tab_visit_preserv
     sync_app_to_driver(&mut driver);
     driver.click_widget_id("edit.transform.mode.pharmacology").expect("click pharm tab");
     driver.run_settled();
+    driver.click_widget_id("edit.transform.pharmacology").expect("open pharmacology dropdown");
+    driver.run_settled();
     driver.click_widget_id("edit.transform.pharmacology.lineweaver_burk").expect("click LB");
     driver.run_settled();
     driver.click_widget_id("edit.transform.mode.standard").expect("click std tab");
+    driver.run_settled();
+    driver.click_widget_id("edit.transform.x_transform").expect("open X dropdown");
     driver.run_settled();
     driver.click_widget_id("edit.transform.x_transform.log10").expect("click log10");
     driver.run_settled();

@@ -902,6 +902,7 @@ fn wf56_human_log_transform_antilog_axis_and_restricted_x_range_fit() -> TestRes
     let log_id = run.run_analyze_entry("Transform", "analyze.entry.transform.math")?;
     run.select_sheet(&log_id)?;
     run.open_cmd_t()?;
+    run.click("edit.transform.y_transform")?;
     run.click("edit.transform.y_transform.log10")?;
     run.commit_modal_ok()?;
 

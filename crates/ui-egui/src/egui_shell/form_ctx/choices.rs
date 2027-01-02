@@ -4,11 +4,11 @@
 
 use std::borrow::Cow;
 
-use egui::{CornerRadius, CursorIcon, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{CornerRadius, CursorIcon, FontId, Pos2, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
-use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, SegmentedOption, TermDefinitionSpec, TooltipMode};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, SegmentedOption, TermDefinitionSpec, TooltipMode, elided_galley};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens, widgets};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
@@ -19,6 +19,29 @@ pub(in crate::egui_shell) const MAX_INLINE_CHOICE_OPTIONS: usize = 3;
 
 /// Maximum short options permitted on one single-line segmented control (`V7.4`).
 pub(in crate::egui_shell) const MAX_SEGMENTED_OPTIONS: usize = 4;
+
+/// Declarative option item for [`FormCtx::modal_dropdown`].
+pub(in crate::egui_shell) struct DropdownItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub value: T,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a, T> DropdownItem<'a, T> {
+    /// Construct a dropdown option item.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), value, tooltip: None }
+    }
+
+    /// Attach an explicit hover tooltip to this dropdown menu item.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
 
 /// Declarative option item for [`FormCtx::radio_grid`].
 pub(in crate::egui_shell) struct RadioItem<'a, T> {
@@ -930,6 +953,87 @@ impl FormCtx<'_> {
                 }
             }
         }
+    }
+
+    /// Render a self-recording modal combobox dropdown (`widgets::dropdown`) with AccessKit labels
+    /// and `ZLayer::ModalDropdown` menu items.
+    pub fn modal_dropdown<'b, T: Copy + PartialEq>(
+        &mut self,
+        trigger_wid: &str,
+        label: &str,
+        display_text: &str,
+        width: f32,
+        options: &[DropdownItem<'b, T>],
+        current: Option<T>,
+    ) -> Option<T> {
+        let tokens = self.tokens;
+        let min_h = tokens.metrics.min_hit_target_pt;
+        let eff_width = width.min(self.ui.available_width().max(80.0));
+        let tip_mode = self.tooltip_mode();
+        let mut picked = None;
+        let a11y = format!("{label}: {display_text}");
+        let dd = widgets::dropdown(trigger_wid, RichText::new(display_text).size(tokens.metrics.font_ui_small_pt))
+            .width(eff_width)
+            .height(min_h)
+            .emphasized_border(true)
+            .accessible_name(a11y)
+            .show_ui(self.ui, |popup_ui| {
+                let row_w = popup_ui.available_width().max(eff_width - 8.0);
+                let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+                for opt in options {
+                    let is_selected = current == Some(opt.value);
+                    let (row_rect, mut row_resp) = popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), Sense::click());
+                    widgets::paint_hover_row(
+                        popup_ui,
+                        row_rect,
+                        CornerRadius::same(tokens.metrics.radius_md),
+                        row_resp.hovered(),
+                        is_selected,
+                        tokens,
+                    );
+                    let fg = if is_selected { tokens.selected_accent_text() } else { tokens.text_primary };
+                    let pad_x = tokens.metrics.space_md;
+                    let text_x = row_rect.left() + pad_x;
+                    let lbl_max_w = (row_rect.right() - pad_x - text_x).max(20.0);
+                    let (lbl_galley, elided) = elided_galley(popup_ui.painter(), &opt.label, row_font.clone(), fg, lbl_max_w, false);
+                    popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                        Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
+                        lbl_galley,
+                        fg,
+                    );
+                    if let Some(tip) = opt.tooltip {
+                        row_resp = ui_kit::show_tooltip_with_mode(
+                            &row_resp,
+                            tokens,
+                            ui_kit::TooltipSpec::new(opt.label.as_ref()).with_summary(tip),
+                            tip_mode,
+                        );
+                    }
+                    let a11y_item = opt.label.to_string();
+                    row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, true, is_selected, a11y_item.clone()));
+                    self.meta.record_response(
+                        popup_ui,
+                        &row_resp,
+                        FrameInspectEntryInput {
+                            widget_id: &opt.widget_id,
+                            role: "menuitem",
+                            label: &opt.label,
+                            command_id: None,
+                            value: Some(json!(is_selected)),
+                            enabled: true,
+                            disabled_reason: None,
+                            z_layer: ZLayer::ModalDropdown,
+                            ellipsized: elided,
+                            full_label: elided.then_some(opt.label.as_ref()),
+                        },
+                    );
+                    if row_resp.clicked() {
+                        picked = Some(opt.value);
+                    }
+                }
+            });
+        self.record_modal(&dd.response, trigger_wid, "combobox", label, Some(display_text.to_owned()), true);
+        picked
     }
 }
 

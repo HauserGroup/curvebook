@@ -121,6 +121,7 @@ fn row_statistics_and_fraction_of_total_desktop_ui() -> BoxRes {
     let doc_rs = drv.state().app.document().clone();
     assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_rs, &rs_id));
     sync_app_to_driver(&mut drv);
+    drv.click_widget_id("edit.row_stats.summary")?;
     drv.click_widget_id("edit.row_stats.summary.median_percentiles")?;
     drv.click_widget_id("edit.row_stats.upper_percentile.inc")?;
     drv.click_widget_id("modal.ok")?;
@@ -302,5 +303,74 @@ fn new_factorial_rm_defaults_to_gg_and_existing_saved_rm_never_shifts() -> BoxRe
             ..
         })
     ));
+    Ok(())
+}
+
+#[test]
+fn backdrop_click_dismisses_clean_transform_and_stats_modals_but_keeps_dirty_forms() -> TestRes {
+    let mut drv = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
+    let backdrop_pt = egui::Pos2::new(6.0, 6.0);
+
+    // 1. Standalone Transform Values: hugs content height (< 560 pt, fill_scroll_height = false),
+    // closes on clean backdrop click, and stays open when dirty.
+    open_transform_modal(&mut drv, "ds-xy", TransformModalKind::TransformValues)?;
+    let dlg_rect = drv.frame_meta().find_by_widget_id("dialog.transform").ok_or("missing dialog.transform")?.clipped_rect;
+    assert!(dlg_rect.height() < 560.0, "Transform Values should hug content height, got {:.1}pt", dlg_rect.height());
+    drv.click_at(backdrop_pt)?;
+    assert_eq!(drv.state().views.transform_modals.open_kind, None, "clean Transform Values must dismiss on backdrop click");
+
+    open_transform_modal(&mut drv, "ds-xy", TransformModalKind::TransformValues)?;
+    click_seq(&mut drv, &["edit.transform.x_transform", "edit.transform.x_transform.log10"])?;
+    drv.click_at(backdrop_pt)?;
+    assert_eq!(
+        drv.state().views.transform_modals.open_kind,
+        Some(TransformModalKind::TransformValues),
+        "dirty Transform Values must NOT dismiss on backdrop click"
+    );
+    drv.click_widget_id("modal.cancel")?;
+    assert_eq!(drv.state().views.transform_modals.open_kind, None);
+
+    // 2. Stats modal (Row Statistics via show_analysis_modal): clean dismisses on backdrop, dirty stays open.
+    let rs_out =
+        drv.state_mut().app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-grp", "kind": "row_statistics" })).map_err(err_str)?;
+    let rs_id = SheetId::new(rs_out.payload["sheet_id"].as_str().ok_or("missing row_stats sheet_id")?);
+    let snap = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, &rs_id));
+    sync_app_to_driver(&mut drv);
+    drv.click_at(backdrop_pt)?;
+    assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "clean Row Statistics modal must dismiss on backdrop click");
+
+    let snap2 = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &rs_id));
+    sync_app_to_driver(&mut drv);
+    click_seq(&mut drv, &["edit.row_stats.summary", "edit.row_stats.summary.median_percentiles"])?;
+    drv.click_at(backdrop_pt)?;
+    assert!(
+        matches!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }),
+        "dirty Row Statistics modal must NOT dismiss on backdrop click"
+    );
+    drv.click_widget_id("modal.cancel")?;
+    assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+
+    // 3. One-Way ANOVA modal (stat_anova_modal): clean dismisses on backdrop.
+    let anova_out =
+        drv.state_mut().app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-col", "kind": "one_way_anova" })).map_err(err_str)?;
+    let anova_id = SheetId::new(anova_out.payload["sheet_id"].as_str().ok_or("missing anova sheet_id")?);
+    let snap3 = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap3, &anova_id));
+    sync_app_to_driver(&mut drv);
+    drv.click_at(backdrop_pt)?;
+    assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "clean ANOVA modal must dismiss on backdrop click");
+
+    // 4. Manage Variables modal: clean dismisses on backdrop.
+    drv.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-mv" })).map_err(err_str)?;
+    let ds_mv = drv.state().app.document().data_sheet(&SheetId::new("ds-mv")).ok_or("missing ds-mv")?.clone();
+    drv.state_mut().app.grid.variables_dialog.open_for_column(&ds_mv, 0);
+    drv.state_mut().app.egui_views.manage_vars_modal.target_sheet_id = Some(SheetId::new("ds-mv"));
+    sync_app_to_driver(&mut drv);
+    assert!(drv.state().app.grid.variables_dialog.open);
+    drv.click_at(backdrop_pt)?;
+    assert!(!drv.state().app.grid.variables_dialog.open, "clean Manage Variables modal must dismiss on backdrop click");
+
     Ok(())
 }

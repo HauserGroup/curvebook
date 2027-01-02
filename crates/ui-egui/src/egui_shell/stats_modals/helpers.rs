@@ -28,6 +28,7 @@ use super::term_glossary::{mixed_df_definition, residual_covariance_definition};
 /// Host context passed to [`show_analysis_modal`].
 pub(in crate::egui_shell) struct AnalysisModalHost<'a, S> {
     pub(in crate::egui_shell) ctx: &'a Context,
+    pub(in crate::egui_shell) app: &'a crate::UiApp,
     pub(in crate::egui_shell) tokens: &'a Tokens,
     pub(in crate::egui_shell) meta: &'a mut FrameInspectMeta,
     pub(in crate::egui_shell) intents: &'a mut PendingUiIntents,
@@ -36,7 +37,7 @@ pub(in crate::egui_shell) struct AnalysisModalHost<'a, S> {
 
 /// Render a centered, responsive analysis dialog using a [`ModalShellSpec`] preset with pinned
 /// header/footer, `ZLayer::ModalBackdrop` capture, `FrameInspectMeta` registration, and cancel
-/// dispatch on close-X click (`CB-913`).
+/// dispatch on close-X or clean backdrop click (`CB-913`).
 pub(in crate::egui_shell) fn show_analysis_modal<S, H, B, F>(
     host: AnalysisModalHost<'_, S>,
     spec: ModalShellSpec<'_>,
@@ -49,7 +50,7 @@ where
     B: FnOnce(&mut Ui, &mut S, f32, f32, &mut FrameInspectMeta, &mut PendingUiIntents),
     F: FnOnce(&mut Ui, &mut S, &mut FrameInspectMeta, &mut PendingUiIntents),
 {
-    let AnalysisModalHost { ctx, tokens, meta, intents, state } = host;
+    let AnalysisModalHost { ctx, app, tokens, meta, intents, state } = host;
     let inner_w = spec.min_size.x.max(240.0);
     let footer_h = spec.footer_reserve_pt.max(36.0);
     let mut shared = (state, intents);
@@ -69,6 +70,8 @@ where
         crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         shared.1.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, shared.1) {
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
     }
     crate::egui_shell::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
     out.capture

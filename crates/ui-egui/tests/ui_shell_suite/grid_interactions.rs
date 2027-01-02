@@ -1279,7 +1279,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     open_transform_modal(&mut driver, "ds-xy", TransformModalKind::TransformValues)?;
     click_ws(
         &mut driver,
-        "edit.transform.mode.pharmacology edit.transform.mode.standard edit.transform.x_transform.log10 edit.transform.y_transform.divide_k",
+        "edit.transform.mode.pharmacology edit.transform.mode.standard edit.transform.x_transform edit.transform.x_transform.log10 edit.transform.y_transform edit.transform.y_transform.divide_k",
     )?;
     click_seq(&mut driver, &["edit.transform.hook_k", "edit.transform.hook_item.0"])?;
     assert_eq!(driver.state().views.transform_modals.values.constant_k_draft, "12.5");
@@ -1297,7 +1297,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({}));
     let _ = commit_shell_intents(&mut driver);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
-    click_seq(&mut driver, &["edit.transform.y_transform.multiply_k", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.y_transform", "edit.transform.y_transform.multiply_k", "modal.ok"])?;
     select_sheet(&mut driver, "ds-xy")?;
     open_transform_modal(&mut driver, "ds-xy", TransformModalKind::RemoveBaseline)?;
     click_seq(&mut driver, &["edit.transform.baseline_operation.ratio", "modal.ok"])?;

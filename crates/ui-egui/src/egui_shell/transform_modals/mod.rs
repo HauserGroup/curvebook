@@ -43,8 +43,8 @@ use simulate::{
     existing_saved_simulate_seed, push_simulate_draft, relocalize_simulate_params_draft, render_simulate_body, validate_and_build_simulate_spec,
 };
 use transform_values::{
-    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, constant_k_unchanged, interchange_xy_enablement, is_specialist_y_transform,
-    parse_math_slug, parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body, saved_zero_x_substitute, zero_x_field_shown,
+    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, constant_k_unchanged, interchange_xy_enablement, parse_math_slug,
+    parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body, saved_zero_x_substitute, zero_x_field_shown,
     zero_x_substitute_to_store,
 };
 use transpose::render_transpose_body;
@@ -155,7 +155,7 @@ pub fn render_transform_modal(
     spec.max_size = Vec2::new(inner_w, dlg_h);
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: 18.0, always_visible: false };
     spec.scroll_max_height = Some(body_h);
-    spec.fill_scroll_height = true;
+    spec.fill_scroll_height = false;
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
@@ -214,7 +214,33 @@ pub fn render_transform_modal(
     );
 
     let (state, intents) = shared;
-    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+    let standalone_clean_dismiss = if !from_edit {
+        let key = egui::Id::unique("cb_standalone_transform_backdrop_fp_v1");
+        let cur_fp = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            effective_kind.hash(&mut hasher);
+            format!("{:?}", state).hash(&mut hasher);
+            hasher.finish()
+        };
+        let initial_fp = ctx.data_mut(|d| {
+            let entry = d.get_temp_mut_or_insert_with(key, || (effective_kind, cur_fp));
+            if entry.0 != effective_kind {
+                *entry = (effective_kind, cur_fp);
+            }
+            entry.1
+        });
+        if out.backdrop_clicked && cur_fp == initial_fp && !egui::Popup::is_any_open(ctx) {
+            ctx.data_mut(|d| d.remove::<(TransformModalKind, u64)>(key));
+            intents.push(UiIntent::CloseTransformModal);
+            true
+        } else {
+            false
+        }
+    } else {
+        super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents)
+    };
+    if !standalone_clean_dismiss && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.values.hook_picker_open {
             state.values.hook_picker_open = false;
         } else if state.show_method_reference {
@@ -425,7 +451,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
     state.values.pharmacology_mode = synced_pharm.is_some();
     state.values.standalone_pharmacology_preset = synced_pharm;
     match spec.map(|s| &s.kind) {
-        Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, interchange_xy, .. })) => {
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, interchange_xy, .. })) => {
             if let Some(
                 MathTransformPreset::ConcentrationToLogM { molar_unit_factor }
                 | MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor },
@@ -435,7 +461,6 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             }
             state.values.interchange_xy = *interchange_xy;
             sync_localized_transform_numeric_drafts(spec, &app.locale_preset, state);
-            state.values.y_more_open = is_specialist_y_transform(state.values.selected_k_op, *y_transform);
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { .. } | TransformAnalysisSpec::Normalize { .. })) => {
             sync_localized_transform_numeric_drafts(spec, &app.locale_preset, state);

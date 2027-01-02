@@ -772,7 +772,7 @@ pub fn render_stat_params_modal(
     let compact_footer = (ctx.content_rect().width() - 48.0).min(756.0) < 640.0;
 
     let mut report = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        AnalysisModalHost { ctx, app, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 772.0)
             .with_auto_height()
             .with_banner(Some(&banner), "edit.resolved_test_banner")

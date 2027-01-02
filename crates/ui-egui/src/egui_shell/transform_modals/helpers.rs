@@ -1,16 +1,13 @@
 //! Shared widget helpers, inspection wrappers, and column-title utilities for transform modals.
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ExtractRoleBindings, TableArchetype, TableKind, TransformAnalysisSpec};
-use egui::{CornerRadius, FontId, Pos2, RichText, Sense, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem};
-use super::super::ui_kit::elided_galley;
-use super::super::{FrameInspectEntryInput, PendingUiIntents, UiIntent, widgets};
+use super::super::form_ctx::{DropdownItem, FormCtx, RadioItem};
+use super::super::{FrameInspectEntryInput, PendingUiIntents, UiIntent};
 use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 
 pub(super) struct TransformModalCtx<'a> {
@@ -86,57 +83,8 @@ pub(super) fn render_modal_dropdown<T: Copy + PartialEq>(
     options: &[(String, String, T)],
     current: Option<T>,
 ) -> Option<T> {
-    let tokens = form.tokens;
-    let min_h = tokens.metrics.min_hit_target_pt;
-    let mut picked = None;
-    let a11y = format!("{label}: {display_text}");
-    let dd = widgets::dropdown(trigger_wid, RichText::new(display_text).size(tokens.metrics.font_ui_small_pt))
-        .width(width)
-        .height(min_h)
-        .emphasized_border(true)
-        .accessible_name(a11y)
-        .show_ui(form.ui, |popup_ui| {
-            let row_w = popup_ui.available_width().max(width - 8.0);
-            let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
-            for (opt_wid, title, value) in options {
-                let is_selected = current == Some(*value);
-                let (row_rect, row_resp) = popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), Sense::click());
-                widgets::paint_hover_row(popup_ui, row_rect, CornerRadius::same(tokens.metrics.radius_md), row_resp.hovered(), is_selected, tokens);
-                let fg = if is_selected { tokens.selected_accent_text() } else { tokens.text_primary };
-                let pad_x = tokens.metrics.space_md;
-                let text_x = row_rect.left() + pad_x;
-                let lbl_max_w = (row_rect.right() - pad_x - text_x).max(20.0);
-                let (lbl_galley, elided) = elided_galley(popup_ui.painter(), title, row_font.clone(), fg, lbl_max_w, false);
-                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
-                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
-                    lbl_galley,
-                    fg,
-                );
-                let a11y_item = title.clone();
-                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, true, is_selected, a11y_item.clone()));
-                form.meta.record_response(
-                    popup_ui,
-                    &row_resp,
-                    FrameInspectEntryInput {
-                        widget_id: opt_wid,
-                        role: "menuitem",
-                        label: title,
-                        command_id: None,
-                        value: Some(json!(is_selected)),
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::ModalDropdown,
-                        ellipsized: elided,
-                        full_label: elided.then_some(title.as_str()),
-                    },
-                );
-                if row_resp.clicked() {
-                    picked = Some(*value);
-                }
-            }
-        });
-    form.record_modal(&dd.response, trigger_wid, "combobox", label, Some(display_text.to_owned()), true);
-    picked
+    let items: Vec<DropdownItem<'_, T>> = options.iter().map(|(wid, title, value)| DropdownItem::new(wid.as_str(), title.as_str(), *value)).collect();
+    form.modal_dropdown(trigger_wid, label, display_text, width, &items, current)
 }
 
 #[derive(Clone, Copy, Debug)]
