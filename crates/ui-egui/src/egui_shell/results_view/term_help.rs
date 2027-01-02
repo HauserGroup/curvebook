@@ -450,24 +450,25 @@ fn paint_hover_term_scent(ui: &Ui, tokens: &Tokens, cell_vis: Rect, badge_rect: 
     painter.text(c, Align2::CENTER_CENTER, "?", FontId::proportional(9.5), if active { tokens.text_strong } else { ink });
 }
 
+/// Inputs for wiring hover/focus click-to-learn-more help on a Results column header.
+pub(super) struct ResultColHeaderHelpCtx<'a> {
+    pub(super) tab_id: &'a str,
+    pub(super) c_idx: usize,
+    pub(super) display_h: &'a str,
+    pub(super) cell_rect: Rect,
+    pub(super) cell_vis: Rect,
+    pub(super) hdr_resp: &'a Response,
+    pub(super) h_elided: bool,
+    pub(super) enabled: bool,
+}
+
 /// Wire hover/focus click-to-learn-more term help and fallback tooltips on a Results column header.
 ///
 /// Column header click still selects the entire column cleanly; clicking the hover-revealed `?`
 /// badge on the left edge of the right-aligned header (or activating it via keyboard) opens the
 /// shared workspace-level term definition popover.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn attach_result_column_header_help(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    tab_id: &str,
-    c_idx: usize,
-    display_h: &str,
-    cell_rect: Rect,
-    cell_vis: Rect,
-    hdr_resp: &Response,
-    h_elided: bool,
-    enabled: bool,
-) {
+pub(super) fn attach_result_column_header_help(ui: &mut Ui, tokens: &Tokens, ctx: &ResultColHeaderHelpCtx<'_>) {
+    let ResultColHeaderHelpCtx { tab_id, c_idx, display_h, cell_rect, cell_vis, hdr_resp, h_elided, enabled } = *ctx;
     if let Some(def) = result_metric_term_definition(tokens.locale, display_h) {
         let mut popover_open = false;
         if enabled && cell_vis.width() >= 22.0 && cell_vis.height() >= 14.0 {
@@ -519,23 +520,24 @@ pub(super) fn attach_result_column_header_help(
     }
 }
 
+/// Inputs for wiring hover/focus click-to-learn-more help on a Results row-stub label.
+pub(super) struct ResultRowStubHelpCtx<'a> {
+    pub(super) r_idx: usize,
+    pub(super) row_lbl: &'a str,
+    pub(super) stub_rect: Rect,
+    pub(super) stub_vis: Rect,
+    pub(super) stub_resp: &'a Response,
+    pub(super) stub_elided: bool,
+    pub(super) enabled: bool,
+}
+
 /// Wire hover/focus click-to-learn-more term help and fallback tooltips on a Results row-stub label.
 ///
 /// Row-stub labels remain completely clean at rest. Hovering or focusing a specialist metric row
 /// reveals a subtle dotted underline and `?` cue; clicking the label or pressing `Enter`/`Space`
 /// opens the shared workspace-level term definition popover.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn attach_result_row_stub_help(
-    ui: &Ui,
-    tokens: &Tokens,
-    r_idx: usize,
-    row_lbl: &str,
-    stub_rect: Rect,
-    stub_vis: Rect,
-    stub_resp: &Response,
-    stub_elided: bool,
-    enabled: bool,
-) {
+pub(super) fn attach_result_row_stub_help(ui: &Ui, tokens: &Tokens, ctx: &ResultRowStubHelpCtx<'_>) {
+    let ResultRowStubHelpCtx { r_idx, row_lbl, stub_rect, stub_vis, stub_resp, stub_elided, enabled } = *ctx;
     if row_lbl.is_empty() {
         return;
     }

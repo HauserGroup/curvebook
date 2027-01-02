@@ -23,7 +23,9 @@ use super::formatting::{
 use super::keyboard_nav::{ResultKeyboardNavCtx, handle_result_table_keyboard_nav};
 use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
 use super::table_layout::{ResultPointerInput, ResultTableLayout, TableLayoutInput, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
-use super::term_help::{attach_result_column_header_help, attach_result_row_stub_help, result_metric_term_definition};
+use super::term_help::{
+    ResultColHeaderHelpCtx, ResultRowStubHelpCtx, attach_result_column_header_help, attach_result_row_stub_help, result_metric_term_definition,
+};
 
 fn render_result_table_header(
     ui: &mut egui::Ui,
@@ -237,7 +239,11 @@ fn render_result_table_header(
             full_label: h_elided.then(|| display_h.to_owned()),
             action_rank: None,
         });
-        attach_result_column_header_help(ui, tokens, tab.id.as_str(), c_idx, display_h, cell_rect, cell_vis, &hdr_resp, h_elided, enabled);
+        attach_result_column_header_help(
+            ui,
+            tokens,
+            &ResultColHeaderHelpCtx { tab_id: tab.id.as_str(), c_idx, display_h, cell_rect, cell_vis, hdr_resp: &hdr_resp, h_elided, enabled },
+        );
     }
 }
 
@@ -451,7 +457,11 @@ fn render_result_data_row(
             full_label: stub_elided.then(|| row_lbl.to_owned()),
             action_rank: None,
         });
-        attach_result_row_stub_help(ui, tokens, r_idx, row_lbl, stub_rect, stub_vis, &stub_resp, stub_elided, enabled);
+        attach_result_row_stub_help(
+            ui,
+            tokens,
+            &ResultRowStubHelpCtx { r_idx, row_lbl, stub_rect, stub_vis, stub_resp: &stub_resp, stub_elided, enabled },
+        );
     }
 
     let locale = tokens.locale;
