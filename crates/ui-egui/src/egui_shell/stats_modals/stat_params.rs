@@ -881,10 +881,12 @@ pub fn render_stat_params_modal(
             state.show_method_reference = false;
             state.method_reference_focus = None;
         } else {
+            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
             let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     } else if enter_guard.consume_submit_enter(ctx, enter_ok_enabled) {
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
@@ -1044,36 +1046,7 @@ fn render_stat_design_tab(
         AnalysisKind::FactorialAnova(_) => {
             render_factorial_anova_design(ui, rcx, ep, spec, state);
         }
-        AnalysisKind::GeneralizedLinearModel(glm) => {
-            let (mut form, intents) = rcx.split_form(ui);
-            form.section_title_with_tooltip(
-                "Exponential Family & Link Function",
-                "Choose the response distribution (Gaussian, Binomial, Poisson, Negative Binomial) and its link function.",
-            );
-            if let Some(fam) = form.radio_grid(
-                [
-                    RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
-                    RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
-                    RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
-                    RadioItem::new("edit.glm.negbin", tr(form.tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
-                ],
-                |&f| glm.family == f,
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::GeneralizedLinearModel(g) = kind {
-                        g.family = fam;
-                    }
-                });
-            }
-            if form.modal_checkbox("edit.glm.compute_vif", "Compute Variance Inflation Factors (VIF)", glm.compute_vif, &ControlEnablement::enabled())
-            {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::GeneralizedLinearModel(g) = kind {
-                        g.compute_vif = !glm.compute_vif;
-                    }
-                });
-            }
-        }
+        AnalysisKind::GeneralizedLinearModel(glm) => super::linear_regression::render_glm_design(ui, rcx, spec, glm),
         AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
         AnalysisKind::Contingency(c) => render_contingency_design(
             ui,

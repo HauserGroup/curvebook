@@ -22,6 +22,7 @@ use super::StatsModalsEguiState;
 pub(super) use super::factorial_three_way::{factorial_rm_enablements, render_factorial_three_way_rm_controls};
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
 use super::linear_regression::render_numeric_field_errors;
+use super::term_glossary::sum_of_squares_definition;
 
 pub(super) fn render_factorial_anova_design(
     ui: &mut Ui,
@@ -50,9 +51,12 @@ pub(super) fn render_factorial_anova_design(
         "Factorial & Sum of Squares Structure",
         "Choose main-effects vs. interaction terms and Type I or Type III sum-of-squares decomposition for unbalanced designs.",
     );
+    let locale = tokens.locale;
     if let Some(ss_type) = form.segmented_row([
-        SegmentItem::new("edit.fac.ss_type_iii", "Type III SS (Marginal)", SumOfSquaresType::TypeIII, f.ss_type == SumOfSquaresType::TypeIII),
-        SegmentItem::new("edit.fac.ss_type_i", "Type I SS (Sequential)", SumOfSquaresType::TypeI, f.ss_type == SumOfSquaresType::TypeI),
+        SegmentItem::new("edit.fac.ss_type_iii", "Type III SS (Marginal)", SumOfSquaresType::TypeIII, f.ss_type == SumOfSquaresType::TypeIII)
+            .with_definition(sum_of_squares_definition(locale, SumOfSquaresType::TypeIII)),
+        SegmentItem::new("edit.fac.ss_type_i", "Type I SS (Sequential)", SumOfSquaresType::TypeI, f.ss_type == SumOfSquaresType::TypeI)
+            .with_definition(sum_of_squares_definition(locale, SumOfSquaresType::TypeI)),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FactorialAnova(fa) = kind {

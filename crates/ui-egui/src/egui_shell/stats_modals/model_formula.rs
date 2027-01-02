@@ -16,6 +16,7 @@ use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+use super::term_glossary::{KmOptionTerm, cox_tie_definition, km_option_definition};
 
 const MAX_FORMULA_DISPLAY_TERMS: usize = 64;
 
@@ -537,15 +538,19 @@ pub(super) fn render_survival_design(
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
         SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, event_code, censored_code, status_codes, treat_other_as, .. } => {
+            let locale = form.tokens.locale;
             form.section_title_with_tooltip(
                 "Tied Failure Likelihood Handling",
                 "Approximation used in Cox partial likelihood when multiple subjects experience events at the exact same time (Efron is more accurate than Breslow).",
             );
             if let Some(tm) = form.radio_grid(
                 [
-                    RadioItem::new("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron),
-                    RadioItem::new("edit.cox.breslow", "Breslow partial likelihood", CoxTieMethod::Breslow),
-                    RadioItem::new("edit.cox.exact", "Exact discrete conditional likelihood", CoxTieMethod::Exact),
+                    RadioItem::new("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron)
+                        .with_definition(cox_tie_definition(locale, CoxTieMethod::Efron)),
+                    RadioItem::new("edit.cox.breslow", "Breslow partial likelihood", CoxTieMethod::Breslow)
+                        .with_definition(cox_tie_definition(locale, CoxTieMethod::Breslow)),
+                    RadioItem::new("edit.cox.exact", "Exact discrete conditional likelihood", CoxTieMethod::Exact)
+                        .with_definition(cox_tie_definition(locale, CoxTieMethod::Exact)),
                 ],
                 |&m| *tie_method == m,
             ) {
@@ -604,12 +609,19 @@ pub(super) fn render_survival_design(
             let trend_en = r_km_trend_test(grp_count);
             form.check_list(
                 [
-                    CheckItem::new("edit.km.mantel_cox", "Log-rank (Mantel-Cox) test", *log_rank_mantel_cox, 0u8),
-                    CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1),
-                    CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2).with_enablement(trend_en),
-                    CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3),
-                    CheckItem::new("edit.km.ratio_median_ci", tr(locale, "stat_params.km.ratio_median_ci"), *ratio_median_ci, 4),
-                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 5),
+                    CheckItem::new("edit.km.mantel_cox", "Log-rank (Mantel-Cox) test", *log_rank_mantel_cox, 0u8)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::MantelCox)),
+                    CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::GehanBreslow)),
+                    CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2)
+                        .with_enablement(trend_en)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::LogRankTrend)),
+                    CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::GreenwoodCi)),
+                    CheckItem::new("edit.km.ratio_median_ci", tr(locale, "stat_params.km.ratio_median_ci"), *ratio_median_ci, 4)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::RatioMedianCi)),
+                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 5)
+                        .with_definition(km_option_definition(locale, KmOptionTerm::Rmst)),
                 ],
                 |idx| {
                     edit_analysis_draft(spec, intents, |kind| {
