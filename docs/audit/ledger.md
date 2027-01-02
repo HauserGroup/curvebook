@@ -71,5 +71,3 @@ Questions reviewers raised but did not confirm. They are not findings: reproduce
   - Custom model parameters named like fit statistics (AUC, BIC) may be shown as symbols in equation boxes.
   - Repeated work for model equations while an object is selected, colour bar values with a decimal comma, and the click area of rotated images.
   - Whether arrow keys in the series colour popup skip a row, and whether opening the text editor after Alt-dragging a callout is intended.
-- **Platform**
-  - Opening a folder on Windows when the path contains spaces.

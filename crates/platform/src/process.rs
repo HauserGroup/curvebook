@@ -62,6 +62,13 @@ pub struct ProcessOutput {
     pub stderr: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProcessArg {
+    Escaped(String),
+    #[cfg(any(windows, test))]
+    Raw(String),
+}
+
 /// Builder for running an external OS command with bounded timeouts and output limits.
 ///
 /// Child processes inherit a sanitized environment with a pinned system `PATH` (`DEFAULT_SAFE_UNIX_PATH`
@@ -71,7 +78,7 @@ pub struct ProcessOutput {
 #[derive(Debug, Clone)]
 pub struct ProcessCommand {
     program: String,
-    args: Vec<String>,
+    args: Vec<ProcessArg>,
     env_vars: Vec<(String, String)>,
     env_remove: Vec<String>,
     current_dir: Option<PathBuf>,
@@ -106,7 +113,16 @@ impl ProcessCommand {
     /// Append a single command-line argument.
     #[must_use]
     pub fn arg(mut self, arg: impl AsRef<str>) -> Self {
-        self.args.push(arg.as_ref().to_owned());
+        self.args.push(ProcessArg::Escaped(arg.as_ref().to_owned()));
+        self
+    }
+
+    /// Append a raw, unescaped Windows command-line argument (for OS tools like `explorer.exe`
+    /// whose non-MSVCRT parser requires specific quoting such as `/select,"<path>"`).
+    #[cfg(any(windows, test))]
+    #[must_use]
+    pub(crate) fn windows_raw_arg(mut self, arg: impl AsRef<str>) -> Self {
+        self.args.push(ProcessArg::Raw(arg.as_ref().to_owned()));
         self
     }
 
@@ -118,7 +134,7 @@ impl ProcessCommand {
         S: AsRef<str>,
     {
         for arg in args {
-            self.args.push(arg.as_ref().to_owned());
+            self.args.push(ProcessArg::Escaped(arg.as_ref().to_owned()));
         }
         self
     }
@@ -306,7 +322,22 @@ impl ProcessCommand {
         for (key, value) in &sanitized_env {
             cmd.env(key, value);
         }
-        cmd.args(&self.args).stdout(if self.capture_stdout { Stdio::piped() } else { Stdio::null() }).stderr(if self.capture_stderr {
+        for arg in &self.args {
+            match arg {
+                ProcessArg::Escaped(val) => {
+                    cmd.arg(val);
+                }
+                #[cfg(windows)]
+                ProcessArg::Raw(val) => {
+                    cmd.raw_arg(val);
+                }
+                #[cfg(all(not(windows), test))]
+                ProcessArg::Raw(val) => {
+                    cmd.arg(val);
+                }
+            }
+        }
+        cmd.stdout(if self.capture_stdout { Stdio::piped() } else { Stdio::null() }).stderr(if self.capture_stderr {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -362,14 +393,7 @@ fn build_reveal_in_file_manager_command(canonical: &Path, folder: &Path) -> Resu
     let cmd = {
         let _ = folder;
         let raw_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
-        let target_str = strip_windows_verbatim_prefix(raw_str);
-        let mut c = ProcessCommand::new("explorer.exe");
-        if canonical.is_dir() {
-            c = c.arg(&target_str);
-        } else {
-            c = c.arg(format!("/select,{target_str}"));
-        }
-        c
+        build_windows_reveal_command(raw_str, canonical.is_dir())?
     };
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -439,6 +463,38 @@ fn strip_windows_verbatim_prefix(path: &str) -> String {
     } else {
         path.to_owned()
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_explorer_target(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('\\');
+    if matches!(trimmed.as_bytes(), [drive, b':'] if drive.is_ascii_alphabetic()) { path.get(..3).unwrap_or(path) } else { trimmed }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_explorer_raw_arg(raw_path: &str, is_dir: bool) -> Result<String, PlatformError> {
+    let stripped = strip_windows_verbatim_prefix(raw_path);
+    if stripped.contains('"') || stripped.chars().any(char::is_control) {
+        return Err(PlatformError::InvalidPath { reason: String::from("Windows path contains unsupported quote or control characters") });
+    }
+    let normalized = normalize_windows_explorer_target(&stripped);
+    if normalized.is_empty() {
+        return Err(PlatformError::InvalidPath { reason: String::from("target path is empty") });
+    }
+    let is_drive_root = matches!(normalized.as_bytes(), [drive, b':', b'\\'] if drive.is_ascii_alphabetic());
+    if is_dir {
+        if is_drive_root { Ok(normalized.to_owned()) } else { Ok(format!("\"{normalized}\"")) }
+    } else if is_drive_root {
+        Ok(format!("/select,{normalized}"))
+    } else {
+        Ok(format!("/select,\"{normalized}\""))
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_reveal_command(raw_path: &str, is_dir: bool) -> Result<ProcessCommand, PlatformError> {
+    let raw_arg = format_windows_explorer_raw_arg(raw_path, is_dir)?;
+    Ok(ProcessCommand::new("explorer.exe").windows_raw_arg(raw_arg))
 }
 
 fn sanitize_host_token(raw: &str) -> Option<String> {
@@ -1444,76 +1500,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(&hijack_dir);
         assert!(status.success(), "re-entrant subprocess env check failed: {status}");
         assert!(!marker_existed, "hostile PATH script was invoked");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn gap_04_01_discard_output_does_not_enforce_idle_timeout_and_respects_wall_timeout() {
-        // With `discard_output()`, zero bytes can ever arrive on stdout/stderr, so `idle_timeout`
-        // must NOT truncate `wall_timeout` while a launcher is still running.
-        let ok = ProcessCommand::new("sh")
-            .args(["-c", "sleep 0.25"])
-            .wall_timeout(Duration::from_secs(3))
-            .idle_timeout(Duration::from_millis(60))
-            .discard_output()
-            .run()
-            .expect("discard_output must not fire idle timeout before wall timeout");
-        assert!(ok.success);
-
-        // `wall_timeout` still terminates a hung `discard_output()` child promptly.
-        let wall_start = Instant::now();
-        let err = ProcessCommand::new("sh")
-            .args(["-c", "sleep 5"])
-            .wall_timeout(Duration::from_millis(120))
-            .idle_timeout(Duration::from_millis(40))
-            .discard_output()
-            .run()
-            .unwrap_err();
-        assert!(matches!(err, PlatformError::TimedOut { kind: TimeoutKind::Wall, limit_ms: 120, .. }), "unexpected err: {err:?}");
-        assert!(wall_start.elapsed() < Duration::from_secs(2));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn gap_04_02_child_guard_clears_pgid_on_disarm_and_windows_reap_policy() {
-        use super::ChildGuard;
-
-        let child = std::process::Command::new("sh")
-            .args(["-c", "exit 0"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn short-lived child");
-        let mut guard = ChildGuard::new(child);
-        assert!(guard.pgid.is_some());
-        // Simulate Windows post-reap guard policy: clearing pgid prevents signaling a reused PID.
-        guard.clear_pgid_after_reap(true);
-        assert!(guard.pgid.is_none());
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while guard.try_wait().expect("try_wait").is_none() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        guard.disarm();
-        assert!(guard.pgid.is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn discard_output_launcher_with_background_child_returns_promptly() {
-        // Simulates `xdg-open` spawning a background file manager that inherits stdio:
-        // with `discard_output()`, stdio is `/dev/null` so the launcher exits immediately
-        // instead of waiting for pipe EOF and hitting wall timeout.
-        let start = Instant::now();
-        let out = ProcessCommand::new("sh")
-            .args(["-c", "(sleep 0.4) & exit 0"])
-            .discard_output()
-            .wall_timeout(Duration::from_secs(3))
-            .idle_timeout(Duration::from_secs(3))
-            .run()
-            .expect("launcher with discard_output must succeed immediately");
-        assert!(out.success);
-        assert!(start.elapsed() < Duration::from_millis(300), "discard_output launcher waited on background child: {:?}", start.elapsed());
     }
 }

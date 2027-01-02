@@ -27,6 +27,7 @@ curvebook-render = { workspace = true }
 curvebook-text = { workspace = true }
 curvebook-ui-egui = { workspace = true, features = ["bundled-fonts"] }
 eframe = { workspace = true, features = ["wayland", "x11", "wgpu"] }
+log = "0.4"
 rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

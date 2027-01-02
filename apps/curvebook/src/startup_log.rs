@@ -7,7 +7,8 @@
 //! that refuses symlink/non-regular targets, and installs a panic hook that logs to both the file
 //! and `stderr` while reserving native error dialogs strictly for uncaught main-thread panics.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,15 +22,49 @@ use curvebook_platform::sync::Mutex;
 /// Maximum log file size in bytes before rotating to `<path>.1` (`256 KiB`).
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 
-static LOG_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+/// Maximum number of pre-initialization `log::` records buffered before [`init_startup_log`].
+const EARLY_BUFFER_CAPACITY: usize = 64;
+
+/// Maximum number of target directives parsed from `RUST_LOG`.
+const MAX_FILTER_DIRECTIVES: usize = 64;
+
+/// Maximum byte length of a single formatted `log::` bridge message before truncation (`4 KiB`).
+const MAX_BRIDGE_MESSAGE_BYTES: usize = 4 * 1024;
+
+const TRUNCATED_SUFFIX: &str = " [truncated]";
+
+#[derive(Debug, Clone)]
+struct BufferedEntry {
+    ts_ms: u128,
+    category: &'static str,
+    message: String,
+}
+
+#[derive(Debug)]
+enum LogSinkState {
+    Buffering { entries: VecDeque<BufferedEntry>, dropped: usize },
+    Initialized(PathBuf),
+    Disabled,
+}
+
+impl LogSinkState {
+    const fn buffering() -> Self {
+        Self::Buffering { entries: VecDeque::new(), dropped: 0 }
+    }
+}
+
+static LOG_STATE: OnceLock<Mutex<LogSinkState>> = OnceLock::new();
+static GLOBAL_LOG_FILTER: OnceLock<LogFilter> = OnceLock::new();
+static GLOBAL_LOG_BRIDGE: GlobalLogBridge = GlobalLogBridge;
 static PANIC_DIALOG_SHOWN: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static LAST_THREAD_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    static IN_LOG_BRIDGE: Cell<bool> = const { Cell::new(false) };
 }
 
-fn log_state() -> &'static Mutex<Option<PathBuf>> {
-    LOG_PATH.get_or_init(|| Mutex::named("startup_log", None))
+fn log_state() -> &'static Mutex<LogSinkState> {
+    LOG_STATE.get_or_init(|| Mutex::named("startup_log", LogSinkState::buffering()))
 }
 
 fn now_epoch_ms() -> u128 {
@@ -117,6 +152,10 @@ fn open_safe_log_dir(parent: &Path) -> Option<ConfinedDir> {
 }
 
 fn append_line_best_effort(path: &Path, category: &str, message: &str) {
+    append_line_with_ts_best_effort(path, now_epoch_ms(), category, message);
+}
+
+fn append_line_with_ts_best_effort(path: &Path, ts: u128, category: &str, message: &str) {
     let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return;
     };
@@ -156,7 +195,6 @@ fn append_line_best_effort(path: &Path, category: &str, message: &str) {
         Err(_) => return,
     }
 
-    let ts = now_epoch_ms();
     let cat = sanitize_single_line(category);
     let msg = sanitize_single_line(message);
     if let Ok(mut file) = dir.open_regular_file_append(file_rel) {
@@ -165,13 +203,36 @@ fn append_line_best_effort(path: &Path, category: &str, message: &str) {
 }
 
 /// Configure the process-wide startup diagnostic log path, creating its parent directory
-/// best-effort and writing a startup header line with CurveBook version, OS, and architecture.
+/// best-effort, writing a startup header line with CurveBook version, OS, and architecture,
+/// and flushing any early `log::` records buffered prior to initialization.
 pub fn init_startup_log(path: PathBuf) {
     let header = format!("CurveBook {} starting (os={}, arch={})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
 
     if let Ok(mut guard) = log_state().lock_or_recover() {
         append_line_best_effort(&path, "startup", &header);
-        *guard = Some(path);
+        let prev = std::mem::replace(&mut *guard, LogSinkState::Initialized(path));
+        if let LogSinkState::Initialized(ref active_path) = *guard
+            && let LogSinkState::Buffering { entries, dropped } = prev
+        {
+            if dropped > 0 {
+                let notice = format!("dropped {dropped} early log record(s) before startup.log initialized");
+                append_line_best_effort(active_path, "log.bridge", &notice);
+            }
+            for entry in entries {
+                append_line_with_ts_best_effort(active_path, entry.ts_ms, entry.category, &entry.message);
+            }
+        }
+    }
+}
+
+/// Discard any buffered pre-initialization `log::` records and disable further early buffering
+/// when `startup.log` will not be initialized (for example under `CURVEBOOK_NO_PREFS=1` or
+/// `--headless-once`).
+pub fn disable_early_buffering() {
+    if let Ok(mut guard) = log_state().lock_or_recover()
+        && matches!(*guard, LogSinkState::Buffering { .. })
+    {
+        *guard = LogSinkState::Disabled;
     }
 }
 
@@ -181,7 +242,10 @@ pub fn init_startup_log(path: PathBuf) {
 #[must_use]
 pub fn log_dir() -> Option<PathBuf> {
     let guard = log_state().lock_or_recover().ok()?;
-    let parent = guard.as_deref()?.parent()?;
+    let LogSinkState::Initialized(ref path) = *guard else {
+        return None;
+    };
+    let parent = path.parent()?;
     (!parent.as_os_str().is_empty()).then(|| parent.to_path_buf())
 }
 
@@ -195,10 +259,255 @@ pub fn log_line(category: &str, message: &str) {
     let Ok(guard) = log_state().lock_or_recover() else {
         return;
     };
-    let Some(path) = guard.as_deref() else {
+    let LogSinkState::Initialized(ref path) = *guard else {
         return;
     };
     append_line_best_effort(path, category, message);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetDirective {
+    prefix: String,
+    wildcard_suffix: bool,
+    level: log::LevelFilter,
+}
+
+impl TargetDirective {
+    fn matches(&self, target: &str) -> bool {
+        if self.wildcard_suffix {
+            target.starts_with(&self.prefix)
+        } else {
+            target == self.prefix || target.strip_prefix(&self.prefix).is_some_and(|rest| rest.starts_with("::"))
+        }
+    }
+
+    fn specificity(&self) -> usize {
+        self.prefix.len()
+    }
+}
+
+/// Lightweight `RUST_LOG`-compatible level and target-prefix filter for the `log::` bridge.
+///
+/// Defaults all targets (including chatty graphics/windowing crates such as `wgpu`, `naga`,
+/// `eframe`, `egui`, `winit`, and `muda`) to [`log::LevelFilter::Warn`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilter {
+    default_level: log::LevelFilter,
+    directives: Vec<TargetDirective>,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        Self { default_level: log::LevelFilter::Warn, directives: Vec::new() }
+    }
+}
+
+fn parse_level_filter(raw: &str) -> Option<log::LevelFilter> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("off") {
+        Some(log::LevelFilter::Off)
+    } else if trimmed.eq_ignore_ascii_case("error") {
+        Some(log::LevelFilter::Error)
+    } else if trimmed.eq_ignore_ascii_case("warn") {
+        Some(log::LevelFilter::Warn)
+    } else if trimmed.eq_ignore_ascii_case("info") {
+        Some(log::LevelFilter::Info)
+    } else if trimmed.eq_ignore_ascii_case("debug") {
+        Some(log::LevelFilter::Debug)
+    } else if trimmed.eq_ignore_ascii_case("trace") {
+        Some(log::LevelFilter::Trace)
+    } else {
+        None
+    }
+}
+
+impl LogFilter {
+    /// Parse a `RUST_LOG` specification into a [`LogFilter`].
+    ///
+    /// Supports bare global levels (`off`, `error`, `warn`, `info`, `debug`, `trace`) and
+    /// comma-separated `target=level` prefix filters (including trailing `*` wildcards such as
+    /// `wgpu*=debug`). Unrecognized or malformed directives are ignored safely so invalid
+    /// `RUST_LOG` values never panic and fall back to [`log::LevelFilter::Warn`].
+    #[must_use]
+    pub fn from_rust_log(spec: Option<&str>) -> Self {
+        let mut filter = Self::default();
+        let Some(raw) = spec else {
+            return filter;
+        };
+        for part in raw.split(',') {
+            let token = part.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if let Some((target_raw, level_raw)) = token.split_once('=') {
+                let target = target_raw.trim();
+                let Some(level) = parse_level_filter(level_raw) else {
+                    continue;
+                };
+                if target.is_empty() {
+                    continue;
+                }
+                if target == "*" {
+                    filter.default_level = level;
+                    continue;
+                }
+                let (prefix, wildcard_suffix) = match target.strip_suffix('*') {
+                    Some(stripped) => (stripped, true),
+                    None => (target, false),
+                };
+                if prefix.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = filter.directives.iter_mut().find(|d| d.prefix == prefix && d.wildcard_suffix == wildcard_suffix) {
+                    existing.level = level;
+                } else if filter.directives.len() < MAX_FILTER_DIRECTIVES {
+                    filter.directives.push(TargetDirective { prefix: prefix.to_owned(), wildcard_suffix, level });
+                }
+            } else if let Some(level) = parse_level_filter(token) {
+                filter.default_level = level;
+            }
+        }
+        filter
+    }
+
+    /// Return the highest [`log::LevelFilter`] that can pass any directive in this filter.
+    #[must_use]
+    pub fn max_level(&self) -> log::LevelFilter {
+        self.directives.iter().fold(self.default_level, |acc, directive| acc.max(directive.level))
+    }
+
+    /// Return `true` if a record with `target` and `level` should be forwarded to `startup.log`.
+    #[must_use]
+    pub fn enabled(&self, target: &str, level: log::Level) -> bool {
+        let mut best: Option<(usize, log::LevelFilter)> = None;
+        for directive in &self.directives {
+            if directive.matches(target) {
+                let spec = directive.specificity();
+                if best.is_none_or(|(best_spec, _)| spec >= best_spec) {
+                    best = Some((spec, directive.level));
+                }
+            }
+        }
+        let effective = best.map_or(self.default_level, |(_, lvl)| lvl);
+        level <= effective
+    }
+}
+
+struct ReentrancyGuard;
+
+impl ReentrancyGuard {
+    fn try_enter() -> Option<Self> {
+        IN_LOG_BRIDGE.with(|flag| {
+            if flag.get() {
+                None
+            } else {
+                flag.set(true);
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for ReentrancyGuard {
+    fn drop(&mut self) {
+        IN_LOG_BRIDGE.with(|flag| flag.set(false));
+    }
+}
+
+const fn category_for_level(level: log::Level) -> &'static str {
+    match level {
+        log::Level::Error => "log.error",
+        log::Level::Warn => "log.warn",
+        log::Level::Info => "log.info",
+        log::Level::Debug => "log.debug",
+        log::Level::Trace => "log.trace",
+    }
+}
+
+fn truncate_bridge_message(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let body_budget = max_bytes.saturating_sub(TRUNCATED_SUFFIX.len());
+    let mut end = body_budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    let prefix = text.get(..end).unwrap_or("").trim_end();
+    let mut out = String::with_capacity(prefix.len().saturating_add(TRUNCATED_SUFFIX.len()));
+    out.push_str(prefix);
+    out.push_str(TRUNCATED_SUFFIX);
+    out
+}
+
+fn format_bridge_message(target: &str, raw_args: &str) -> String {
+    let clean_target = sanitize_single_line(&crate::crash_notice::redact_quoted_text(target));
+    let clean_msg = sanitize_single_line(&crate::crash_notice::redact_quoted_text(raw_args));
+    let combined = if clean_target.is_empty() { clean_msg } else { format!("{clean_target}: {clean_msg}") };
+    truncate_bridge_message(&combined, MAX_BRIDGE_MESSAGE_BYTES)
+}
+
+fn emit_bridge_record(category: &'static str, message: String) {
+    let Ok(mut guard) = log_state().lock_or_recover() else {
+        return;
+    };
+    match *guard {
+        LogSinkState::Initialized(ref path) => {
+            append_line_best_effort(path, category, &message);
+        }
+        LogSinkState::Buffering { ref mut entries, ref mut dropped } => {
+            if entries.len() >= EARLY_BUFFER_CAPACITY {
+                let _ = entries.pop_front();
+                *dropped = dropped.saturating_add(1);
+            }
+            entries.push_back(BufferedEntry { ts_ms: now_epoch_ms(), category, message });
+        }
+        LogSinkState::Disabled => {}
+    }
+}
+
+fn log_record_with_filter(filter: &LogFilter, record: &log::Record<'_>) {
+    if !filter.enabled(record.target(), record.level()) {
+        return;
+    }
+    let Some(_reentrancy) = ReentrancyGuard::try_enter() else {
+        return;
+    };
+    let raw = format!("{}", record.args());
+    let formatted = format_bridge_message(record.target(), &raw);
+    emit_bridge_record(category_for_level(record.level()), formatted);
+}
+
+struct GlobalLogBridge;
+
+impl log::Log for GlobalLogBridge {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        let filter = GLOBAL_LOG_FILTER.get_or_init(LogFilter::default);
+        filter.enabled(metadata.target(), metadata.level())
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        let filter = GLOBAL_LOG_FILTER.get_or_init(LogFilter::default);
+        log_record_with_filter(filter, record);
+    }
+
+    fn flush(&self) {}
+}
+
+/// Install the process-wide `log::Log` bridge forwarding third-party `log::warn!` / `log::error!`
+/// diagnostics (and any `RUST_LOG` overrides) into `startup.log`.
+///
+/// Safe to call before [`init_startup_log`]: early records are buffered in a bounded ring and
+/// flushed once `startup.log` initializes (or discarded if [`disable_early_buffering`] is called).
+/// If another global logger was already installed, this call is a no-op.
+pub fn install_log_bridge() {
+    let filter = GLOBAL_LOG_FILTER.get_or_init(|| {
+        let env_spec = std::env::var("RUST_LOG").ok();
+        LogFilter::from_rust_log(env_spec.as_deref())
+    });
+    if log::set_logger(&GLOBAL_LOG_BRIDGE).is_ok() {
+        log::set_max_level(filter.max_level());
+    }
 }
 
 /// Format a [`std::panic::PanicHookInfo`] payload and source location into a single-line message
@@ -315,7 +624,7 @@ mod tests {
 
     fn clear_startup_log() {
         if let Ok(mut guard) = log_state().lock_or_recover() {
-            *guard = None;
+            *guard = LogSinkState::buffering();
         }
     }
 
@@ -621,5 +930,177 @@ mod tests {
         assert!(!redacted.contains("secret_patient_study"), "double-quoted path must be redacted: {redacted}");
         assert!(!redacted.contains("Patient-42"), "double-quoted cell data must be redacted: {redacted}");
         assert_eq!(redacted, "failed opening <redacted> with cell <redacted>");
+    }
+
+    fn emit_test_record(filter: &LogFilter, level: log::Level, target: &str, args: std::fmt::Arguments<'_>) {
+        let record = log::Record::builder().level(level).target(target).args(args).build();
+        log_record_with_filter(filter, &record);
+    }
+
+    #[test]
+    fn log_filter_defaults_third_party_crates_to_warn() {
+        let filter = LogFilter::from_rust_log(None);
+        assert_eq!(filter.max_level(), log::LevelFilter::Warn);
+        for target in ["wgpu", "wgpu_core::instance", "naga::front", "eframe::native", "egui::context", "winit::platform", "muda"] {
+            assert!(filter.enabled(target, log::Level::Error), "{target} error should be enabled");
+            assert!(filter.enabled(target, log::Level::Warn), "{target} warn should be enabled");
+            assert!(!filter.enabled(target, log::Level::Info), "{target} info should be dropped by default");
+            assert!(!filter.enabled(target, log::Level::Debug), "{target} debug should be dropped by default");
+            assert!(!filter.enabled(target, log::Level::Trace), "{target} trace should be dropped by default");
+        }
+    }
+
+    #[test]
+    fn log_filter_honors_rust_log_overrides_specificity_wildcards_and_invalid_directives() {
+        let filter = LogFilter::from_rust_log(Some("warn,wgpu=error,wgpu::hal=debug,naga*=info,curvebook=trace,bogus,bad=notalevel,=info,"));
+        assert_eq!(filter.max_level(), log::LevelFilter::Trace);
+
+        // `wgpu=error` drops warn for `wgpu::backend`, but more specific `wgpu::hal=debug` wins for `wgpu::hal::vulkan`.
+        assert!(filter.enabled("wgpu::backend", log::Level::Error));
+        assert!(!filter.enabled("wgpu::backend", log::Level::Warn));
+        assert!(filter.enabled("wgpu::hal::vulkan", log::Level::Debug));
+        assert!(!filter.enabled("wgpu::hal::vulkan", log::Level::Trace));
+        // `::` boundary prevents `wgpu` from accidentally matching `wgpu_core`.
+        assert!(filter.enabled("wgpu_core::device", log::Level::Warn));
+        assert!(!filter.enabled("wgpu_core::device", log::Level::Info));
+        // Trailing `*` wildcard matches sibling prefixes (`naga` and `naga_oil`).
+        assert!(filter.enabled("naga::front", log::Level::Info));
+        assert!(filter.enabled("naga_oil::compose", log::Level::Info));
+        assert!(!filter.enabled("naga_oil::compose", log::Level::Debug));
+        // `curvebook=trace` enables all levels for curvebook modules.
+        assert!(filter.enabled("curvebook::gui_window", log::Level::Trace));
+
+        // Completely invalid RUST_LOG falls back cleanly to Warn without panicking.
+        let invalid = LogFilter::from_rust_log(Some("not_a_level,foo=bar,=warn,,"));
+        assert_eq!(invalid.max_level(), log::LevelFilter::Warn);
+        assert!(invalid.enabled("wgpu", log::Level::Warn));
+        assert!(!invalid.enabled("wgpu", log::Level::Info));
+
+        // `off` suppresses everything.
+        let off = LogFilter::from_rust_log(Some("off"));
+        assert_eq!(off.max_level(), log::LevelFilter::Off);
+        assert!(!off.enabled("wgpu", log::Level::Error));
+    }
+
+    #[test]
+    fn early_log_records_buffer_evict_oldest_and_flush_on_init() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = lock_test();
+        clear_startup_log();
+
+        let filter = LogFilter::from_rust_log(None);
+        // Emit more than EARLY_BUFFER_CAPACITY records before init_startup_log.
+        let total = EARLY_BUFFER_CAPACITY + 10;
+        for idx in 0..total {
+            emit_test_record(&filter, log::Level::Warn, "wgpu_core::instance", format_args!("early-entry-{idx}"));
+        }
+        // Info record is filtered out and does not consume buffer capacity.
+        emit_test_record(&filter, log::Level::Info, "wgpu_core::instance", format_args!("dropped-info"));
+
+        let dir = TempTestDir::new("early-buffer");
+        let log_path = dir.path().join("startup.log");
+        init_startup_log(log_path.clone());
+
+        // Subsequent record writes directly after initialization.
+        emit_test_record(&filter, log::Level::Error, "eframe::native", format_args!("post-init-error"));
+
+        let contents = std::fs::read_to_string(&log_path)?;
+        assert!(contents.contains("[log.bridge] dropped 10 early log record(s) before startup.log initialized"), "missing drop notice:\n{contents}");
+        assert!(!contents.contains("early-entry-0"), "oldest entry should have been evicted");
+        assert!(!contents.contains("early-entry-9"), "10th oldest entry should have been evicted");
+        assert!(contents.contains("[log.warn] wgpu_core::instance: early-entry-10"), "first retained entry missing");
+        assert!(contents.contains(&format!("[log.warn] wgpu_core::instance: early-entry-{}", total - 1)), "newest retained early entry missing");
+        assert!(!contents.contains("dropped-info"), "default filter must drop info records");
+        assert!(contents.contains("[log.error] eframe::native: post-init-error"), "post-init record missing");
+
+        clear_startup_log();
+        Ok(())
+    }
+
+    #[test]
+    fn disable_early_buffering_discards_buffered_records_and_stops_buffering() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = lock_test();
+        clear_startup_log();
+
+        let filter = LogFilter::from_rust_log(None);
+        emit_test_record(&filter, log::Level::Warn, "winit::window", format_args!("before-disable"));
+        disable_early_buffering();
+        emit_test_record(&filter, log::Level::Error, "winit::window", format_args!("after-disable"));
+
+        let dir = TempTestDir::new("disable-buffer");
+        let log_path = dir.path().join("startup.log");
+        init_startup_log(log_path.clone());
+
+        // Calling disable_early_buffering after init must not disable an active log.
+        disable_early_buffering();
+        emit_test_record(&filter, log::Level::Warn, "winit::window", format_args!("after-init-still-active"));
+
+        let contents = std::fs::read_to_string(&log_path)?;
+        assert!(!contents.contains("before-disable"), "records buffered before disable should be discarded");
+        assert!(!contents.contains("after-disable"), "records emitted while disabled should be dropped");
+        assert!(contents.contains("[log.warn] winit::window: after-init-still-active"), "active log must stay enabled");
+
+        clear_startup_log();
+        Ok(())
+    }
+
+    #[test]
+    fn log_bridge_redacts_quoted_text_and_sanitizes_newlines() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = lock_test();
+        clear_startup_log();
+
+        let dir = TempTestDir::new("redact-bridge");
+        let log_path = dir.path().join("startup.log");
+        init_startup_log(log_path.clone());
+
+        let filter = LogFilter::from_rust_log(None);
+        emit_test_record(
+            &filter,
+            log::Level::Warn,
+            "wgpu::device",
+            format_args!("shader failed at \"/srv/lab/secret.wgsl\"\nwith detail \"Patient-7\""),
+        );
+
+        let contents = std::fs::read_to_string(&log_path)?;
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 2, "expected header + 1 sanitized single-line record:\n{contents}");
+        let entry = lines.get(1).copied().unwrap_or("");
+        assert!(!entry.contains("secret.wgsl"), "quoted path must be redacted: {entry}");
+        assert!(!entry.contains("Patient-7"), "quoted data must be redacted: {entry}");
+        assert!(entry.contains("[log.warn] wgpu::device: shader failed at <redacted> with detail <redacted>"), "unexpected formatted line: {entry}");
+
+        clear_startup_log();
+        Ok(())
+    }
+
+    #[test]
+    fn log_bridge_reentrancy_guard_blocks_recursive_logging_without_deadlock() -> Result<(), Box<dyn std::error::Error>> {
+        struct RecursivePayload<'a>(&'a LogFilter);
+
+        impl std::fmt::Display for RecursivePayload<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                emit_test_record(self.0, log::Level::Error, "wgpu::recursive", format_args!("nested-recursive-entry"));
+                f.write_str("outer-entry")
+            }
+        }
+
+        let _guard = lock_test();
+        clear_startup_log();
+
+        let dir = TempTestDir::new("reentrancy");
+        let log_path = dir.path().join("startup.log");
+        init_startup_log(log_path.clone());
+
+        let filter = LogFilter::from_rust_log(None);
+        let payload = RecursivePayload(&filter);
+        emit_test_record(&filter, log::Level::Warn, "wgpu::outer", format_args!("{payload}"));
+        emit_test_record(&filter, log::Level::Warn, "wgpu::after", format_args!("subsequent-entry"));
+
+        let contents = std::fs::read_to_string(&log_path)?;
+        assert!(contents.contains("[log.warn] wgpu::outer: outer-entry"), "outer entry should be logged:\n{contents}");
+        assert!(!contents.contains("nested-recursive-entry"), "nested re-entrant entry must be suppressed:\n{contents}");
+        assert!(contents.contains("[log.warn] wgpu::after: subsequent-entry"), "re-entrancy flag must reset after return:\n{contents}");
+
+        clear_startup_log();
+        Ok(())
     }
 }
