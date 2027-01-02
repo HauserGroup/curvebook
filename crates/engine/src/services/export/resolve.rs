@@ -278,6 +278,16 @@ pub(super) fn append_fallback_warnings(warnings: &mut Vec<ChartWarning>, fallbac
     }
 }
 
+pub(super) fn append_preflight_warnings(warnings: &mut Vec<ChartWarning>, issues: impl IntoIterator<Item = curvebook_chart::PreflightIssue>) {
+    for issue in issues {
+        if !warnings.iter().any(|w| w.code == issue.code) {
+            let warning =
+                if issue.severity == "info" { ChartWarning::notice(issue.code, issue.message) } else { ChartWarning::new(issue.code, issue.message) };
+            warnings.push(warning);
+        }
+    }
+}
+
 pub(super) fn append_strict_preflight_warnings(warnings: &mut Vec<ChartWarning>, scene: &ChartScene, typography: &ExportTypography) {
     for issue in preflight_check_scene_with_typography(scene, typography) {
         if issue.severity == "info" {
@@ -336,11 +346,8 @@ pub fn compile_visual_scene_for_sheet_with_typography(
     }
     if let Some(layout) = doc.layout_sheet(id) {
         let mut scene = compile_layout_with_typography(layout, doc, typography)?;
-        for issue in preflight_check_scene_with_typography(&scene, typography) {
-            if !scene.warnings.iter().any(|w| w.code == issue.code) {
-                scene.warnings.push(ChartWarning::new(issue.code, issue.message));
-            }
-        }
+        let issues = preflight_check_scene_with_typography(&scene, typography);
+        append_preflight_warnings(&mut scene.warnings, issues);
         return Ok(scene);
     }
     Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph or layout sheet"))
@@ -400,16 +407,10 @@ pub fn compile_visual_scene_for_export_with_options(
             .with_details(json!({ "pointer": "/crop_margin_pt", "crop_margin_pt": m })));
     }
 
-    let mut scene = if let Some(graph) = doc.graph_sheet(id) {
-        compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?
+    let (mut scene, is_layout) = if let Some(graph) = doc.graph_sheet(id) {
+        (compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?, false)
     } else if let Some(layout) = doc.layout_sheet(id) {
-        let mut compiled = compile_layout_for_export(layout, doc, typography)?;
-        for issue in preflight_check_scene_with_typography(&compiled, typography) {
-            if !compiled.warnings.iter().any(|w| w.code == issue.code) {
-                compiled.warnings.push(ChartWarning::new(issue.code, issue.message));
-            }
-        }
-        compiled
+        (compile_layout_for_export(layout, doc, typography)?, true)
     } else {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph or layout sheet"))
             .with_remediation("Supply an existing graph or layout `sheet_id`.")
@@ -422,6 +423,10 @@ pub fn compile_visual_scene_for_export_with_options(
     }
     if let Some(tw) = scene_opts.target_width_pt {
         scene = curvebook_chart::scale_scene_uniformly_to_width_pt(&scene, tw);
+    }
+    if is_layout {
+        let issues = preflight_check_scene_with_typography(&scene, typography);
+        append_preflight_warnings(&mut scene.warnings, issues);
     }
     Ok(scene)
 }

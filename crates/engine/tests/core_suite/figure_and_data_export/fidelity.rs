@@ -414,8 +414,103 @@ fn export_fidelity_svg_embedded_font_keeps_shaping_tables() {
     let (encoded, _) = uri.split_once('"').expect("quoted embedded font data");
     let embedded = curvebook_platform::base64::decode(encoded).expect("decode embedded SFNT");
     let table_count = usize::from(u16::from_be_bytes(embedded[4..6].try_into().expect("SFNT table count")));
-    let tables: Vec<&[u8]> = embedded[12..][..16 * table_count].chunks_exact(16).map(|record| &record[..4]).collect();
+    let tables: Vec<&[u8]> = embedded[12..][..16 * table_count].as_chunks::<16>().0.iter().map(|record| &record[..4]).collect();
     for tag in [b"GPOS", b"GSUB"] {
         assert!(tables.contains(&tag.as_slice()), "SVG's embedded font dropped its {} shaping table", std::str::from_utf8(tag).unwrap());
     }
+}
+
+#[test]
+fn export_fidelity_raster_layer_clip_transforms_across_crop_and_scale() {
+    use curvebook_chart::{ChartScene, RasterLayer, RectPt, crop_scene_to_content, scale_scene_uniformly_to_width_pt, scene_ink_bounds_pt};
+    use curvebook_palette::Rgba8;
+
+    let mut scene = ChartScene::new("rl-crop", "Raster layer crop", 400.0, 300.0, Some(Rgba8::WHITE));
+    scene.raster_layers.push(RasterLayer {
+        id: String::from("series-0-raster"),
+        bounds_pt: RectPt::new(80.0, 60.0, 200.0, 120.0),
+        clip: Some(RectPt::new(100.0, 80.0, 120.0, 80.0)),
+        dpi: 150,
+        primitive_start: 0,
+        primitive_end: 0,
+    });
+
+    // Ink bounds should intersect layer.bounds_pt with layer.clip -> (100, 80, 120, 80).
+    let ink = scene_ink_bounds_pt(&scene).expect("clipped raster layer ink bounds");
+    assert!((ink.x - 100.0).abs() <= 1e-6 && (ink.y - 80.0).abs() <= 1e-6);
+    assert!((ink.width - 120.0).abs() <= 1e-6 && (ink.height - 80.0).abs() <= 1e-6);
+
+    // Crop with 10 pt margin translates both bounds_pt and clip by (-90, -70).
+    let cropped = crop_scene_to_content(&scene, 10.0);
+    let layer = &cropped.raster_layers[0];
+    assert!((layer.bounds_pt.x - -10.0).abs() <= 1e-6 && (layer.bounds_pt.y - -10.0).abs() <= 1e-6);
+    let clip = layer.clip.expect("raster layer clip preserved after crop");
+    assert!((clip.x - 10.0).abs() <= 1e-6 && (clip.y - 10.0).abs() <= 1e-6);
+    assert!((clip.width - 120.0).abs() <= 1e-6 && (clip.height - 80.0).abs() <= 1e-6);
+
+    // Uniformly scaling width from 140 pt to 280 pt (2x) scales both bounds_pt and clip by 2x.
+    let scaled = scale_scene_uniformly_to_width_pt(&cropped, 280.0);
+    let s_layer = &scaled.raster_layers[0];
+    let s_clip = s_layer.clip.expect("raster layer clip preserved after scale");
+    assert!((s_clip.x - 20.0).abs() <= 1e-6 && (s_clip.y - 20.0).abs() <= 1e-6);
+    assert!((s_clip.width - 240.0).abs() <= 1e-6 && (s_clip.height - 160.0).abs() <= 1e-6);
+}
+
+#[test]
+fn export_fidelity_layout_preflight_runs_after_crop_and_target_width_scaling() {
+    let mut doc = ProjectDocument::default();
+    // 4 pt callout on a 200 pt wide layout: fails min_font_size (< 5 pt) before scaling,
+    // but passes when scaled up 2x to target_width_pt = 400 pt (effective 8 pt text).
+    let spec = LayoutSpec {
+        width: 200.0,
+        height: 150.0,
+        unit: PhysicalUnit::Points,
+        items: vec![LayoutItem::TextCallout {
+            id: "small-note".into(),
+            markdown: "Scaled label".into(),
+            bounds_pt: RectPt::new(20.0, 40.0, 160.0, 40.0),
+            font_size_pt: 4.0,
+        }],
+        ..LayoutSpec::default()
+    };
+    doc.add_layout_sheet(LayoutSheet::new("scale-layout", "Scale Layout", spec).expect("layout")).expect("add layout");
+    let mut session = Session::from_document(doc);
+
+    // Unscaled strict export must fail on min_font_size.
+    let unscaled_err = session
+        .execute("export.svg", json!({ "sheet_id": "scale-layout", "strict": true }))
+        .expect_err("unscaled 4 pt layout must fail strict min_font_size");
+    assert_eq!(unscaled_err.code, ErrorCode::Conflict);
+    assert!(unscaled_err.to_string().contains("min_font_size"));
+
+    // Scaled up to 400 pt (8 pt effective text): strict export must succeed with no min_font_size warning.
+    let scaled_up = ok_cmd(&mut session, "export.svg", json!({ "sheet_id": "scale-layout", "target_width_pt": 400.0, "strict": true }));
+    assert!(
+        !scaled_up.warnings.iter().any(|w| w.contains("min_font_size")),
+        "scaled-up 8 pt layout must not retain stale pre-scale min_font_size warning: {:?}",
+        scaled_up.warnings
+    );
+
+    // Now test scaling down: 8 pt callout on 400 pt layout scaled down to 200 pt (4 pt effective) must warn on non-strict vector export.
+    let mut doc2 = ProjectDocument::default();
+    let spec2 = LayoutSpec {
+        width: 400.0,
+        height: 200.0,
+        unit: PhysicalUnit::Points,
+        items: vec![LayoutItem::TextCallout {
+            id: "shrink-note".into(),
+            markdown: "Shrunk label".into(),
+            bounds_pt: RectPt::new(40.0, 60.0, 200.0, 40.0),
+            font_size_pt: 8.0,
+        }],
+        ..LayoutSpec::default()
+    };
+    doc2.add_layout_sheet(LayoutSheet::new("shrink-layout", "Shrink Layout", spec2).expect("layout")).expect("add layout");
+    let mut session2 = Session::from_document(doc2);
+    let scaled_down = ok_cmd(&mut session2, "export.svg", json!({ "sheet_id": "shrink-layout", "target_width_pt": 200.0 }));
+    assert!(
+        scaled_down.warnings.iter().any(|w| w.contains("min_font_size")),
+        "scaled-down 4 pt layout must emit min_font_size warning: {:?}",
+        scaled_down.warnings
+    );
 }

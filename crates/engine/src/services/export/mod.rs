@@ -42,7 +42,8 @@ pub use resolve::{
     resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 use resolve::{
-    append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, resolve_visual_scene_with_options,
+    append_emf_transparency_warning, append_fallback_warnings, append_preflight_warnings, append_strict_preflight_warnings, check_cancelled,
+    resolve_visual_scene_with_options,
 };
 use tabular::{export_csv_artifact, export_json_artifact};
 

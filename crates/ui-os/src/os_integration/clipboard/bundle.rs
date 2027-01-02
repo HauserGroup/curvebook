@@ -3,7 +3,7 @@ use curvebook_doc::{DataSheet, SheetCellRange, SheetId};
 use curvebook_engine::Session;
 use curvebook_format::{CsvOptions, export_datasheet_to_csv, format_cell_token, write_delimited_records};
 use curvebook_pdf::{PdfExportOptions, render_pdf};
-use curvebook_render::{RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_tiff, render_scene};
+use curvebook_render::{RenderOptions, RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_tiff, render_scene_with_options};
 use curvebook_svg::{SvgExportOptions, render_svg};
 use serde::{Deserialize, Serialize};
 
@@ -112,8 +112,14 @@ impl ClipboardBundle {
             String::new()
         };
         let need_raster = flavors.png || flavors.tiff || flavors.html;
-        let raster =
-            if need_raster { Some(render_scene(scene, target).map_err(|err| format!("clipboard raster render failed: {err}"))?) } else { None };
+        let raster = if need_raster {
+            Some(
+                render_scene_with_options(scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+                    .map_err(|err| format!("clipboard raster render failed: {err}"))?,
+            )
+        } else {
+            None
+        };
         let raw_png_bytes = if flavors.png || flavors.html {
             let r = raster.as_ref().ok_or_else(|| String::from("clipboard raster missing"))?;
             encode_png(r).map_err(|err| format!("clipboard PNG encode failed: {err}"))?
@@ -322,4 +328,37 @@ fn escape_html(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use curvebook_chart::{Path2D, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    #[test]
+    fn clipboard_bundle_png_matches_precise_supersampled_file_raster() {
+        let mut scene = ChartScene::new("clip-parity", "Clipboard Raster Parity", 60.0, 60.0, Some(Rgba8::WHITE));
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(12.25, 0.0), PointPt::new(12.25, 60.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: None,
+        });
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(0.0, 5.3), PointPt::new(60.0, 48.9)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.2)),
+            clip: None,
+        });
+        let flavors = ClipboardFlavors { pdf: false, svg: false, html: false, png: true, tiff: false, emf: false };
+        let bundle = ClipboardBundle::from_scene_with_flavors(&scene, 72, flavors).expect("build clipboard bundle");
+        let target = RenderTargetSpec::from_scene_capped(&scene, None, None, 72);
+        let expected_raster =
+            render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+                .expect("render precise supersampled reference");
+        let expected_png = encode_png(&expected_raster).expect("encode reference PNG");
+        assert_eq!(bundle.png_bytes, expected_png, "clipboard PNG must match precise supersampled file rasterization");
+    }
 }

@@ -2,7 +2,6 @@
 
 use std::sync::atomic::AtomicBool;
 
-use curvebook_chart::ChartWarning;
 use curvebook_chart::scene::preflight_check_scene_for_raster;
 use curvebook_doc::{ErrorCode, ProjectDocument};
 use curvebook_render::{
@@ -17,8 +16,8 @@ use crate::EngineError;
 
 use super::{
     EmfSheetKind, ExportSceneOptions, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_emf_transparency_warning,
-    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_options,
-    resolve_strict_raster_target, resolve_visual_scene_with_options,
+    append_fallback_warnings, append_preflight_warnings, append_strict_preflight_warnings, check_cancelled,
+    compile_visual_scene_for_export_with_options, resolve_strict_raster_target, resolve_visual_scene_with_options,
 };
 
 pub(super) enum RasterCodec {
@@ -79,11 +78,7 @@ pub(super) fn export_raster_artifact(
         RasterCodec::Jpg { quality } => encode_jpeg(&raster, quality, params.grayscale)?,
     };
     let mut warnings = scene.warnings.clone();
-    for issue in preflight_check_scene_for_raster(&scene, typography, spec.width_px, spec.height_px, spec.dpi) {
-        if !warnings.iter().any(|w| w.code == issue.code) {
-            warnings.push(ChartWarning::new(issue.code, issue.message));
-        }
-    }
+    append_preflight_warnings(&mut warnings, preflight_check_scene_for_raster(&scene, typography, spec.width_px, spec.height_px, spec.dpi));
     append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),

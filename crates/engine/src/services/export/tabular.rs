@@ -126,13 +126,6 @@ pub(super) fn export_csv_artifact(
                 return Err(EngineError::with_code(ErrorCode::BadInput, "`excluded_mode` applies only to data sheets, not result sheets")
                     .with_details(serde_json::json!({ "pointer": "/excluded_mode", "sheet_id": rs.id.as_str() })));
             }
-            if !options.include_column_titles {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    "`include_column_titles: false` is not supported when exporting a result sheet",
-                )
-                .with_details(serde_json::json!({ "pointer": "/include_column_titles", "sheet_id": rs.id.as_str() })));
-            }
             let (text, raw_warnings) = if tidy {
                 try_export_result_sheet_tidy_csv_with_warnings(rs, options)?
             } else if let Some(tid) = tab_id {

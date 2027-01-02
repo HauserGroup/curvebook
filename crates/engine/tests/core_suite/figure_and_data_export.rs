@@ -474,7 +474,7 @@ mod export_interop_suite {
         Ok(())
     }
 
-    fn verify_emf_interop_stream(bytes: &[u8], expect_extcreatepen: bool) -> Result<(), String> {
+    pub(super) fn verify_emf_interop_stream(bytes: &[u8], expect_extcreatepen: bool) -> Result<(), String> {
         if bytes.len() < 88 || !bytes.len().is_multiple_of(4) {
             return Err(format!("invalid EMF byte length {}", bytes.len()));
         }
@@ -1901,5 +1901,7 @@ fn table_export_csv_enforces_mcp_inline_budget_and_return_bytes() {
 }
 
 mod fidelity;
+
+mod fidelity_families;
 
 mod fidelity_strokes;
