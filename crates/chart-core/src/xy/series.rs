@@ -9,6 +9,10 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 
 use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_direct_distribution_meta};
 use super::fit_overlay::{FittedOverlayData, OverlayDrawTarget, render_fitted_curve_overlay, resolve_fitted_overlay};
+use super::replicate_spread::{
+    MappedXyReplicate, SmallNRowReplicatesCfg, SpreadXyReplicatesCfg, compute_xy_row_replicate_offsets, emit_small_n_row_replicates,
+    emit_spread_xy_replicates, xy_spread_max_half_width,
+};
 pub(super) use super::series_paths::build_connecting_path;
 use super::series_paths::{build_area_polygon_from_path, build_clipped_xy_area_cell_paths, build_clipped_xy_cell_paths};
 use super::{
@@ -1212,6 +1216,7 @@ fn render_xy_series(
             marker,
             clip,
             use_replicates: !data.replicates.is_empty() && spec.y_error_bars.is_none(),
+            replicate_spread: if is_spaghetti { curvebook_doc::ReplicateOverlayStyle::AlignedColumn } else { spec.replicate_spread },
             dx_data,
             dx_pt,
             dy_pt,
@@ -1332,7 +1337,9 @@ fn render_xy_bars(
         push_xy_point_meta(scene, data, pt, bar_w_pt.min(8.0), (row, 0, vx, vy));
     }
 
-    if replicate_overlay.is_some() && !data.replicates.is_empty() {
+    if let Some(overlay_style) = replicate_overlay
+        && !data.replicates.is_empty()
+    {
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: MarkerFillMode::Filled,
@@ -1341,20 +1348,31 @@ fn render_xy_bars(
             stroke_color: Rgba8::BLACK,
             stroke_width_pt: 0.5, // design-token-exempt: hairline outline on bar replicate overlay dots
         };
-        let row_x_pt: std::collections::HashMap<usize, f64> = summary_markers.iter().map(|&(pt, row, _, _)| (row, pt.x)).collect();
-        for &(rx, ry, row, subcol) in &data.replicates {
-            let Some(marker) = override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), dot_style) else {
-                continue;
-            };
-            let Some(&px) = row_x_pt.get(&row) else {
-                continue;
-            };
-            let Some((_, py)) = y_axis.map_value(ry) else {
-                continue;
-            };
-            let pt = PointPt::new(px, py + dy_pt);
-            emit_marker(&mut scene.primitives, pt, &marker, Some(clip));
-            push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
+        let max_half_w = (bar_w_pt * 0.35).min(12.0);
+        for &(summary_pt, row, _, _) in summary_markers {
+            let start = data.replicates.partition_point(|&(_, _, rrow, _)| rrow < row);
+            let mut row_items = Vec::new();
+            let mut max_dot_r = 1.0_f64;
+            for &(rx, ry, rrow, subcol) in data.replicates.get(start..).unwrap_or_default().iter().take_while(|&&(_, _, rrow, _)| rrow == row) {
+                let Some(marker) = override_idx.resolve_marker_for_cell(data.series_index, rrow, Some(subcol), dot_style) else {
+                    continue;
+                };
+                let Some((_, py)) = y_axis.map_value(ry) else {
+                    continue;
+                };
+                let outer_r = crate::markers::marker_outer_radius_pt(&marker);
+                if outer_r.is_finite() && outer_r > max_dot_r {
+                    max_dot_r = outer_r;
+                }
+                row_items.push((py + dy_pt, rx, ry, rrow, subcol, marker));
+            }
+            let ys: Vec<f64> = row_items.iter().map(|it| it.0).collect();
+            let offsets = compute_xy_row_replicate_offsets(&ys, max_half_w, max_dot_r, overlay_style);
+            for ((py, rx, ry, rrow, subcol, marker), dx) in row_items.into_iter().zip(offsets) {
+                let pt = PointPt::new(summary_pt.x + dx, py);
+                emit_marker(&mut scene.primitives, pt, &marker, Some(clip));
+                push_xy_point_meta(scene, data, pt, marker.size_pt, (rrow, subcol, rx, ry));
+            }
         }
     }
     true
@@ -1518,6 +1536,7 @@ struct XyMarkerCtx<'a> {
     marker: MarkerStyle,
     clip: RectPt,
     use_replicates: bool,
+    replicate_spread: curvebook_doc::ReplicateOverlayStyle,
     dx_data: f64,
     dx_pt: f64,
     dy_pt: f64,
@@ -1545,76 +1564,50 @@ const XY_MARKER_DEDUP_THRESHOLD: usize = 16_384;
 
 fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) -> usize {
     let mut emitted_count = 0_usize;
+    let summary_xs: Vec<f64> = summary_markers.iter().map(|&(pt, _, _, _)| pt.x).collect();
     if ctx.use_replicates {
         let dedup = data.replicates.len() > XY_MARKER_DEDUP_THRESHOLD;
-        let mut seen_q: std::collections::HashSet<(i64, i64)> =
-            if dedup { std::collections::HashSet::with_capacity(data.replicates.len().min(65_536)) } else { std::collections::HashSet::new() };
+        let mut mapped = Vec::with_capacity(data.replicates.len());
         for &(rx, ry, row, subcol) in &data.replicates {
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), ctx.marker) else {
                 continue;
             };
-            let shifted_x = rx + ctx.dx_data;
-            let Some((_, px)) = ctx.x_axis.map_value(shifted_x) else {
+            let Some((_, px)) = ctx.x_axis.map_value(rx + ctx.dx_data) else {
                 continue;
             };
             let Some((_, py)) = ctx.y_axis.map_value(ry) else {
                 continue;
             };
-            let pt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
-            if dedup && marker == ctx.marker && !seen_q.insert(((pt.x * 4.0).round() as i64, (pt.y * 4.0).round() as i64)) {
-                continue;
-            }
-            emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
-            push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
-            emitted_count += 1;
+            mapped.push(MappedXyReplicate { base_x: px + ctx.dx_pt, py: py + ctx.dy_pt, rx, ry, row, subcol, marker });
         }
+        let cfg =
+            SpreadXyReplicatesCfg { reference_xs: &summary_xs, default_marker: &ctx.marker, clip: ctx.clip, spread: ctx.replicate_spread, dedup };
+        emitted_count = emit_spread_xy_replicates(scene, &mapped, &cfg, |s, pt, sz, info| push_xy_point_meta(s, data, pt, sz, info));
     } else {
         let dedup = summary_markers.len() > XY_MARKER_DEDUP_THRESHOLD;
         let mut seen_q: std::collections::HashSet<(i64, i64)> =
             if dedup { std::collections::HashSet::with_capacity(summary_markers.len().min(65_536)) } else { std::collections::HashSet::new() };
+        let small_n_max_half_w = xy_spread_max_half_width(&summary_xs, ctx.clip.width);
         for &(pt, row, vx, vy) in summary_markers {
             if data.omitted_small_n_rows.contains(&row) {
-                let rep_size = (ctx.marker.size_pt * 0.75).max(2.5);
                 let rep_start = data.replicates.partition_point(|&(_, _, rrow, _)| rrow < row);
-                for &(rx, ry, rrow, subcol) in data.replicates.get(rep_start..).unwrap_or_default().iter().take_while(|&&(_, _, rrow, _)| rrow == row)
-                {
-                    let Some(rep_base) = ctx.override_idx.resolve_marker_for_cell(data.series_index, rrow, Some(subcol), ctx.marker) else {
-                        continue;
-                    };
-                    let shifted_x = rx + ctx.dx_data;
-                    let Some((_, px)) = ctx.x_axis.map_value(shifted_x) else {
-                        continue;
-                    };
-                    let Some((_, py)) = ctx.y_axis.map_value(ry) else {
-                        continue;
-                    };
-                    let rpt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
-                    let rep_fill = rep_base.fill_color.with_alpha(rep_base.fill_color.a.min(150));
-                    let rep_stroke = if rep_base.stroke_width_pt > 0.0 { rep_base.stroke_color } else { rep_base.fill_color };
-                    let rep_marker = MarkerStyle {
-                        size_pt: rep_size,
-                        fill_color: rep_fill,
-                        stroke_color: rep_stroke,
-                        stroke_width_pt: rep_base.stroke_width_pt.max(0.75),
-                        ..rep_base
-                    };
-                    if dedup && rep_base == ctx.marker && !seen_q.insert(((rpt.x * 4.0).round() as i64, (rpt.y * 4.0).round() as i64)) {
-                        continue;
-                    }
-                    emit_marker(&mut scene.primitives, rpt, &rep_marker, Some(ctx.clip));
-                    let pt_idx = scene.plotted_points.len();
-                    push_xy_point_meta(scene, data, rpt, rep_marker.size_pt, (rrow, subcol, rx, ry));
-                    scene.overplotting_mitigated_points.insert(pt_idx);
-                    emitted_count += 1;
-                }
-                let half_bar = ctx.marker.size_pt * 0.7;
-                let path = vec![PathCmd::MoveTo(PointPt::new(pt.x - half_bar, pt.y)), PathCmd::LineTo(PointPt::new(pt.x + half_bar, pt.y))];
-                let stroke = stroke_with_dash(ctx.marker.stroke_color, 1.5, LineDashStyle::Solid);
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: crate::scene::Path2D { commands: path },
-                    fill: None,
-                    stroke: Some(stroke),
-                    clip: Some(ctx.clip),
+                let tail = data.replicates.get(rep_start..).unwrap_or_default();
+                let rep_end = tail.iter().take_while(|&&(_, _, rrow, _)| rrow == row).count();
+                let row_reps = tail.get(..rep_end).unwrap_or_default();
+                let cfg = SmallNRowReplicatesCfg {
+                    override_idx: ctx.override_idx,
+                    series_index: data.series_index,
+                    base_marker: ctx.marker,
+                    axes: (ctx.x_axis, ctx.y_axis),
+                    offsets: (ctx.dx_data, ctx.dx_pt, ctx.dy_pt),
+                    summary_pt: pt,
+                    max_half_w: small_n_max_half_w,
+                    clip: ctx.clip,
+                    spread: ctx.replicate_spread,
+                    dedup,
+                };
+                emitted_count += emit_small_n_row_replicates(scene, row_reps, &cfg, &mut seen_q, |s, rpt, sz, info| {
+                    push_xy_point_meta(s, data, rpt, sz, info);
                 });
                 continue;
             }

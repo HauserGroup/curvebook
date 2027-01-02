@@ -6,6 +6,7 @@ mod distribution;
 mod fit_overlay;
 mod label_thinning;
 mod legend_format;
+mod replicate_spread;
 mod segmented_axis;
 mod series;
 mod series_paths;

@@ -805,6 +805,7 @@ impl GraphSpec {
                 fill_pattern: curvebook_palette::FillPattern::Solid,
                 style_overrides: super::series::SeriesStyleOverrideFlags::default(),
                 violin_show_all_points: false,
+                replicate_spread: ReplicateOverlayStyle::AlignedColumn,
             });
         }
 

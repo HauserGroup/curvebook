@@ -335,6 +335,38 @@ fn render_lines_and_strokes_group(
                 |rl| push_series_field(gs, sel_idx, apply_all, "replicate_lines", json!(rl), intents),
             );
         });
+
+        let uniform_spread = uniform_by(targets, |s| s.replicate_spread);
+        let spread_modes = [
+            StudioSegmentedOption::new(
+                "inspector.graph.replicate_spread.aligned",
+                tr(locale, "inspector.graph.replicate_spread.aligned"),
+                curvebook_doc::ReplicateOverlayStyle::AlignedColumn,
+            ),
+            StudioSegmentedOption::new(
+                "inspector.graph.replicate_spread.beeswarm",
+                tr(locale, "inspector.graph.replicate_spread.beeswarm"),
+                curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm,
+            ),
+            StudioSegmentedOption::new(
+                "inspector.graph.replicate_spread.jitter",
+                tr(locale, "inspector.graph.replicate_spread.jitter"),
+                curvebook_doc::ReplicateOverlayStyle::DeterministicJitter,
+            ),
+        ];
+        ui.vertical(|col| {
+            col.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
+            studio_field_label(col, tokens, tr(locale, "inspector.graph.replicate_spread"), ctx_in.enabled);
+            studio_segmented_patch_row(
+                col,
+                &mut StudioCtx::new(tokens, meta),
+                &spread_modes,
+                uniform_spread,
+                (Some(tr(locale, "studio.tip.replicate_spread")), None),
+                ctx_in.enabled,
+                |rs| push_series_field(gs, sel_idx, apply_all, "replicate_spread", json!(rs), intents),
+            );
+        });
     }
 
     if let Some(border_width_pt) = sample_bar_border {

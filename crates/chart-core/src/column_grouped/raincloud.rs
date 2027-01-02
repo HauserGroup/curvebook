@@ -224,7 +224,7 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
             stroke_width_pt: 0.0, // design-token-exempt: unstroked filled raincloud replicate dot
         }
     };
-    let dots_max_half_w = (dots_band_half - 0.5 * dot_style.size_pt).max(0.0);
+    let dots_max_half_w = (dots_band_half - crate::markers::marker_outer_radius_pt(&dot_style)).max(0.0);
     let dot_ctx = ReplicateDotCtx {
         override_idx: cfg.override_idx,
         override_series_index: cfg.override_series_index,

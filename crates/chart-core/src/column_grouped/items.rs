@@ -18,7 +18,8 @@ use curvebook_stats::common::quartiles_hinge;
 use super::summary_bars::{
     MAX_REPLICATE_MARKERS, SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour,
     emit_segmented_box_and_whiskers, emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, omission_hides_bar,
-    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_center, warn_hidden_points, warn_hidden_summary,
+    render_floating_bar_item_oriented, resolve_adaptive_beeswarm_offsets, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_center,
+    warn_hidden_points, warn_hidden_summary,
 };
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::hatching::{HatchMetrics, emit_patterned_rect};
@@ -524,7 +525,7 @@ fn render_aligned_dot_item_oriented(
         override_idx,
         override_series_index: item.override_series_index,
         cx,
-        max_half_w: slot_w_pt * 0.42,
+        max_half_w: slot_w_pt * 0.65,
         val_axis,
         style: ReplicateOverlayStyle::DeterministicBeeswarm,
         marker: &marker,
@@ -1326,18 +1327,16 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
     let mut mapped: Vec<(f64, &RawObs, MarkerStyle)> = Vec::with_capacity(obs.len());
     let mut pts_v: Vec<f64> = Vec::with_capacity(obs.len());
     let mut hidden: Vec<f64> = Vec::new();
-    let mut max_dot_r = (ctx.marker.size_pt * 0.5).max(1.2);
+    let mut max_dot_r = crate::markers::marker_outer_radius_pt(ctx.marker).max(1.2);
     for o in obs {
-        let resolved = if let Some(series_index) = ctx.override_series_index {
-            let Some(m) = ctx.override_idx.resolve_marker_for_cell(series_index, o.source.row, Some(o.source.subcol), *ctx.marker) else {
-                continue;
-            };
-            m
-        } else {
-            *ctx.marker
+        let Some(resolved) = ctx
+            .override_series_index
+            .map_or(Some(*ctx.marker), |si| ctx.override_idx.resolve_marker_for_cell(si, o.source.row, Some(o.source.subcol), *ctx.marker))
+        else {
+            continue;
         };
         if let Some((_, pv)) = ctx.val_axis.map_value(o.value) {
-            max_dot_r = max_dot_r.max(resolved.size_pt * 0.5);
+            max_dot_r = max_dot_r.max(crate::markers::marker_outer_radius_pt(&resolved));
             mapped.push((pv, o, resolved));
             pts_v.push(pv);
         } else {
@@ -1364,16 +1363,17 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
 
     let offsets = match ctx.style {
         ReplicateOverlayStyle::AlignedColumn => vec![0.0; mapped.len()],
-        ReplicateOverlayStyle::DeterministicBeeswarm => crate::scales::position::deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
+        ReplicateOverlayStyle::DeterministicBeeswarm => resolve_adaptive_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r, &mut mapped),
+        ReplicateOverlayStyle::DeterministicJitter => crate::scales::position::deterministic_jitter_offsets(&pts_v, ctx.max_half_w),
     };
     let mut extent_pt = if ctx.is_horizontal { clip.x } else { clip.bottom() };
     scene.primitives.reserve(mapped.len());
-    let hover_mode = crate::scene::active_hover_meta_mode();
-    if hover_mode != crate::scene::HoverMetaMode::Disabled {
+    if crate::scene::active_hover_meta_mode() != crate::scene::HoverMetaMode::Disabled {
         scene.plotted_points.reserve(mapped.len());
     }
     let mut last_val_fmt: Option<(u64, String)> = None;
     for (&(pv, raw, resolved), off) in mapped.iter().zip(offsets.iter()) {
+        let outer_r = crate::markers::marker_outer_radius_pt(&resolved);
         let dot_pt = oriented_pt(ctx.cx, ctx.is_horizontal, *off, pv);
         emit_marker(&mut scene.primitives, dot_pt, &resolved, Some(clip));
         scene.push_plotted_point(dot_pt, (resolved.size_pt * 0.5).max(3.0), || {
@@ -1388,7 +1388,7 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
             };
             (raw.source.clone(), ctx.series_label.to_owned(), value_summary)
         });
-        extent_pt = if ctx.is_horizontal { extent_pt.max(pv + resolved.size_pt * 0.5) } else { extent_pt.min(pv - max_dot_r) };
+        extent_pt = if ctx.is_horizontal { extent_pt.max(pv + outer_r) } else { extent_pt.min(pv - outer_r) };
     }
     Some(extent_pt)
 }

@@ -434,26 +434,31 @@ pub(super) struct EstimationObsStrip<'a> {
 }
 
 pub(super) fn emit_estimation_obs_strip(scene: &mut ChartScene, strip: &EstimationObsStrip<'_>) {
-    let mut mapped: Vec<(usize, f64, &ObsPoint)> = Vec::with_capacity(strip.obs.len());
-    for (idx, obs) in strip.obs.iter().enumerate() {
-        if let Some((_, pv)) = strip.val_axis.map_value(obs.value) {
-            mapped.push((idx, pv, obs));
-        }
-    }
-    warn_hidden_marks_of(scene, strip.obs.len() - mapped.len(), "point", &format!("in '{}'", strip.group_label));
-    let offsets = if strip.paired {
-        vec![0.0_f64; mapped.len()]
-    } else {
-        let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
-        crate::scales::position::deterministic_beeswarm_offsets(&ys, strip.max_half_span, strip.dot_r)
-    };
     let base_marker = diag_circle_marker(&strip.graph.spec, strip.color.with_alpha(205), strip.dot_r * 2.0, strip.stroke_width_pt);
-    for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {
+    let mut mapped: Vec<(f64, &ObsPoint, curvebook_palette::MarkerStyle)> = Vec::with_capacity(strip.obs.len());
+    let mut unmapped_count = 0usize;
+    let mut max_dot_r = crate::markers::marker_outer_radius_pt(&base_marker).max(1.2);
+    for obs in strip.obs {
         let Some(marker) =
             strip.override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
         else {
             continue;
         };
+        if let Some((_, pv)) = strip.val_axis.map_value(obs.value) {
+            max_dot_r = max_dot_r.max(crate::markers::marker_outer_radius_pt(&marker));
+            mapped.push((pv, obs, marker));
+        } else {
+            unmapped_count += 1;
+        }
+    }
+    warn_hidden_marks_of(scene, unmapped_count, "point", &format!("in '{}'", strip.group_label));
+    let offsets = if strip.paired {
+        vec![0.0_f64; mapped.len()]
+    } else {
+        let ys: Vec<f64> = mapped.iter().map(|&(py, _, _)| py).collect();
+        crate::scales::position::deterministic_beeswarm_offsets(&ys, strip.max_half_span, max_dot_r)
+    };
+    for ((pv, obs, marker), off) in mapped.into_iter().zip(offsets) {
         let center_pt = if strip.is_horizontal { PointPt::new(pv, strip.center_coord + off) } else { PointPt::new(strip.center_coord + off, pv) };
         emit_marker(&mut scene.primitives, center_pt, &marker, Some(strip.clip));
         scene.plotted_points.push(PlottedPointMeta {

@@ -296,6 +296,7 @@ fn axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocErr
         fill_pattern: curvebook_palette::FillPattern::Solid,
         style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
         violin_show_all_points: false,
+        replicate_spread: curvebook_doc::ReplicateOverlayStyle::AlignedColumn,
     });
     assert!(g.spec.validate().is_err());
 

@@ -1,12 +1,13 @@
 //! Default group-graph error-bar presentation helpers (`F4.1`, `SP2.2`).
 
 use curvebook_doc::{ErrorBarSpec, GraphicalDataObject, SmallNErrorBars, SummaryMeasure};
-use curvebook_palette::{FillPattern, Rgba8};
+use curvebook_math::SafeClamp;
+use curvebook_palette::{FillPattern, MarkerStyle, Rgba8};
 
 use super::items::{emit_clipped_domain_warning, oriented_pt, oriented_span_rect};
 use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values};
 use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
-use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
+use crate::scene::{ChartScene, ChartWarning, FillPaint, LineCap, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, format_point_value, is_log_like};
 
 pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBarSpec>);
@@ -61,12 +62,90 @@ pub(super) fn emit_center_crossbar(scene: &mut ChartScene, cx: f64, pv: f64, wid
     let h = (width_pt * 0.35).max(5.0);
     let p0 = if is_horizontal { PointPt::new(pv, cx - h) } else { PointPt::new(cx - h, pv) };
     let p1 = if is_horizontal { PointPt::new(pv, cx + h) } else { PointPt::new(cx + h, pv) };
+    let stroke_w = 1.5;
+    if let Some(bg) = scene.background.filter(|c| c.a == 255) {
+        let mut knockout = StrokePaint::solid(bg, stroke_w + 1.5);
+        knockout.cap = LineCap::Round;
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(knockout), clip: Some(clip) });
+    }
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(p0, p1),
         fill: None,
-        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, stroke_w)),
         clip: Some(clip),
     });
+}
+
+/// Floor diameter (pt) for adaptive beeswarm dot downscaling on tight saturated clusters.
+const ADAPTIVE_DOT_MIN_SIZE_PT: f64 = 3.0;
+/// Floor stroke width (pt) for adaptive beeswarm dot downscaling on stroked markers.
+const ADAPTIVE_DOT_MIN_STROKE_PT: f64 = 0.6;
+
+fn scale_marker_for_density(m: MarkerStyle, scale: f64) -> MarkerStyle {
+    if scale >= 1.0 - 1e-6 {
+        return m;
+    }
+    let size_pt =
+        if m.size_pt.is_finite() && m.size_pt > ADAPTIVE_DOT_MIN_SIZE_PT { (m.size_pt * scale).max(ADAPTIVE_DOT_MIN_SIZE_PT) } else { m.size_pt };
+    let stroke_width_pt = if m.stroke_width_pt.is_finite() && m.stroke_width_pt > ADAPTIVE_DOT_MIN_STROKE_PT {
+        (m.stroke_width_pt * scale).max(ADAPTIVE_DOT_MIN_STROKE_PT)
+    } else {
+        m.stroke_width_pt
+    };
+    MarkerStyle { size_pt, stroke_width_pt, ..m }
+}
+
+/// Compute deterministic beeswarm offsets for `mapped`, proportionally scaling down marker sizes
+/// (down to `3.0 pt` diameter / `0.6 pt` stroke) when a tight group would otherwise saturate
+/// `±max_half_w`, so clusters fit cleanly with minimal or zero overlap (`F4.2`).
+pub(super) fn resolve_adaptive_beeswarm_offsets(
+    pts_v: &[f64],
+    max_half_w: f64,
+    max_dot_r: f64,
+    mapped: &mut [(f64, &RawObs, MarkerStyle)],
+) -> Vec<f64> {
+    let (offsets, saturated) = crate::scales::position::deterministic_beeswarm_offsets_with_saturation(pts_v, max_half_w, max_dot_r);
+    if !saturated || mapped.len() < 2 || !max_half_w.is_finite() || max_half_w <= 0.0 {
+        return offsets;
+    }
+
+    let max_size_pt = mapped.iter().map(|(_, _, m)| m.size_pt).filter(|v| v.is_finite()).fold(0.0_f64, f64::max);
+    if max_size_pt <= ADAPTIVE_DOT_MIN_SIZE_PT + 1e-6 {
+        return offsets;
+    }
+    let min_scale = (ADAPTIVE_DOT_MIN_SIZE_PT / max_size_pt).clamp_or_lo(0.0, 1.0);
+    let max_r_at_scale = |scale: f64| -> f64 {
+        mapped.iter().map(|(_, _, m)| crate::markers::marker_outer_radius_pt(&scale_marker_for_density(*m, scale))).fold(1.2_f64, f64::max)
+    };
+
+    let (min_offsets, min_saturated) =
+        crate::scales::position::deterministic_beeswarm_offsets_with_saturation(pts_v, max_half_w, max_r_at_scale(min_scale));
+    let (best_scale, best_offsets) = if min_saturated {
+        (min_scale, min_offsets)
+    } else {
+        let mut lo = min_scale;
+        let mut hi = 1.0_f64;
+        let mut best_s = min_scale;
+        let mut best_off = min_offsets;
+        for _ in 0..6 {
+            let mid = 0.5 * (lo + hi);
+            let (cand_off, cand_sat) =
+                crate::scales::position::deterministic_beeswarm_offsets_with_saturation(pts_v, max_half_w, max_r_at_scale(mid));
+            if cand_sat {
+                hi = mid;
+            } else {
+                lo = mid;
+                best_s = mid;
+                best_off = cand_off;
+            }
+        }
+        (best_s, best_off)
+    };
+
+    for (_, _, m) in mapped.iter_mut() {
+        *m = scale_marker_for_density(*m, best_scale);
+    }
+    best_offsets
 }
 
 pub(super) const MAX_REPLICATE_MARKERS: usize = 4_096;
