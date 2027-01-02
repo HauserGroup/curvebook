@@ -281,7 +281,7 @@ impl AtomicBatchRollbackState {
             session.file_fingerprint = reconciled_fp;
         }
         if self.same_path_save_diverges || self.other_persisted_write_diverges {
-            session.dirty = true;
+            session.mark_unsaved();
         }
         Box::new(BatchStepFailure {
             failed_index,

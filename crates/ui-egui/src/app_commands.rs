@@ -486,6 +486,7 @@ impl UiApp {
             cv.direct_label_drag = None;
             cv.dragging_user_guide = None;
             cv.annotation_drag_preview = None;
+            cv.active_nudge = None;
             // Clear index-based canvas selection on undo/redo/restore so reordering objects never
             // leaves a different object selected (`CB-1846`).
             cv.selected_panel_index = None;
@@ -502,6 +503,8 @@ impl UiApp {
         self.grid.row_titles_collapsed_override = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
         self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
+        self.egui_views.trailing_studio.buffered = Default::default();
+        self.egui_views.trailing_studio.layout.panel_size_draft = None;
         self.shell.split.sync_pin_invariants(self.session.document());
         self.reconcile_focused_split_pane();
     }
@@ -544,7 +547,14 @@ impl UiApp {
         }
         if matches!(
             command_id,
-            "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "project.instantiateTemplate" | "edit.undo" | "edit.redo"
+            "project.new"
+                | "file.new"
+                | "project.open"
+                | "project.openExample"
+                | "project.restoreCheckpoint"
+                | "project.instantiateTemplate"
+                | "edit.undo"
+                | "edit.redo"
         ) {
             self.reset_ephemeral_project_state();
         }
@@ -553,7 +563,7 @@ impl UiApp {
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
             self.sync_external_link_baselines();
             self.arm_reopen_rollup_if_needed();
-        } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+        } else if matches!(command_id, "project.new" | "file.new" | "project.openExample" | "project.instantiateTemplate") {
             self.shell.appended_cluster_columns.clear();
             self.clear_reopen_rollup();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();

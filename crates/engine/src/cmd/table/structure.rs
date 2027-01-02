@@ -661,6 +661,7 @@ pub(super) fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_
     }
     for (rs_idx, new_formula) in rewrites.result_filter_rewrites {
         if let Some(rs) = doc.result_sheets.get_mut(rs_idx)
+            && !rs.frozen
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, .. }) = &mut rs.analysis.kind
         {
             *filter_formula = Some(new_formula);
@@ -668,6 +669,7 @@ pub(super) fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_
     }
     for (rs_idx, dc_idx, new_formula) in rewrites.result_derived_rewrites {
         if let Some(rs) = doc.result_sheets.get_mut(rs_idx)
+            && !rs.frozen
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { derived_columns, .. }) = &mut rs.analysis.kind
             && let Some(dc) = derived_columns.get_mut(dc_idx)
         {
@@ -751,6 +753,9 @@ pub(super) fn plan_mv_formula_rewrites_on_insert_column(
     let mut result_filter_rewrites = Vec::new();
     let mut result_derived_rewrites = Vec::new();
     for (rs_idx, rs) in doc.result_sheets.iter().enumerate() {
+        if rs.frozen {
+            continue;
+        }
         if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &rs.analysis.kind
         {

@@ -77,6 +77,7 @@ mod three_way_anova_ui;
 mod toolbar_icons_and_labels;
 mod toolbar_landmarks;
 mod ui_parity_ux;
+mod undo_rollback_ui_guard;
 mod untouched_dialogs_fit_transform;
 mod untouched_dialogs_layout;
 mod untouched_dialogs_stats;
