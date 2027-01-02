@@ -16,6 +16,13 @@ This class has no single rule, so it has no single guard and no old commit to pr
 - 15:16 Four of six searchers have reported. Their candidates are listed below as unverified.
 - 15:18 CB-2121 confirmed: on a survival table coded event 2, censored 1, `treat_other_as: Censor` moves the median from 2.0 to 3.5 though no other value exists. CB-2122 confirmed: a caption says n = 3 for mean/SD/N data with N = 6.
 - 15:22 Fifth searcher (engine) reported 8 candidates.
+- 15:15 Correction: the log times from 15:13 to 15:22 were estimated, not read from the clock, and run up to 9 minutes fast. The deadline is unchanged.
+- 15:15 CB-2123 confirmed: with a study design saved, a t test asked to compare Before and After compares arm A with arm B instead (P 0.021 instead of 0.0000032), without a warning.
+
+- 15:19 CB-2119 and CB-2120 fixed and committed. Both tests failed with the fix taken out.
+- 15:19 The numerics searcher reported four findings. The special functions agreed with independent references.
+- 15:28 Engine suite with all fixes so far: 234 + 903 tests, 0 failed. The new tests for CB-2121, 2123 and 2126 to 2130 all fail on the unchanged code of `4bd9e580d` (separate worktree).
+- 15:31 CB-2121 to CB-2131 committed and entered in the ledger.
 
 ## Candidates not yet reproduced
 
