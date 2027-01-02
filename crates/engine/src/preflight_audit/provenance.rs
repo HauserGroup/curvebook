@@ -76,7 +76,7 @@ fn is_legacy_one_sample_unadjusted(spec: &AnalysisSpec) -> bool {
 }
 
 fn is_legacy_auc_replicate_mode(spec: &AnalysisSpec) -> bool {
-    matches!(&spec.kind, AnalysisKind::AreaUnderCurve(s) if s.replicate_mode.is_none())
+    matches!(&spec.kind, AnalysisKind::AreaUnderCurve(s) if s.replicate_mode == curvebook_doc::AucReplicateMode::RowMeanOnly)
 }
 
 fn is_legacy_two_group_student_t(spec: &AnalysisSpec) -> bool {

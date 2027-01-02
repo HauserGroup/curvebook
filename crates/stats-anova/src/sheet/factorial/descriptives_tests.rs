@@ -403,7 +403,7 @@ fn sc_a1_2_one_way_nested_and_ancova_emit_group_descriptives() -> Result<(), Box
         OneWayMethod::KruskalWallis,
         OneWayMethod::LognormalOrdinary,
         OneWayMethod::TrimmedMeansAnova,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        OneWayMethod::RepeatedMeasures,
         OneWayMethod::Friedman,
     ] {
         let cfg = OneWayAnovaSpec { method, multiplicity: MultiplicitySpec::default(), ..Default::default() };

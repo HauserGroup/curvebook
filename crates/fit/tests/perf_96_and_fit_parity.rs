@@ -6,8 +6,8 @@ mod common;
 use std::time::Instant;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CiBound, DataSheet, LevelOrderKind, ModelComparisonSpec, MultipleVariablesTable, ResultCell, ResultStatus,
-    ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, CiBound, DataSheet, LevelOrderKind, ModelComparisonMethod, ModelComparisonQuestion, MultipleVariablesTable,
+    ResultCell, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_fit::{
     CompiledDslModel, FitError, FitStatus, HookContext, ModelComparisonOutcome, MultivarExtractionSpec, SolverConfig, anderson_darling_test,
@@ -204,7 +204,9 @@ fn residual_homoscedasticity_ad_ks_and_lrt_comparison_parity() {
     let mut nl = nl_fast("log_agonist_vs_response_3pl");
     nl.normality_of_residuals = true;
     nl.homoscedasticity_test = true;
-    nl.comparison = Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("log_agonist_vs_response_4pl") });
+    nl.comparison_question =
+        Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_4pl") });
+    nl.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
     let sheet = exec_nl(&ds, nl);
     let comp_tab = find_tab_kind(&sheet.tabs, ResultTabKind::ModelComparison).unwrap();
     assert!(comp_tab.title.contains("Likelihood Ratio") && comp_tab.row_labels.iter().any(|l| l.starts_with("LR statistic")));
@@ -217,15 +219,8 @@ fn residual_homoscedasticity_ad_ks_and_lrt_comparison_parity() {
     let extracted = extract_datasets_from_sheet(&ds, &[]).unwrap();
     let cmp_cfg = cfg_fast();
     let fit_null = fit_with(m_null.as_ref(), &extracted, &cmp_cfg);
-    let (alt_fit, cmp_out) = compare_models(
-        &fit_null,
-        m_alt.as_ref(),
-        &extracted,
-        &HookContext::default(),
-        &cmp_cfg,
-        &ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("log_agonist_vs_response_4pl") },
-    )
-    .unwrap();
+    let (alt_fit, cmp_out) =
+        compare_models(&fit_null, m_alt.as_ref(), &extracted, &HookContext::default(), &cmp_cfg, ModelComparisonMethod::LikelihoodRatioTest).unwrap();
     assert_eq!(alt_fit.equation_id, "log_agonist_vs_response_4pl");
     let ModelComparisonOutcome::LikelihoodRatioTest(r) = cmp_out else { panic!("expected LikelihoodRatioTest, got {cmp_out:?}") };
     assert!(r.df_diff == 1 && r.preferred_complex_model && r.p_value < 0.01);

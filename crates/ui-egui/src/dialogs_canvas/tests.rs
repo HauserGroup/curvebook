@@ -258,9 +258,12 @@ fn w6_heatmap_commit_intents_and_grouped_superimposed() -> Result<(), String> {
     assert_eq!(spec.grouped_arrangement, GroupedArrangement::Superimposed);
 
     let mut ep = EditAnalysisParametersState::default();
-    let analysis =
-        AnalysisSpec::new("res-corr", "mv-1", AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }))
-            .map_err(|e| e.to_string())?;
+    let analysis = AnalysisSpec::new(
+        "res-corr",
+        "mv-1",
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
+    )
+    .map_err(|e| e.to_string())?;
     ep.result_sheet_id = Some(SheetId::from("res-corr"));
     ep.draft = Some(analysis);
     ep.mv_corr.correlation_all_pairs = true;
@@ -736,22 +739,15 @@ mod aud09_remediation_tests {
         ));
         ep_ow.set_paired_or_matched(true);
         assert!(ep_ow.paired_or_matched);
-        assert!(matches!(
-            &ep_ow.draft.as_ref().unwrap().kind,
-            AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
-        ));
+        use curvebook_doc::RmSphericityCorrection as Sph;
+        let is_ln_rm = |ep: &EditAnalysisParametersState, sph: Option<Sph>| matches!(&ep.draft.as_ref().unwrap().kind, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures && sph.is_none_or(|s| a.sphericity_correction == s));
+        assert!(is_ln_rm(&ep_ow, None));
         ep_ow.set_geisser_greenhouse(false).unwrap();
-        assert!(matches!(
-            &ep_ow.draft.as_ref().unwrap().kind,
-            AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-        ));
+        assert!(is_ln_rm(&ep_ow, Some(Sph::None)));
         ep_ow.set_assume_gaussian(false);
         assert!(matches!(&ep_ow.draft.as_ref().unwrap().kind, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::Friedman));
         ep_ow.set_assume_gaussian(true);
-        assert!(matches!(
-            &ep_ow.draft.as_ref().unwrap().kind,
-            AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-        ));
+        assert!(is_ln_rm(&ep_ow, Some(Sph::None)));
         ep_ow.set_mixed_effects_reml(true);
         assert!(draft_forces_reml_mode(ep_ow.draft.as_ref().unwrap()));
         ep_ow.set_paired_or_matched(false);

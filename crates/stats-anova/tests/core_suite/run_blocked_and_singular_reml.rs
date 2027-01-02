@@ -81,11 +81,8 @@ fn run_blocked_lew2007_matches_r_oracle_and_surfaces_per_run_contrasts_on_sheet(
         }
     }
     let sheet = DataSheet::new("lew-2007", "Lew 2007", TableArchetype::Grouped(gt)).expect("grouped sheet");
-    let rs = run_kind(
-        &sheet,
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
-    )
-    .expect("run-blocked sheet");
+    let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures, ..Default::default() }))
+        .expect("run-blocked sheet");
 
     let ctab = tab_by_id(&rs, "run-blocked-contrasts");
     assert_eq!(ctab.row_labels, vec!["Drug 1 - Control", "Drug 2 - Control"]);
@@ -125,7 +122,7 @@ fn run_blocked_lew2007_matches_r_oracle_and_surfaces_per_run_contrasts_on_sheet(
     let rs_small = run_kind(
         &sheet_small,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: curvebook_doc::MultiplicitySpec {
                 method: curvebook_doc::MultiplicityMethod::HolmBonferroni,
                 control_column: Some(1),
@@ -168,10 +165,7 @@ fn singular_boundary_reml_fits_flagged_across_one_way_nested_and_factorial_paths
     let sh_ow = DataSheet::new("rm-sing", "RM singular", TableArchetype::Column(col)).expect("sh_ow");
     let rs_ow = run_kind(
         &sh_ow,
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            mixed_effects_reml: true,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
-        }),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { mixed_effects_reml: true, ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures) }),
     )
     .expect("one-way rm reml");
     let ow_flag = rs_ow.checklist.iter().find(|c| c.assumption == "REML convergence and variance boundaries").expect("one-way REML boundary item");
@@ -266,10 +260,7 @@ fn run_blocked_observation_accounting_separates_cell_exclusions_from_omitted_run
     }
 
     let sh = DataSheet::new("rb-acct", "RB accounting", TableArchetype::Grouped(gt)).expect("sh");
-    let spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-        ..OneWayAnovaSpec::default()
-    });
+    let spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures, ..OneWayAnovaSpec::default() });
     let rs = run_kind(&sh, spec).expect("run blocked");
     let acct = rs.observation_accounting.as_ref().expect("observation accounting");
     assert_eq!(acct.analyzed, 3, "3 complete runs analyzed");
@@ -306,7 +297,7 @@ fn checklist_formats_small_variance_components_and_tiny_p_values_adaptively() {
         &sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             residual_covariance: ResidualCovariance::CompoundSymmetry,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     )
     .expect("CS REML");
@@ -323,7 +314,7 @@ fn checklist_formats_small_variance_components_and_tiny_p_values_adaptively() {
         &sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             residual_covariance: ResidualCovariance::Unstructured,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     )
     .expect("Unstructured REML");
@@ -339,7 +330,7 @@ fn checklist_formats_small_variance_components_and_tiny_p_values_adaptively() {
         &sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             residual_covariance: ResidualCovariance::Ar1,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }),
     )
     .expect("AR1 REML");
@@ -437,10 +428,10 @@ fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
         run_kind(
             &sh,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-                sphericity_correction: Some(RmSphericityCorrection::GreenhouseGeisser),
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
                 multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
-                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
             }),
         )
         .unwrap()
@@ -490,9 +481,9 @@ fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
         let err = run_kind(
             &sh,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                method: OneWayMethod::RepeatedMeasures,
                 multiplicity: MultiplicitySpec { method: unsupported, ..MultiplicitySpec::default() },
-                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
             }),
         )
         .expect_err("all-pairs step-down and rank-sum methods must be rejected on vs-control run-blocked contrasts");
@@ -594,7 +585,7 @@ fn run_blocked_rejects_unselected_oob_or_excluded_control_with_named_error() {
 
     // 1. Control column unselected from `selected_data_sets` must NOT silently fall back to column 0.
     let anova_spec = OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        method: OneWayMethod::RepeatedMeasures,
         multiplicity: curvebook_doc::MultiplicitySpec {
             method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
             control_column: Some(0),
@@ -614,7 +605,7 @@ fn run_blocked_rejects_unselected_oob_or_excluded_control_with_named_error() {
     let err_oob = run_kind(
         &sheet,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: curvebook_doc::MultiplicitySpec {
                 method: curvebook_doc::MultiplicityMethod::HolmBonferroni,
                 control_column: Some(9),
@@ -642,7 +633,7 @@ fn run_blocked_rejects_unselected_oob_or_excluded_control_with_named_error() {
     let err_excl = run_kind(
         &sheet_excl,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: curvebook_doc::MultiplicitySpec {
                 method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 1 },
                 control_column: Some(1),
@@ -669,8 +660,7 @@ fn run_blocked_rejects_unselected_oob_or_excluded_control_with_named_error() {
         col.data_sets[2].cells[r][0] = Cell::number(15.0 + r as f64);
     }
     let col_sheet = DataSheet::new("rm-reml-empty-arm", "RM REML Empty Arm", TableArchetype::Column(col)).expect("col_sheet");
-    let reml_anova =
-        OneWayAnovaSpec { mixed_effects_reml: true, ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }) };
+    let reml_anova = OneWayAnovaSpec { mixed_effects_reml: true, ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures) };
     let mut reml_spec =
         curvebook_doc::AnalysisSpec::new("rm-reml-empty-res", "rm-reml-empty-arm", AnalysisKind::OneWayAnova(reml_anova.clone())).expect("reml spec");
     reml_spec.selected_data_sets = vec![0, 1, 2];
@@ -704,7 +694,7 @@ fn f60a_run_blocked_honors_selected_pairs_and_names_missing_conditions() {
     let rs = run_kind(
         &sheet,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: curvebook_doc::MultiplicitySpec {
                 method: curvebook_doc::MultiplicityMethod::Bonferroni,
                 selected_pairs: Some(vec![(1, 2)]),
@@ -725,7 +715,7 @@ fn f60a_run_blocked_honors_selected_pairs_and_names_missing_conditions() {
 
     // 2. Unselected column in `selected_pairs` fails naming the missing condition (`High`).
     let anova_unsel = OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        method: OneWayMethod::RepeatedMeasures,
         multiplicity: curvebook_doc::MultiplicitySpec {
             method: curvebook_doc::MultiplicityMethod::Bonferroni,
             selected_pairs: Some(vec![(0, 2)]),
@@ -756,7 +746,7 @@ fn f60a_run_blocked_honors_selected_pairs_and_names_missing_conditions() {
     let err_poison = run_kind(
         &sheet,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             multiplicity: curvebook_doc::MultiplicitySpec {
                 method: curvebook_doc::MultiplicityMethod::Bonferroni,
                 selected_pairs: Some(vec![(0, poison)]),

@@ -248,13 +248,11 @@ pub(super) struct KmStatusCoding {
 pub(super) fn extract_km_status_coding(km_result: Option<&ResultSheet>) -> Option<KmStatusCoding> {
     let res = km_result?;
     match &res.analysis.kind {
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, treat_other_as, status_codes, .. })
-            if status_codes.is_some() || event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude =>
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { treat_other_as, status_codes, .. })
+            if status_codes.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude =>
         {
-            let event =
-                status_codes.as_ref().and_then(|sc| sc.event.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(event_code.unwrap_or(1.0)));
-            let censored =
-                status_codes.as_ref().and_then(|sc| sc.censored.clone()).unwrap_or_else(|| SurvivalStatusCode::Number(censored_code.unwrap_or(0.0)));
+            let event = curvebook_doc::SurvivalStatusCodes::effective_event(status_codes.as_ref());
+            let censored = curvebook_doc::SurvivalStatusCodes::effective_censored(status_codes.as_ref());
             Some(KmStatusCoding { event, censored, treat_other_as: *treat_other_as })
         }
         _ => None,
@@ -443,10 +441,11 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: Some(2.0),
-            censored_code: Some(1.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            status_codes: None,
+            status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+                event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+                censored: Some(curvebook_doc::SurvivalStatusCode::Number(1.0)),
+            }),
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -510,8 +509,6 @@ mod tests {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
             status_codes: Some(curvebook_doc::SurvivalStatusCodes {
                 event: Some(curvebook_doc::SurvivalStatusCode::Number(0.0)),

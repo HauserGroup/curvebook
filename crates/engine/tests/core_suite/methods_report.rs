@@ -150,7 +150,8 @@ fn t_test_and_anova_reports_all_formats_and_preserve_stored_numbers() {
         "res-rm-anova",
         "rm-col",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             compute_effect_sizes: true,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
             ..Default::default()
@@ -230,8 +231,6 @@ fn survival_km_and_cox_reports() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -258,8 +257,6 @@ fn survival_km_and_cox_reports() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: Default::default(),
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
         }),
@@ -296,10 +293,14 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         lower_bound: Some(0.1),
         upper_bound: Some(10.0),
     });
-    fit_f.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
+    fit_f.comparison_method = Some(curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF);
+    fit_f.comparison_question =
+        Some(curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
 
     let mut fit_aicc = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-    fit_aicc.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
+    fit_aicc.comparison_method = Some(curvebook_doc::ModelComparisonMethod::Aicc);
+    fit_aicc.comparison_question =
+        Some(curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
 
     run_cmds(
         &mut session,
@@ -672,8 +673,6 @@ fn survival_multiplicity_plans() {
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -1691,7 +1690,8 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
             sid,
             "rm-vc3",
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
                 multiplicity: MultiplicitySpec { method: mult, ..Default::default() },
                 ..Default::default()
             }),
@@ -2234,8 +2234,6 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         covariate_profiles: Vec::new(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
         status_codes: None,
         reference_levels: Vec::new(),
@@ -2339,7 +2337,9 @@ fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_di
     fit_plain.profile_likelihood_ci = false;
 
     let mut fit_cmp = fit_plain.clone();
-    fit_cmp.comparison = Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("quadratic") });
+    fit_cmp.comparison_method = Some(curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest);
+    fit_cmp.comparison_question =
+        Some(curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("quadratic") });
 
     let mut fit_obs = fit_cmp.clone();
     fit_obs.weighting_source = WeightingSource::ObservedY;

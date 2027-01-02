@@ -357,8 +357,7 @@ fn build_curve_ops_fraction_row_auc_cases() -> Vec<SavedDialogCase> {
                 baseline: AucBaseline::Fixed { value: 1e-6 },
                 x_min: Some(0.5),
                 x_max: Some(32.5),
-                independent_time_points: true,
-                replicate_mode: Some(AucReplicateMode::IndependentCohortsBailer),
+                replicate_mode: AucReplicateMode::IndependentCohortsBailer,
                 min_peak_height: 0.000_5,
                 min_area_fraction: 0.075,
             },
@@ -370,8 +369,7 @@ fn build_curve_ops_fraction_row_auc_cases() -> Vec<SavedDialogCase> {
                 baseline: AucBaseline::FirstPoint,
                 x_min: Some(1.0),
                 x_max: None,
-                independent_time_points: false,
-                replicate_mode: Some(AucReplicateMode::PerSubject),
+                replicate_mode: AucReplicateMode::PerSubject,
                 min_peak_height: 2.25,
                 min_area_fraction: 0.15,
             },
@@ -383,8 +381,7 @@ fn build_curve_ops_fraction_row_auc_cases() -> Vec<SavedDialogCase> {
                 baseline: AucBaseline::Fixed { value: -0.000_123_456 },
                 x_min: Some(-10.5),
                 x_max: Some(-5.5),
-                independent_time_points: false,
-                replicate_mode: Some(AucReplicateMode::RowMeanOnly),
+                replicate_mode: AucReplicateMode::RowMeanOnly,
                 min_peak_height: 1.5,
                 min_area_fraction: 0.05,
             },
@@ -392,9 +389,7 @@ fn build_curve_ops_fraction_row_auc_cases() -> Vec<SavedDialogCase> {
     ];
     for (label, sheet, auc) in auc_specs {
         let _ = witness_auc_baseline(auc.baseline);
-        if let Some(m) = auc.replicate_mode {
-            let _ = witness_auc_rep_mode(m);
-        }
+        let _ = witness_auc_rep_mode(auc.replicate_mode);
         cases.push(SavedDialogCase::new(*label, *sheet, AnalysisKind::AreaUnderCurve(auc.clone())).with_min_tabs(3));
     }
 

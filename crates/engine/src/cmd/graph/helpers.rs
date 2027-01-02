@@ -184,8 +184,8 @@ pub(crate) fn estimation_graph_mode_for_result(
         curvebook_doc::AnalysisKind::OneWayAnova(anova) => {
             let is_rm = matches!(
                 anova.method,
-                curvebook_doc::OneWayMethod::RepeatedMeasures { .. }
-                    | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
+                curvebook_doc::OneWayMethod::RepeatedMeasures
+                    | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures
                     | curvebook_doc::OneWayMethod::Friedman
             );
             if is_rm && res.pairwise_comparisons.len() == 1 {

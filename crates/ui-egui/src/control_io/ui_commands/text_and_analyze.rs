@@ -608,7 +608,7 @@ mod tests {
         use curvebook_doc::OneWayMethod;
 
         for (hint, columns, expected) in [
-            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
+            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures),
             (ColumnDesignHint::UnpairedReplicates, 3, OneWayMethod::WelchAnova),
         ] {
             let mut doc = ProjectDocument::new("Quick").unwrap();

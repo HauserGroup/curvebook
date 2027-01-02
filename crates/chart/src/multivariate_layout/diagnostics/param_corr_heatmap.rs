@@ -32,9 +32,8 @@ struct ParamCorrMatrix {
 }
 
 fn correlation_colorbar_title(res: &ResultSheet) -> &'static str {
-    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method, spearman_rank }) = &res.analysis.kind {
-        let eff = method.unwrap_or(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
-        match eff {
+    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) = &res.analysis.kind {
+        match method {
             CorrelationMethod::Pearson => "r",
             CorrelationMethod::Spearman => "\u{03C1}",
             CorrelationMethod::KendallTauB => "\u{03C4}-b",

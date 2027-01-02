@@ -139,12 +139,12 @@ impl EditAnalysisParametersState {
                     | OneWayMethod::TrimmedMeansAnova => {
                         self.saved_one_way_param_unpaired = spec.method;
                     }
-                    OneWayMethod::RepeatedMeasures { geisser_greenhouse } => {
-                        self.saved_rm_geisser_greenhouse = geisser_greenhouse;
+                    OneWayMethod::RepeatedMeasures => {
+                        self.saved_rm_geisser_greenhouse = spec.sphericity_correction == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
                         self.saved_one_way_rm_lognormal = false;
                     }
-                    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
-                        self.saved_rm_geisser_greenhouse = geisser_greenhouse;
+                    OneWayMethod::LognormalRepeatedMeasures => {
+                        self.saved_rm_geisser_greenhouse = spec.sphericity_correction == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
                         self.saved_one_way_rm_lognormal = true;
                     }
                     OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
@@ -189,10 +189,8 @@ impl EditAnalysisParametersState {
         match &kind {
             AnalysisKind::OneWayAnova(spec) => {
                 self.assume_gaussian = !matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
-                self.paired_or_matched = matches!(
-                    spec.method,
-                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
-                );
+                self.paired_or_matched =
+                    matches!(spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman);
                 self.sync_dunnett_control(&spec.multiplicity);
             }
             AnalysisKind::FactorialAnova(spec) => {

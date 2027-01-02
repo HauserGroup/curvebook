@@ -199,10 +199,8 @@ fn resolve_cumming_link_context<'a>(
             AnalysisKind::OneWayAnova(anova) => {
                 ctx.linked_res_opt = Some(res);
                 ctx.is_one_way_anova = true;
-                ctx.is_rm_one_way = matches!(
-                    anova.method,
-                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
-                );
+                ctx.is_rm_one_way =
+                    matches!(anova.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures | OneWayMethod::Friedman);
                 ctx.is_rank_based = matches!(anova.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
                 if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
                     ctx.is_lognormal = matches!(
@@ -210,7 +208,7 @@ fn resolve_cumming_link_context<'a>(
                         OneWayMethod::LognormalOrdinary
                             | OneWayMethod::LognormalWelch
                             | OneWayMethod::LognormalWelchBf
-                            | OneWayMethod::LognormalRepeatedMeasures { .. }
+                            | OneWayMethod::LognormalRepeatedMeasures
                     );
                 }
                 ctx.linked_control_col = anova.multiplicity.effective_control_column().or_else(|| {

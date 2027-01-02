@@ -716,8 +716,6 @@ fn km_graph_supports_fraction_cumulative_event_orientation() -> crate::common::T
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         status_codes: None,
         treat_other_as: Default::default(),
         ratio_median_ci: false,

@@ -1800,8 +1800,6 @@ fn oracle_end_to_end_run_analysis_sheets() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -1969,8 +1967,10 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
     }
 
     for (gg, reml, key) in [(false, false, "rm_hs_sph"), (true, false, "rm_hs_gg"), (false, true, "rm_hs_reml")] {
+        let sph = if gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None };
         let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: sph,
             mixed_effects_reml: reml,
             compute_effect_sizes: false,
             multiplicity: mult_spec(MultiplicityMethod::HolmSidak, false, Some(ctrl), None),
@@ -2215,8 +2215,10 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     let pairs2 = vec![(1_usize, 2_usize), (3, 4)];
 
     for (gg, reml) in [(false, false), (true, false), (false, true)] {
+        let sph = if gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None };
         let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: sph,
             mixed_effects_reml: reml,
             compute_effect_sizes: false,
             multiplicity: mult_spec(MultiplicityMethod::Sidak, true, None, Some(pairs2.clone())),
@@ -2462,8 +2464,6 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -2663,7 +2663,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
                 mixed_effects_reml: true,
                 residual_covariance: cov,
-                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
             }),
         )
         .unwrap();

@@ -850,8 +850,6 @@ fn wf06_human_prune_descriptive_survival_imputation_reactive() -> TestRes {
         mv_time_column: Some(1),
         mv_status_column: Some(2),
         mv_group_column: Some(0),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
         ratio_median_ci: false,

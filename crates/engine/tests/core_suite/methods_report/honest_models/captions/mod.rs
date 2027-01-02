@@ -873,8 +873,6 @@ fn honest_models_cld_and_bracket_captions_across_fallbacks_and_alphas() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,

@@ -556,7 +556,7 @@ fn handle_unselected_wide_delete(
         },
         AnalysisKind::OneWayAnova(anova)
             if source_kind == TableKind::Grouped
-                && matches!(anova.method, curvebook_doc::OneWayMethod::RepeatedMeasures { .. })
+                && matches!(anova.method, curvebook_doc::OneWayMethod::RepeatedMeasures)
                 && anova.multiplicity.effective_control_column().is_none() =>
         {
             1

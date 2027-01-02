@@ -815,7 +815,7 @@ mod tests {
                 AnalysisSpec::new(
                     SheetId::new("res-corr"),
                     ds_mv.id.clone(),
-                    AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) }),
+                    AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }),
                 )
                 .expect("spec"),
             )

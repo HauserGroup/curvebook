@@ -1362,8 +1362,6 @@ fn pre_cancelled_analysis_kind_sweep() -> Result<(), String> {
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: RegressionCiMethod::ProfileLikelihood,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
             }),

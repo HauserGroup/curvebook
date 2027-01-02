@@ -361,8 +361,6 @@ fn logistic_roc_tab_calibration_and_cox_profiles_and_residuals_compile_cleanly()
         nested_comparison: None,
         emit_cox_snell_residuals: true,
         ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     };
@@ -1008,8 +1006,6 @@ fn cox_ph_baseline_and_covariate_survival_curves_compile() -> TestResult {
         nested_comparison: None,
         emit_cox_snell_residuals: false,
         ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
     };
@@ -1255,8 +1251,6 @@ fn fa_sec09_09_survival_censoring_nan_and_contingency_log() -> TestResult {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -1611,7 +1605,7 @@ fn r1_x2_07_heatmap_pairwise_complete_clustering_and_grouped_and_correlation_mis
         let corr_spec = AnalysisSpec::new(
             SheetId::new("res_corr"),
             SheetId::new("src"),
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
         )?;
         let mut res = ResultSheet::new(corr_spec)?;
         res.status = ResultStatus::UpToDate;
@@ -1660,7 +1654,7 @@ fn r1_s08_11_malformed_dendrogram_tabs_do_not_panic_under_compile_graph() {
     let corr_spec = AnalysisSpec::new(
         SheetId::new("res-corr"),
         SheetId::new("d-corr"),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson }),
     )
     .unwrap();
     let mut corr_res = ResultSheet::new(corr_spec).unwrap();

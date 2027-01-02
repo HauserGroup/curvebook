@@ -363,7 +363,7 @@ fn materialize_shifted_first_columns(
         // when no explicit control_column is set (`F60b`).
         AnalysisKind::OneWayAnova(anova)
             if source_kind == TableKind::Grouped
-                && matches!(anova.method, curvebook_doc::OneWayMethod::RepeatedMeasures { .. })
+                && matches!(anova.method, curvebook_doc::OneWayMethod::RepeatedMeasures)
                 && anova.multiplicity.effective_control_column().is_none() =>
         {
             plan.cols.len()

@@ -778,8 +778,8 @@ fn resolve_two_group_link_context<'a>(
                 ctx.is_one_way_anova = true;
                 if matches!(
                     anova.method,
-                    curvebook_doc::OneWayMethod::RepeatedMeasures { .. }
-                        | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
+                    curvebook_doc::OneWayMethod::RepeatedMeasures
+                        | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures
                         | curvebook_doc::OneWayMethod::Friedman
                 ) {
                     ctx.stat_paired = Some(true);

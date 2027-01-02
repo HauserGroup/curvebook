@@ -602,8 +602,6 @@ fn complete_kaplan_meier_survival(session: &mut Session) -> Result<(), EngineErr
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
         ratio_median_ci: true,

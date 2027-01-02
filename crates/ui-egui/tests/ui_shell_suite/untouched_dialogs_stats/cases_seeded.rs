@@ -70,17 +70,17 @@ pub(super) fn build_seeded_random_cases(seed: u64) -> Vec<StatsDialogCase> {
     // 4 randomized One-Way ANOVA specs (unpaired, RM, summary SD, lognormal)
     let anova_methods = [
         (DS_COL_UNPAIRED, OneWayMethod::WelchAnova, MultiplicityMethod::GamesHowell),
-        (DS_COL_PAIRED, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, MultiplicityMethod::HolmBonferroni),
+        (DS_COL_PAIRED, OneWayMethod::RepeatedMeasures, MultiplicityMethod::HolmBonferroni),
         (DS_COL_SUMMARY_SD, OneWayMethod::OrdinaryAnova, MultiplicityMethod::Dunnett { control_column: 2 }),
         (DS_COL_UNPAIRED, OneWayMethod::LognormalOrdinary, MultiplicityMethod::Bonferroni),
     ];
     for (i, &(src, method, mult_method)) in anova_methods.iter().enumerate() {
         let meta = random_non_default_meta(&mut rng, i);
         let alpha = 1.0 - meta.confidence_percent / 100.0;
-        let sph = if matches!(method, OneWayMethod::RepeatedMeasures { .. }) {
-            Some([RmSphericityCorrection::None, RmSphericityCorrection::GreenhouseGeisser, RmSphericityCorrection::HuynhFeldt][rng.pick_index(3)])
+        let sph = if matches!(method, OneWayMethod::RepeatedMeasures) {
+            [RmSphericityCorrection::None, RmSphericityCorrection::GreenhouseGeisser, RmSphericityCorrection::HuynhFeldt][rng.pick_index(3)]
         } else {
-            None
+            RmSphericityCorrection::None
         };
         out.push(StatsDialogCase {
             name: match i {
@@ -92,7 +92,7 @@ pub(super) fn build_seeded_random_cases(seed: u64) -> Vec<StatsDialogCase> {
             source_sheet_id: src,
             kind: AnalysisKind::OneWayAnova(OneWayAnovaSpec {
                 method,
-                mixed_effects_reml: matches!(method, OneWayMethod::RepeatedMeasures { .. }) && rng.next_bool(),
+                mixed_effects_reml: matches!(method, OneWayMethod::RepeatedMeasures) && rng.next_bool(),
                 df_method: if rng.next_bool() { MixedModelDfMethod::Satterthwaite } else { MixedModelDfMethod::KenwardRoger },
                 residual_covariance: [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Ar1][rng.pick_index(2)],
                 compute_effect_sizes: rng.next_bool(),
@@ -200,8 +200,7 @@ pub(super) fn build_seeded_random_cases(seed: u64) -> Vec<StatsDialogCase> {
                 baseline: AucBaseline::Fixed { value: 2.75 },
                 x_min: Some(2.0),
                 x_max: Some(12.0),
-                independent_time_points: false,
-                replicate_mode: Some(AucReplicateMode::RowMeanOnly),
+                replicate_mode: AucReplicateMode::RowMeanOnly,
                 min_peak_height: 0.75,
                 min_area_fraction: 0.08,
             }),

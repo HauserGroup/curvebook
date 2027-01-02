@@ -86,9 +86,10 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     ensure(
         matches!(
             run.document().result_sheet(&rs_id).map(|r| &r.analysis.kind),
-            Some(AnalysisKind::OneWayAnova(a)) if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            Some(AnalysisKind::OneWayAnova(a))
+                if a.method == OneWayMethod::RepeatedMeasures && a.sphericity_correction == curvebook_doc::RmSphericityCorrection::None
         ),
-        "WF-13 expected RepeatedMeasures { geisser_greenhouse: false }",
+        "WF-13 expected RepeatedMeasures with sphericity_correction=None",
     )?;
 
     run.open_cmd_t()?;
@@ -99,9 +100,11 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     ensure(
         matches!(
             run.document().result_sheet(&rs_id).map(|r| &r.analysis.kind),
-            Some(AnalysisKind::OneWayAnova(a)) if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+            Some(AnalysisKind::OneWayAnova(a))
+                if a.method == OneWayMethod::RepeatedMeasures
+                    && a.sphericity_correction == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
         ),
-        "WF-13 expected RepeatedMeasures { geisser_greenhouse: true }",
+        "WF-13 expected RepeatedMeasures with sphericity_correction=GreenhouseGeisser",
     )?;
 
     let rm_tab_idx = run
@@ -120,9 +123,11 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     let ref_sheet = DataSheet::new("ref-rm", "RM Timecourse", TableArchetype::Column(col_tbl)).map_err(|e| e.to_string())?;
     ref_doc.add_data_sheet(ref_sheet).map_err(|e| e.to_string())?;
 
-    let gg_kind =
-        serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })))
-            .map_err(|e| e.to_string())?;
+    let gg_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
+    }))
+    .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-rm", "kind": gg_kind })).map(|_| ()).map_err(|e| e.to_string())
@@ -653,8 +658,9 @@ fn wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7() -> TestRes {
             ref_mv_sheet.set_cell(CellCoord::new(r, c, 0), Cell::number(v)).map_err(|e| e.to_string())?;
         }
     }
-    let corr_val = serde_json::to_value(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: None }))
-        .map_err(|e| e.to_string())?;
+    let corr_val =
+        serde_json::to_value(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Spearman }))
+            .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(corr_rs_id.clone(), move |sess| {
             let out = sess.execute("analysis.run", json!({ "source_sheet_id": "ref-mv-corr", "kind": corr_val })).map_err(|e| e.to_string())?;

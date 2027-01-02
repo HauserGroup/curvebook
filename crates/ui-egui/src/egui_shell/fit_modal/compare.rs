@@ -1,8 +1,8 @@
 //! `[Compare]` tab for the `Nonlinear Curve Fitting` modal.
 
 use curvebook_doc::{
-    CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec,
-    NonlinearFitSpec, PotencyRatioDirection, ProjectDocument, TableArchetype,
+    CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec,
+    PotencyRatioDirection, ProjectDocument, TableArchetype,
 };
 use curvebook_fit::{builtin_nesting_relation, nested_builtin_partners};
 use egui::{Id, Ui, Vec2};
@@ -206,12 +206,7 @@ pub(super) fn render_fit_compare_tab(
     let eff_method = eff_cmp.as_ref().map(|(m, _)| *m);
     let alt_id = match eff_cmp.as_ref().map(|(_, q)| q) {
         Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id }) => alternative_equation_id.clone(),
-        _ => match &nl.comparison {
-            Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id })
-            | Some(ModelComparisonSpec::Aicc { alternative_equation_id })
-            | Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id }) => alternative_equation_id.clone(),
-            None => String::from("straight_line"),
-        },
+        _ => String::from("straight_line"),
     };
     if let Some(comp) = form.radio_grid(
         [
@@ -259,37 +254,21 @@ pub(super) fn render_fit_compare_tab(
                 None
             };
             edit_fit_draft(spec, intents, |fit| {
-                let next_cmp = match next_method {
-                    ModelComparisonMethod::ExtraSumOfSquaresF => {
-                        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: next_alt.clone() }
-                    }
-                    ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: next_alt.clone() },
-                    ModelComparisonMethod::LikelihoodRatioTest => {
-                        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: next_alt.clone() }
-                    }
-                };
                 fit.comparison_method = Some(next_method);
                 if toggling_back {
-                    if let Some(q) = restored_q {
-                        fit.comparison = None;
-                        fit.comparison_question = Some(q);
-                    } else {
-                        fit.comparison = Some(next_cmp);
-                        fit.comparison_question = None;
-                    }
+                    fit.comparison_question =
+                        Some(restored_q.unwrap_or(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt }));
                 } else if fit.comparison_question.is_some() {
-                    fit.comparison = None;
                     if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
                         fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt });
                     }
                 } else {
-                    fit.comparison = Some(next_cmp);
+                    fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt });
                 }
             });
         } else {
             remember_active_comparison(nl, &alt_id, &mut state.remembered_comparison);
             edit_fit_draft(spec, intents, |fit| {
-                fit.comparison = None;
                 fit.comparison_question = None;
                 fit.comparison_method = None;
             });
@@ -356,11 +335,7 @@ pub(super) fn render_fit_compare_tab(
                 }
             };
             edit_fit_draft(spec, intents, |fit| {
-                let eff_m = fit
-                    .comparison_method
-                    .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
-                    .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
-                fit.comparison = None;
+                let eff_m = fit.comparison_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
                 fit.comparison_method = Some(eff_m);
                 fit.comparison_question = Some(next_q);
             });
@@ -619,11 +594,7 @@ fn render_param_invariance_section(
             }
             if !next_shared.is_empty() {
                 edit_fit_draft(spec, intents, |fit| {
-                    let eff_m = fit
-                        .comparison_method
-                        .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
-                        .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
-                    fit.comparison = None;
+                    let eff_m = fit.comparison_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
                     fit.comparison_method = Some(eff_m);
                     fit.comparison_question = Some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: next_shared });
                 });
@@ -654,11 +625,7 @@ fn render_param_theoretical_section(
         )
     {
         edit_fit_draft(spec, intents, |fit| {
-            let eff_m = fit
-                .comparison_method
-                .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
-                .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
-            fit.comparison = None;
+            let eff_m = fit.comparison_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
             fit.comparison_method = Some(eff_m);
             fit.comparison_question = Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: picked_param, theoretical_value });
         });
@@ -692,11 +659,7 @@ fn render_param_theoretical_section(
             if let Some(parsed) = parse_fit_number(trimmed, locale_preset) {
                 let param_clone = param.to_owned();
                 edit_fit_draft(spec, intents, |fit| {
-                    let eff_m = fit
-                        .comparison_method
-                        .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
-                        .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
-                    fit.comparison = None;
+                    let eff_m = fit.comparison_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
                     fit.comparison_method = Some(eff_m);
                     fit.comparison_question =
                         Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: param_clone, theoretical_value: parsed });
@@ -811,19 +774,9 @@ fn render_alternative_equation_picker(
             &en
         };
         if form.modal_radio(&format!("fit.cmp.alt.{}", entry.id), &entry.name, alt_id == entry.id, entry_en) {
-            let updated = match active_method {
-                ModelComparisonMethod::ExtraSumOfSquaresF => ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: entry.id.clone() },
-                ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: entry.id.clone() },
-                ModelComparisonMethod::LikelihoodRatioTest => ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: entry.id.clone() },
-            };
             edit_fit_draft(spec, intents, |fit| {
                 fit.comparison_method = Some(active_method);
-                if fit.comparison_question.is_some() {
-                    fit.comparison = None;
-                    fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: entry.id.clone() });
-                } else {
-                    fit.comparison = Some(updated);
-                }
+                fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: entry.id.clone() });
             });
         }
     }

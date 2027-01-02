@@ -404,7 +404,7 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
             "one_way_anova_rm_hf_sphericity",
             DS_COL_PAIRED,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                method: OneWayMethod::RepeatedMeasures,
                 mixed_effects_reml: false,
                 df_method: MixedModelDfMethod::Satterthwaite,
                 residual_covariance: ResidualCovariance::CompoundSymmetry,
@@ -417,7 +417,7 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
                     selected_pairs: Some(vec![(0, 2), (1, 2)]),
                 },
                 trim_proportion: 0.20,
-                sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+                sphericity_correction: RmSphericityCorrection::HuynhFeldt,
                 reference_group: None,
                 fit_reml_on_missing: true,
             }),
@@ -427,7 +427,7 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
             "one_way_anova_rm_reml_ar1_satterthwaite",
             DS_COL_PAIRED,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
+                method: OneWayMethod::LognormalRepeatedMeasures,
                 mixed_effects_reml: true,
                 df_method: MixedModelDfMethod::Satterthwaite,
                 residual_covariance: ResidualCovariance::Ar1,
@@ -440,7 +440,7 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
                     selected_pairs: None,
                 },
                 trim_proportion: 0.20,
-                sphericity_correction: Some(RmSphericityCorrection::GreenhouseGeisser),
+                sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
                 reference_group: None,
                 fit_reml_on_missing: true,
             }),
@@ -515,8 +515,8 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
             "one_way_anova_rm_sphericity_override_none",
             DS_COL_PAIRED,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-                sphericity_correction: Some(RmSphericityCorrection::None),
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: RmSphericityCorrection::None,
                 multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.025, ..MultiplicitySpec::default() },
                 ..OneWayAnovaSpec::default()
             }),
@@ -526,8 +526,8 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
             "one_way_anova_rm_legacy_gg_none_field",
             DS_COL_PAIRED,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-                sphericity_correction: None,
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: RmSphericityCorrection::None,
                 multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, threshold: 0.05, ..MultiplicitySpec::default() },
                 ..OneWayAnovaSpec::default()
             }),

@@ -203,9 +203,7 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
         // Non-RM one-way and fixed-effects factorial ANOVAs use the dedicated group-spread
         // extractors below so plotted points retain per-group series labels and source-cell IDs.
         let use_anova_group_spread = match &res.analysis.kind {
-            AnalysisKind::OneWayAnova(ow) => {
-                !matches!(ow.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-            }
+            AnalysisKind::OneWayAnova(ow) => !matches!(ow.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures),
             AnalysisKind::FactorialAnova(fac) => !fac.has_repeated_measures() && fac.formula.is_none(),
             _ => false,
         };
@@ -244,7 +242,7 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
                 OneWayMethod::LognormalOrdinary
                     | OneWayMethod::LognormalWelch
                     | OneWayMethod::LognormalWelchBf
-                    | OneWayMethod::LognormalRepeatedMeasures { .. }
+                    | OneWayMethod::LognormalRepeatedMeasures
             );
             if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
                 let pts = extract_one_way_group_spread(ds, &res.analysis.selected_data_sets, lognormal, warnings);

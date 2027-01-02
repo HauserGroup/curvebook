@@ -4,8 +4,8 @@ use curvebook_doc::{
     ALL_ANALYSIS_DESCRIPTORS, AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, BaselineOperation,
     CurveCalculusOp, CurveCalculusSpec, CurveParameterContrastSpec, DataSheet, DerivedColumnFormula, ErrorCode, ErrorPropagationMode,
     ExtractColumnRef, ExtractRoleBindings, FitMethod, FractionOfTotalSpec, HookSource, LinearRegressionSpec, MathTransformPreset,
-    ModelComparisonSpec, MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, RowStatisticsSpec,
-    SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn,
+    ModelComparisonMethod, ModelComparisonQuestion, MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope,
+    RowStatisticsSpec, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn,
 };
 use curvebook_fit::{get_builtin_model, list_builtin_equations, suggested_default_dose_response_equation};
 use serde::Deserialize;
@@ -70,7 +70,7 @@ pub(in crate::cmd::analysis) fn is_key_allowed_for_regression_fit(kind: &Analysi
         AnalysisKind::NonlinearRegression(nl) => {
             (!matches!(key, "fdr_q_percent" | "alternative_equation_id") && desc_accepts(key))
                 || (matches!(nl.method, FitMethod::RoutOutlierElimination { .. }) && matches!(key, "q_percent" | "fdr_q_percent"))
-                || (nl.comparison.is_some() && key == "alternative_equation_id")
+                || (nl.comparison_question.is_some() && key == "alternative_equation_id")
         }
         _ => desc_accepts(key),
     }
@@ -298,20 +298,13 @@ pub(in crate::cmd::analysis) fn apply_regression_fit_overrides(kind: &mut Analys
             {
                 spec.baseline = parse_auc_baseline_value(b_val)?;
             }
-            let has_indep = norm.get("independent_time_points").is_some_and(|v| !v.is_null());
             let has_mode = norm.get("replicate_mode").is_some_and(|v| !v.is_null());
             if has_mode {
                 let mut parsed_mode = curvebook_doc::AucReplicateMode::default();
                 apply_enum_field(norm, "replicate_mode", &mut parsed_mode, "`replicate_mode`")?;
-                if let Some(indep) = crate::cmd::analysis::opt_bool_checked(norm, "independent_time_points")? {
-                    let expected_indep = matches!(parsed_mode, curvebook_doc::AucReplicateMode::IndependentCohortsBailer);
-                    if indep != expected_indep {
-                        return Err(bad_input(format!("`independent_time_points: {indep}` conflicts with `replicate_mode: {parsed_mode:?}`")));
-                    }
-                }
                 spec.set_replicate_mode(parsed_mode);
-            } else if norm.get("replicate_mode").is_some_and(Value::is_null) || has_indep {
-                spec.replicate_mode = None;
+            } else if norm.get("replicate_mode").is_some_and(Value::is_null) {
+                spec.set_replicate_mode(curvebook_doc::AucReplicateMode::default());
             }
         }
         AnalysisKind::CurveCalculus(spec) => {
@@ -421,7 +414,13 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
         spec.parameter_rules = parse_parameter_rules(rules_val)?;
     }
     if let Some(comp_val) = norm.get("comparison") {
-        spec.comparison = parse_model_comparison(comp_val, norm)?;
+        if let Some((method, question)) = parse_model_comparison(comp_val, norm)? {
+            spec.comparison_method = Some(method);
+            spec.comparison_question = Some(question);
+        } else {
+            spec.comparison_method = None;
+            spec.comparison_question = None;
+        }
     }
     if let Some(xr_val) = norm.get("x_range_filter") {
         spec.x_range_filter = parse_opt_range_filter(xr_val, "x_range_filter")?;
@@ -804,14 +803,25 @@ fn parse_opt_range_filter(val: &Value, key: &str) -> Result<Option<AxisRangeFilt
     Err(bad_input(format!("`{key}` must be null, [min, max], or {{ min?, max? }}")))
 }
 
-fn parse_model_comparison(val: &Value, params: &Value) -> Result<Option<ModelComparisonSpec>, EngineError> {
+fn parse_model_comparison(val: &Value, params: &Value) -> Result<Option<(ModelComparisonMethod, ModelComparisonQuestion)>, EngineError> {
     if val.is_null() {
         return Ok(None);
     }
     if let Some(obj) = val.as_object()
         && !obj.contains_key("method")
+        && obj.len() == 1
+        && let Some((tag, inner)) = obj.iter().next()
     {
-        return deserialize_strict(val, "/comparison").map(Some);
+        let method = match tag.as_str() {
+            "ExtraSumOfSquaresF" => ModelComparisonMethod::ExtraSumOfSquaresF,
+            "Aicc" => ModelComparisonMethod::Aicc,
+            "LikelihoodRatioTest" => ModelComparisonMethod::LikelihoodRatioTest,
+            other => return Err(bad_input(format!("unknown model comparison method `{other}`"))),
+        };
+        let alt_id = opt_str_checked(inner, "alternative_equation_id")?
+            .ok_or_else(|| bad_input("`comparison` object missing `alternative_equation_id`"))?
+            .to_owned();
+        return Ok(Some((method, ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_id })));
     }
     let (method_raw, alt_id) = if let Some(s) = val.as_str() {
         let alt = opt_str_checked(params, "alternative_equation_id")?
@@ -834,13 +844,13 @@ fn parse_model_comparison(val: &Value, params: &Value) -> Result<Option<ModelCom
         return Err(bad_input("`comparison` must be null, string, or comparison object"));
     };
 
-    let spec = match method_raw.trim().to_ascii_lowercase().as_str() {
-        "extra_sum_of_squares_f" | "f_test" | "f" => ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id },
-        "aicc" | "aic" => ModelComparisonSpec::Aicc { alternative_equation_id: alt_id },
-        "likelihood_ratio_test" | "lrt" | "likelihood_ratio" => ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_id },
+    let method = match method_raw.trim().to_ascii_lowercase().as_str() {
+        "extra_sum_of_squares_f" | "f_test" | "f" => ModelComparisonMethod::ExtraSumOfSquaresF,
+        "aicc" | "aic" => ModelComparisonMethod::Aicc,
+        "likelihood_ratio_test" | "lrt" | "likelihood_ratio" => ModelComparisonMethod::LikelihoodRatioTest,
         other => return Err(bad_input(format!("unknown model comparison method `{other}`"))),
     };
-    Ok(Some(spec))
+    Ok(Some((method, ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_id })))
 }
 
 pub(in crate::cmd::analysis) fn parse_parameter_rules(val: &Value) -> Result<Vec<ParameterRule>, EngineError> {

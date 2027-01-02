@@ -141,25 +141,25 @@ fn honest_groups_one_way_anova_full_multiplicity_matrix() {
     let mut findings: Vec<HonestyFinding> = Vec::new();
     let mut checked = 0usize;
 
-    let methods: Vec<(&str, &str, Value)> = vec![
-        ("OrdinaryAnova", "ow-4g", json!("OrdinaryAnova")),
-        ("WelchAnova", "ow-4g", json!("WelchAnova")),
-        ("BrownForsytheAndWelch", "ow-4g", json!("BrownForsytheAndWelch")),
-        ("RepeatedMeasures_GG", "ow-rm-full", json!({ "RepeatedMeasures": { "geisser_greenhouse": true } })),
-        ("RepeatedMeasures_Assumed", "ow-rm-full", json!({ "RepeatedMeasures": { "geisser_greenhouse": false } })),
-        ("KruskalWallis_Small", "ow-3g-sm", json!("KruskalWallis")),
-        ("KruskalWallis_Large", "ow-3g-lg", json!("KruskalWallis")),
-        ("Friedman", "ow-rm-full", json!("Friedman")),
-        ("LognormalOrdinary", "ow-4g", json!("LognormalOrdinary")),
-        ("LognormalWelch", "ow-4g", json!("LognormalWelch")),
-        ("LognormalWelchBf", "ow-4g", json!("LognormalWelchBf")),
-        ("LognormalRM", "ow-rm-full", json!({ "LognormalRepeatedMeasures": { "geisser_greenhouse": true } })),
-        ("TrimmedMeansAnova", "ow-3g-lg", json!("TrimmedMeansAnova")),
+    let methods: Vec<(&str, &str, Value, &str)> = vec![
+        ("OrdinaryAnova", "ow-4g", json!("OrdinaryAnova"), "None"),
+        ("WelchAnova", "ow-4g", json!("WelchAnova"), "None"),
+        ("BrownForsytheAndWelch", "ow-4g", json!("BrownForsytheAndWelch"), "None"),
+        ("RepeatedMeasures_GG", "ow-rm-full", json!("RepeatedMeasures"), "GreenhouseGeisser"),
+        ("RepeatedMeasures_Assumed", "ow-rm-full", json!("RepeatedMeasures"), "None"),
+        ("KruskalWallis_Small", "ow-3g-sm", json!("KruskalWallis"), "None"),
+        ("KruskalWallis_Large", "ow-3g-lg", json!("KruskalWallis"), "None"),
+        ("Friedman", "ow-rm-full", json!("Friedman"), "None"),
+        ("LognormalOrdinary", "ow-4g", json!("LognormalOrdinary"), "None"),
+        ("LognormalWelch", "ow-4g", json!("LognormalWelch"), "None"),
+        ("LognormalWelchBf", "ow-4g", json!("LognormalWelchBf"), "None"),
+        ("LognormalRM", "ow-rm-full", json!("LognormalRepeatedMeasures"), "GreenhouseGeisser"),
+        ("TrimmedMeansAnova", "ow-3g-lg", json!("TrimmedMeansAnova"), "None"),
     ];
 
     let mults = all_multiplicity_entries();
 
-    for (m_idx, (m_lbl, src, method_json)) in methods.iter().enumerate() {
+    for (m_idx, (m_lbl, src, method_json, sph_str)) in methods.iter().enumerate() {
         for (c_idx, (c_lbl, mult_json)) in mults.iter().enumerate() {
             // Hit every multiplicity method across the primary 6 families (Ordinary, Welch, RM_GG,
             // KruskalWallis_Small, Friedman, TrimmedMeans) and a dense stride on the sibling variants
@@ -179,6 +179,7 @@ fn honest_groups_one_way_anova_full_multiplicity_matrix() {
                 "kind": {
                     "OneWayAnova": {
                         "method": method_json,
+                        "sphericity_correction": sph_str,
                         "mixed_effects_reml": false,
                         "df_method": "KenwardRoger",
                         "residual_covariance": "CompoundSymmetry",
@@ -217,7 +218,8 @@ fn honest_groups_one_way_rm_reml_fallbacks_and_custom_families() {
             "rm_missing_auto_reml_tukey",
             "ow-rm-miss",
             json!({
-                "method": { "RepeatedMeasures": { "geisser_greenhouse": true } },
+                "method": "RepeatedMeasures",
+                "sphericity_correction": "GreenhouseGeisser",
                 "mixed_effects_reml": false,
                 "df_method": "KenwardRoger",
                 "residual_covariance": "CompoundSymmetry",
@@ -230,7 +232,7 @@ fn honest_groups_one_way_rm_reml_fallbacks_and_custom_families() {
             "rm_explicit_reml_unstructured_satt",
             "ow-rm-full",
             json!({
-                "method": { "RepeatedMeasures": { "geisser_greenhouse": false } },
+                "method": "RepeatedMeasures",
                 "mixed_effects_reml": true,
                 "df_method": "Satterthwaite",
                 "residual_covariance": "Unstructured",
@@ -243,7 +245,7 @@ fn honest_groups_one_way_rm_reml_fallbacks_and_custom_families() {
             "rm_explicit_reml_ar1_kr",
             "ow-rm-full",
             json!({
-                "method": { "RepeatedMeasures": { "geisser_greenhouse": false } },
+                "method": "RepeatedMeasures",
                 "mixed_effects_reml": true,
                 "df_method": "KenwardRoger",
                 "residual_covariance": "Ar1",
@@ -256,7 +258,7 @@ fn honest_groups_one_way_rm_reml_fallbacks_and_custom_families() {
             "rm_classical_huynh_feldt",
             "ow-rm-full",
             json!({
-                "method": { "RepeatedMeasures": { "geisser_greenhouse": false } },
+                "method": "RepeatedMeasures",
                 "sphericity_correction": "HuynhFeldt",
                 "mixed_effects_reml": false,
                 "compute_effect_sizes": true,
@@ -268,7 +270,8 @@ fn honest_groups_one_way_rm_reml_fallbacks_and_custom_families() {
             "lognormal_rm_missing_reml",
             "ow-rm-miss",
             json!({
-                "method": { "LognormalRepeatedMeasures": { "geisser_greenhouse": true } },
+                "method": "LognormalRepeatedMeasures",
+                "sphericity_correction": "GreenhouseGeisser",
                 "mixed_effects_reml": false,
                 "df_method": "Satterthwaite",
                 "residual_covariance": "CompoundSymmetry",
@@ -311,7 +314,8 @@ fn honest_groups_one_way_rm_reml_fallbacks_and_custom_families() {
             "const_rm_undefined_es",
             "ow-const",
             json!({
-                "method": { "RepeatedMeasures": { "geisser_greenhouse": true } },
+                "method": "RepeatedMeasures",
+                "sphericity_correction": "GreenhouseGeisser",
                 "compute_effect_sizes": true,
                 "multiplicity": { "method": "None", "threshold": 0.05, "report_confidence_intervals": false }
             }),

@@ -661,10 +661,10 @@ fn check_one_way_test_family(id: &str, method: OneWayMethod, prose: &str, violat
             &[&["welch"], &["brown-forsythe"], &["logarithm", "lognormal", "log-transformed"]],
             &["ordinary one-way anova", "kruskal-wallis", "friedman"],
         ),
-        OneWayMethod::RepeatedMeasures { .. } => {
+        OneWayMethod::RepeatedMeasures => {
             (&[&["matched", "repeated-measures", "mixed-effects"]], &["kruskal-wallis", "friedman", "welch's heteroscedastic"])
         }
-        OneWayMethod::LognormalRepeatedMeasures { .. } => {
+        OneWayMethod::LognormalRepeatedMeasures => {
             (&[&["logarithm", "lognormal", "log-transformed"]], &["kruskal-wallis", "friedman", "welch's heteroscedastic"])
         }
         OneWayMethod::TrimmedMeansAnova => (&[&["trimmed"]], &["ordinary one-way anova", "kruskal-wallis", "friedman"]),
@@ -760,35 +760,32 @@ fn check_multiple_row_test_family(sheet: &ResultSheet, prose: &str, violations: 
 fn check_multivariate_honesty(sheet: &ResultSheet, mv: &MultivariateSpec, prose: &str, violations: &mut Vec<CoherenceViolation>) {
     let id = sheet.id.as_str();
     match mv {
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
-            match resolved {
-                CorrelationMethod::Pearson => {
-                    if !affirms_word(prose, "pearson") || affirms_word(prose, "spearman") || affirms_word(prose, "kendall") {
-                        violations.push(CoherenceViolation::new(
-                            "estimator_mismatch",
-                            format!("sheet `{id}` ran Pearson correlation matrix but methods report contradicts it"),
-                        ));
-                    }
-                }
-                CorrelationMethod::Spearman => {
-                    if !affirms_word(prose, "spearman") || affirms_word(prose, "pearson") || affirms_word(prose, "kendall") {
-                        violations.push(CoherenceViolation::new(
-                            "estimator_mismatch",
-                            format!("sheet `{id}` ran Spearman correlation matrix but methods report contradicts it"),
-                        ));
-                    }
-                }
-                CorrelationMethod::KendallTauB => {
-                    if !affirms_word(prose, "kendall") || affirms_word(prose, "pearson") || affirms_word(prose, "spearman") {
-                        violations.push(CoherenceViolation::new(
-                            "estimator_mismatch",
-                            format!("sheet `{id}` ran Kendall tau-b correlation matrix but methods report contradicts it"),
-                        ));
-                    }
+        MultivariateSpec::CorrelationMatrix { method } => match *method {
+            CorrelationMethod::Pearson => {
+                if !affirms_word(prose, "pearson") || affirms_word(prose, "spearman") || affirms_word(prose, "kendall") {
+                    violations.push(CoherenceViolation::new(
+                        "estimator_mismatch",
+                        format!("sheet `{id}` ran Pearson correlation matrix but methods report contradicts it"),
+                    ));
                 }
             }
-        }
+            CorrelationMethod::Spearman => {
+                if !affirms_word(prose, "spearman") || affirms_word(prose, "pearson") || affirms_word(prose, "kendall") {
+                    violations.push(CoherenceViolation::new(
+                        "estimator_mismatch",
+                        format!("sheet `{id}` ran Spearman correlation matrix but methods report contradicts it"),
+                    ));
+                }
+            }
+            CorrelationMethod::KendallTauB => {
+                if !affirms_word(prose, "kendall") || affirms_word(prose, "pearson") || affirms_word(prose, "spearman") {
+                    violations.push(CoherenceViolation::new(
+                        "estimator_mismatch",
+                        format!("sheet `{id}` ran Kendall tau-b correlation matrix but methods report contradicts it"),
+                    ));
+                }
+            }
+        },
         MultivariateSpec::Clustering { distance, kmeans_algorithm, .. } => {
             if *distance != ClusterDistance::Euclidean && *kmeans_algorithm != KMeansAlgorithm::Lloyd {
                 if !mentions_any(prose, &["lloyd"]) {

@@ -2,7 +2,7 @@
 
 use super::common::{DataSetColumn, default_column_label, validate_dataset_column_grid, validate_table_subcolumn_mode, validate_title_vec};
 use crate::TableKind;
-use crate::cell::{Cell, CellValue, ReplicateStacking, SubcolumnMode, SummarizedPoint};
+use crate::cell::{Cell, CellValue, SubcolumnMode, SummarizedPoint};
 use crate::error::{DocError, SummaryPointError, validate_cell_grid, validate_data_sets, validate_rows, validate_title};
 
 // ============================================================================
@@ -219,10 +219,6 @@ validated_serde_struct! {
         pub row_numeric_spacing: Option<Vec<Option<f64>>>,
         /// Replicate or pre-summarized subcolumn layout (`Single` is disallowed on `GroupedTable`).
         pub subcolumn_mode: SubcolumnMode,
-        /// Retired legacy-compatibility field retained with `#[serde(default)]` so existing `v17`
-        /// `.curvebook` archives deserialize losslessly without a schema bump; never exposed in UI.
-        #[serde(default)]
-        pub replicate_stacking: ReplicateStacking,
         /// Optional `2 × 2` column-factor cross-classification enabling three-way factorial ANOVA across 4 data-set columns; `None` for two-way designs.
         pub three_way_grouping: Option<ThreeWayColumnGrouping>,
         /// Ordered column-factor data sets (`A`, `B`, ...).
@@ -249,7 +245,6 @@ impl GroupedTable {
             row_titles: vec![String::new(); row_count],
             row_numeric_spacing: None,
             subcolumn_mode,
-            replicate_stacking: ReplicateStacking::SideBySide,
             three_way_grouping: None,
             data_sets,
         })

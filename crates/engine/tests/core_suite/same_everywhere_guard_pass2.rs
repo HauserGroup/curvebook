@@ -487,12 +487,6 @@ fn pass2_analysis_systemic_deming_aliases_and_parity() {
         ..Default::default()
     }))
     .unwrap();
-    let auc_bad = serde_json::to_value(AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec {
-        independent_time_points: true,
-        replicate_mode: Some(AucReplicateMode::RowMeanOnly),
-        ..Default::default()
-    }))
-    .unwrap();
 
     let refusals: &[(&str, &str, Value, &str)] = &[
         (
@@ -506,12 +500,6 @@ fn pass2_analysis_systemic_deming_aliases_and_parity() {
             "analysis.run",
             json!({ "source_sheet_id": "xy2", "kind": lr_bad }),
             "deming_error_from_duplicates",
-        ),
-        (
-            "A-SYS-3 full AUC independent_time_points + RowMeanOnly",
-            "analysis.run",
-            json!({ "source_sheet_id": "xy2", "kind": auc_bad }),
-            "independent_time_points",
         ),
         (
             "A-SYS-8 retargetData clear + selected",

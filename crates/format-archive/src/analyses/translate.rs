@@ -560,10 +560,16 @@ fn translate_one_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>
     let rm = get_obj(content, "repeatedMeasures");
     let assume_sphericity = get_bool(rm, "assumeSphericity").unwrap_or(false);
     let design = get_str(content, "experimentalDesign").unwrap_or("ORDINARY_ANOVA");
+    let mut sphericity_correction = curvebook_doc::RmSphericityCorrection::None;
     let method = match design {
         "ORDINARY_ANOVA" => OneWayMethod::OrdinaryAnova,
         "BROWN_FORSYTHE_ANOVA" | "BROWN_FORSYTHE_AND_WELCH" | "BROWN_FORSYTHE_WELCH" | "WELCH_ANOVA" => OneWayMethod::BrownForsytheAndWelch,
-        "REPEATED_MEASURES_ANOVA" => OneWayMethod::RepeatedMeasures { geisser_greenhouse: !assume_sphericity },
+        "REPEATED_MEASURES_ANOVA" => {
+            if !assume_sphericity {
+                sphericity_correction = curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
+            }
+            OneWayMethod::RepeatedMeasures
+        }
         "KRUSKAL_WALLIS" | "KRUSKAL_WALLIS_TEST" => OneWayMethod::KruskalWallis,
         "FRIEDMAN_TEST" | "FRIEDMAN" => OneWayMethod::Friedman,
         other => {
@@ -577,6 +583,7 @@ fn translate_one_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>
             method,
             compute_effect_sizes: true,
             multiplicity: parsed.multiplicity,
+            sphericity_correction,
             ..OneWayAnovaSpec::default()
         }),
         parsed.confidence_level,
@@ -1653,8 +1660,6 @@ fn translate_survival(content: Option<&JsonMap>, _blocking: &mut Vec<String>) ->
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: None,
-        censored_code: None,
         treat_other_as: Default::default(),
         status_codes: None,
         ratio_median_ci: false,

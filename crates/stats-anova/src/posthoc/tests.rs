@@ -132,7 +132,8 @@ fn rm_nonsphericity_duncan_exceeds_raw_p_and_matches_studentized_range() -> Resu
     let ds = DataSheet::new(SheetId::new("rm-duncan"), "RM Non-Sphericity", TableArchetype::Column(tbl))?;
     let run_rm = |method: MultiplicityMethod| -> Result<Vec<f64>, Box<dyn std::error::Error>> {
         let one_way_spec = OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
             ..OneWayAnovaSpec::default()
         };

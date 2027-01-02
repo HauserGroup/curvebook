@@ -61,11 +61,12 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 16, apply: migrate_v16_to_v17 },
     VersionStep { from_version: 17, apply: migrate_v17_to_v18 },
     VersionStep { from_version: 18, apply: migrate_v18_to_v19 },
+    VersionStep { from_version: 19, apply: super::migration_v20::migrate_v19_to_v20 },
 ];
 
 /// Oldest schema version whose migration steps only raise `schema_version`, so its files can be read directly as
 /// the current typed document. Raise this whenever a later step changes content.
-pub(super) const FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION: u32 = 14;
+pub(super) const FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION: u32 = 20;
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
 
@@ -984,7 +985,7 @@ fn set_default_str(obj: &mut serde_json::Map<String, serde_json::Value>, key: &s
     obj.entry(String::from(key)).or_insert_with(|| serde_json::Value::String(String::from(value)));
 }
 
-fn backfill_top_level_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
+pub(super) fn backfill_top_level_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
     set_default_str(obj, "title", "Untitled Project");
     set_default_arrays(obj, &["data_sheets", "info_sheets", "result_sheets", "graph_sheets", "layout_sheets", "checkpoints", "image_assets"]);
     set_default_nulls(obj, &["active_sheet_id", "family_anchor_sheet_id"]);

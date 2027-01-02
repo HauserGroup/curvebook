@@ -471,7 +471,7 @@ fn cb003_ar1_spacing_rejects_unordered_and_duplicate_numeric_labels() {
     let one_way_ar1 = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
     });
     for bad_labels in [&["0", "3", "1", "4"][..], &["0", "1", "1", "4"][..]] {
         let sh = col_sheet(
@@ -585,7 +585,7 @@ fn cb026_ar1_flags_sign_and_odd_lag_unidentifiability_on_even_lag_design() {
     let one_way_ar1 = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
     });
     let rs_even = run_kind(&even_sheet, one_way_ar1).unwrap();
     let sheet_rho = scalar(&rs_even, "REML rho (AR1)");
@@ -639,7 +639,7 @@ fn cb047_two_timepoint_ar1_only_claims_cs_equivalence_for_non_negative_rho() {
     let ar1_spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
     });
     let rs_pos = run_kind(&pos_sheet, ar1_spec.clone()).unwrap();
     let pos_tab = tab_by_id(&rs_pos, "ar1-reml");
@@ -1114,8 +1114,8 @@ fn rm_one_way_huynh_feldt_primary_correction_matches_r_4_6_1_oracle_and_edge_cas
         let rs_hf = run_kind(
             &sheet,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-                sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: RmSphericityCorrection::HuynhFeldt,
                 multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() },
                 ..OneWayAnovaSpec::default()
             }),
@@ -1127,12 +1127,12 @@ fn rm_one_way_huynh_feldt_primary_correction_matches_r_4_6_1_oracle_and_edge_cas
         assert!(tab.footnotes.iter().any(|f| f.contains("Huynh-Feldt")), "footnotes={:?}", tab.footnotes);
         assert!(rs_hf.checklist.iter().any(|c| c.explanation.contains("Huynh-Feldt")), "checklist={:?}", rs_hf.checklist);
 
-        // Legacy geisser_greenhouse fallback preserved when sphericity_correction is None.
+        // Greenhouse-Geisser sphericity correction.
         let rs_gg = run_kind(
             &sheet,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-                sphericity_correction: None,
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
                 multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
                 ..OneWayAnovaSpec::default()
             }),
@@ -1167,8 +1167,8 @@ fn rm_one_way_huynh_feldt_primary_correction_matches_r_4_6_1_oracle_and_edge_cas
     let rs_reml = run_kind(
         &sheet_reml,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
-            sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+            method: OneWayMethod::RepeatedMeasures,
+            sphericity_correction: RmSphericityCorrection::HuynhFeldt,
             mixed_effects_reml: true,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
             ..OneWayAnovaSpec::default()

@@ -87,7 +87,7 @@ fn matched_columns_get_a_matched_test_or_a_warning() {
 
     // Without a named test the table decides.
     let out = run(&mut matched, json!({}));
-    assert_eq!((method(&matched), warned(&out)), (OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, vec![]));
+    assert_eq!((method(&matched), warned(&out)), (OneWayMethod::RepeatedMeasures, vec![]));
     let out = run(&mut unmatched, json!({}));
     assert_eq!((method(&unmatched), warned(&out)), (OneWayMethod::WelchAnova, vec![]));
 

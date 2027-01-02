@@ -306,8 +306,6 @@ fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) ->
         mv_time_column,
         mv_status_column,
         mv_group_column,
-        event_code,
-        censored_code,
         status_codes,
         treat_other_as,
         mv_status_columns,
@@ -324,7 +322,7 @@ fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) ->
         mv_group_column: *mv_group_column,
         mv_status_columns,
         mv_group_columns,
-        status_coding: ResolvedSurvivalStatusCoding::from_spec(*event_code, *censored_code, status_codes.as_ref(), *treat_other_as),
+        status_coding: ResolvedSurvivalStatusCoding::from_spec(status_codes.as_ref(), *treat_other_as),
     })
 }
 
@@ -371,7 +369,7 @@ struct ExtractedKmSheet {
 }
 
 fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: &SurvivalAnalysisSpec) -> Result<ExtractedKmSheet, StatsError> {
-    let SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, status_codes, treat_other_as, .. } = surv_spec else {
+    let SurvivalAnalysisSpec::KaplanMeier { status_codes, treat_other_as, .. } = surv_spec else {
         return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: sheet.archetype.kind() });
     };
     match &sheet.archetype {
@@ -380,7 +378,7 @@ fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spe
             if indices.is_empty() {
                 return Err(StatsError::EmptyInput);
             }
-            let coding = ResolvedSurvivalStatusCoding::for_survival_table(table, *event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
+            let coding = ResolvedSurvivalStatusCoding::for_survival_table(table, status_codes.as_ref(), *treat_other_as);
             let ext = extract_survival_table_cohorts_with_accounting(table, &indices, &coding)?;
             let cohorts = ext.cohorts.into_iter().map(|(i, l, o)| (i, l, o, None)).collect();
             Ok(ExtractedKmSheet {
@@ -534,8 +532,6 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             trend_test,
             asymmetrical_greenwood_ci,
             multiplicity,
-            event_code: _,
-            censored_code: _,
             status_codes: _,
             treat_other_as: _,
             ratio_median_ci,
@@ -741,8 +737,6 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             nested_comparison,
             emit_cox_snell_residuals,
             ci_method,
-            event_code,
-            censored_code,
             status_codes,
             treat_other_as,
         } => {
@@ -750,7 +744,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 return Err(StatsError::IncompatibleTable { analysis: "Cox proportional hazards", actual: sheet.archetype.kind() });
             };
             validate_selected_data_sets(&spec.selected_data_sets, mv.variables.len())?;
-            let status_coding = ResolvedSurvivalStatusCoding::from_spec(*event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
+            let status_coding = ResolvedSurvivalStatusCoding::from_spec(status_codes.as_ref(), *treat_other_as);
             let extraction = build_cox_design_subjects(
                 mv,
                 &CoxDesignSpec {

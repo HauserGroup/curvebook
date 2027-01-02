@@ -229,12 +229,7 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
         "ds-2x3",
         AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..Default::default() }),
     )?;
-    run(
-        &mut session,
-        "res-sp",
-        "ds-col",
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) }),
-    )?;
+    run(&mut session, "res-sp", "ds-col", AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Spearman }))?;
 
     // Fixed-method tests must remain None (no unnecessary golden churn):
     run(&mut session, "res-t", "ds-col", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))?;
@@ -248,7 +243,7 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
         &mut session,
         "res-pearson",
         "ds-col",
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }),
     )?;
 
     let d = session.document();

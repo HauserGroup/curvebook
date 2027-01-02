@@ -108,7 +108,7 @@ pub fn test_assumptions_for_result(result: &ResultSheet) -> Option<TestAssumptio
 }
 
 fn one_way_shrinkage_assumptions(method: OneWayMethod) -> TestAssumptionsSpec {
-    let is_lognormal = matches!(method, OneWayMethod::LognormalRepeatedMeasures { .. });
+    let is_lognormal = matches!(method, OneWayMethod::LognormalRepeatedMeasures);
     TestAssumptionsSpec {
         test_label: if is_lognormal {
             "Lognormal repeated-measures shrinkage fallback (REML skipped)"
@@ -228,10 +228,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
             supporting_assumptions: "Mutually exclusive competing event types and non-informative right censoring.",
             uncheckable_assumptions: UNCHECKABLE_SURVIVAL,
         }),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method, spearman_rank }) => {
-            let eff = method.unwrap_or(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
-            Some(correlation_assumptions(eff))
-        }
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method }) => Some(correlation_assumptions(*method)),
         AnalysisKind::LinearRegression(spec) => Some(if spec.deming_model_ii {
             TestAssumptionsSpec {
                 test_label: "Deming (errors-in-variables) regression",
@@ -490,7 +487,7 @@ fn one_way_assumptions(method: OneWayMethod, mixed_effects_reml: bool) -> TestAs
             supporting_assumptions: "Approximately normal within-group distributions; does not assume equal variances across groups.",
             uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
         },
-        OneWayMethod::RepeatedMeasures { .. } => TestAssumptionsSpec {
+        OneWayMethod::RepeatedMeasures => TestAssumptionsSpec {
             test_label: if mixed_effects_reml { "Mixed-effects REML one-way model" } else { "Repeated-measures one-way ANOVA" },
             null_hypothesis: "H0: all condition population means are equal across matched subjects.",
             supporting_assumptions: if mixed_effects_reml {
@@ -530,7 +527,7 @@ fn one_way_assumptions(method: OneWayMethod, mixed_effects_reml: bool) -> TestAs
             supporting_assumptions: "Strictly positive observations that are approximately normal on the natural-log scale; does not assume equal log-scale variances.",
             uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
         },
-        OneWayMethod::LognormalRepeatedMeasures { .. } => TestAssumptionsSpec {
+        OneWayMethod::LognormalRepeatedMeasures => TestAssumptionsSpec {
             test_label: if mixed_effects_reml { "Lognormal mixed-effects REML one-way model" } else { "Lognormal repeated-measures one-way ANOVA" },
             null_hypothesis: "H0: all condition geometric means are equal across matched subjects.",
             supporting_assumptions: if mixed_effects_reml {
@@ -826,7 +823,7 @@ fn collect_default_rationale_ids(
             if used_reml && spec.df_method == MixedModelDfMethod::KenwardRoger {
                 ids.push("reml_kenward_roger");
             } else if !used_reml
-                && matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+                && matches!(spec.method, OneWayMethod::RepeatedMeasures | OneWayMethod::LognormalRepeatedMeasures)
                 && spec.effective_sphericity_correction() == super::RmSphericityCorrection::GreenhouseGeisser
             {
                 ids.push("greenhouse_geisser_sphericity");
@@ -1021,9 +1018,9 @@ mod tests {
 
         // F37: Unstructured shrinkage fallback must NOT attach classical sphericity assumptions.
         let mut shrink = make(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::RepeatedMeasures,
             mixed_effects_reml: true,
-            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
         }));
         shrink.tabs.push(ResultTab {
             id: "unstructured-reml-covariance".to_owned(),

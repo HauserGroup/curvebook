@@ -511,7 +511,7 @@ fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
     let r_rm_complete = run_kind(
         &rm_complete_sheet,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::LognormalRepeatedMeasures,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
             ..OneWayAnovaSpec::default()
         }),
@@ -538,7 +538,7 @@ fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
     let r_reml_sheet = run_kind(
         &rm_sheet,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false },
+            method: OneWayMethod::LognormalRepeatedMeasures,
             mixed_effects_reml: true,
             df_method: MixedModelDfMethod::Satterthwaite,
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
@@ -1793,8 +1793,6 @@ fn formula_design_precheck_rejects_oversized_expansions_and_allows_exact_limit()
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
             status_codes: None,
         }),

@@ -254,10 +254,7 @@ fn lognormal_hypothesis_and_normality_predicates() {
             curvebook_doc::AnalysisSpec::new(
                 "res-ln-rm",
                 "rm-inc",
-                AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                    method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
-                    ..Default::default()
-                }),
+                AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::LognormalRepeatedMeasures, ..Default::default() }),
             )
             .unwrap(),
         ),
@@ -268,10 +265,7 @@ fn lognormal_hypothesis_and_normality_predicates() {
     ln_anova_ep.assume_gaussian = false;
     assert!(!evaluate_edit_params_widget(&ln_anova_ep, &doc, 4, 3, 1, "edit.anova.lognormal").enabled);
 
-    let mut ln_ow = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
-        ..Default::default()
-    });
+    let mut ln_ow = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::LognormalRepeatedMeasures, ..Default::default() });
     apply_r2_gaussian_toggle(&mut ln_ow, false, true);
     assert!(matches!(ln_ow, AnalysisKind::OneWayAnova(ref a) if a.method == OneWayMethod::Friedman));
 
@@ -380,8 +374,6 @@ fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,

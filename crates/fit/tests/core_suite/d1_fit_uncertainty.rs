@@ -682,7 +682,7 @@ mod hougaard_skewness_uncertainty {
 }
 
 mod fit_precision_and_band_suppression {
-    use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, ModelComparisonSpec, ParameterRule, ParameterScope};
+    use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, ModelComparisonMethod, ParameterRule, ParameterScope};
     use curvebook_fit::{
         FitIdentifiability, FitStatus, HookContext, HorizontalLineModel, ParameterNote, SolverConfig, compare_models, compute_profile_likelihood_cis,
         diagnostics::compute_covariance_diagnostics, get_builtin_model,
@@ -828,14 +828,7 @@ mod fit_precision_and_band_suppression {
         let ds = [series_xy(0, "ExactLine", &xs, &ys)];
         let fit_poly = fit_with(poly2.as_ref(), &ds, &cfg);
         assert_exact_fit_uncertainty_suppressed(&fit_poly, "poly2_on_exact_line");
-        let aicc_err = compare_models(
-            &fit_poly,
-            line.as_ref(),
-            &ds,
-            &HookContext::default(),
-            &cfg,
-            &ModelComparisonSpec::Aicc { alternative_equation_id: "straight_line".to_owned() },
-        );
+        let aicc_err = compare_models(&fit_poly, line.as_ref(), &ds, &HookContext::default(), &cfg, ModelComparisonMethod::Aicc);
         assert!(aicc_err.is_err(), "AICc comparison on two exact fits must fail cleanly");
     }
 

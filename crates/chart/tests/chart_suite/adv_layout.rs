@@ -42,8 +42,6 @@ fn build_survival_doc(with_result_sheet: bool) -> TestResult<(ProjectDocument, G
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
-            event_code: None,
-            censored_code: None,
             treat_other_as: Default::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -343,7 +341,7 @@ fn all_seven_diagnostic_plot_kinds_compile_rich_geometry() -> TestResult {
         }
     }
     let hm_ds = DataSheet::new(SheetId::new("hm-ds"), "Expr", TableArchetype::MultipleVariables(hm_mv))?;
-    let mv_spec = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None };
+    let mv_spec = MultivariateSpec::CorrelationMatrix { method: curvebook_doc::CorrelationMethod::Pearson };
     let corr_spec = AnalysisSpec::new(SheetId::new("hm-corr"), hm_ds.id.clone(), AnalysisKind::Multivariate(mv_spec.clone()))?;
     let corr_res = run_multivariate_analysis(&hm_ds, &corr_spec, &mv_spec)?;
     doc.add_data_sheet(hm_ds.clone())?;

@@ -97,9 +97,27 @@ fn v030_archive_folder_and_template_keep_every_stored_value() {
         let mut raw: Value = serde_json::from_slice(ZipArchive::from_bytes(bytes).unwrap().get("document.json").unwrap()).unwrap();
         assert_eq!(raw["schema_version"], 14, "fixture must be a real v0.3.0 file");
         raw["schema_version"] = json!(curvebook_doc::CURRENT_SCHEMA_VERSION);
-        // Retired `ChecklistStatus::Pass` from pre-1.0 files deserializes as `Info` via serde alias.
+        // Retired `GroupedTable::replicate_stacking` is stripped on migration to v20.
+        if let Some(sheets) = raw.get_mut("data_sheets").and_then(Value::as_array_mut) {
+            for ds in sheets {
+                if let Some(grouped) = ds.get_mut("archetype").and_then(|a| a.get_mut("Grouped")).and_then(Value::as_object_mut) {
+                    grouped.remove("replicate_stacking");
+                }
+            }
+        }
+        // Retired `ChecklistStatus::Pass` from pre-1.0 files deserializes as `Info` via serde alias,
+        // and retired `NonlinearFitSpec::comparison: null` is stripped on migration to v20.
         if let Some(results) = raw.get_mut("result_sheets").and_then(Value::as_array_mut) {
             for res in results {
+                if let Some(nl) = res
+                    .get_mut("analysis")
+                    .and_then(|a| a.get_mut("kind"))
+                    .and_then(|k| k.get_mut("NonlinearRegression"))
+                    .and_then(Value::as_object_mut)
+                    && nl.get("comparison") == Some(&Value::Null)
+                {
+                    nl.remove("comparison");
+                }
                 if let Some(checklist) = res.get_mut("checklist").and_then(Value::as_array_mut) {
                     for item in checklist {
                         if item.get("status") == Some(&json!("Pass")) {
@@ -537,9 +555,10 @@ fn storage_contract_migration_future_refusal_and_reopen_preserves_legacy_default
         mv_time_column: None,
         mv_status_column: None,
         mv_group_column: None,
-        event_code: Some(2.0),
-        censored_code: Some(5.0),
-        status_codes: None,
+        status_codes: Some(curvebook_doc::SurvivalStatusCodes {
+            event: Some(curvebook_doc::SurvivalStatusCode::Number(2.0)),
+            censored: Some(curvebook_doc::SurvivalStatusCode::Number(5.0)),
+        }),
         treat_other_as: SurvivalOtherValuePolicy::Exclude,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),

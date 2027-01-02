@@ -45,8 +45,6 @@ fn representative_variants() -> Vec<(AnalysisKindId, AnalysisKind)> {
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: RegressionCiMethod::Wald,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: SurvivalOtherValuePolicy::Exclude,
                 status_codes: None,
             }),
@@ -61,7 +59,7 @@ fn representative_variants() -> Vec<(AnalysisKindId, AnalysisKind)> {
                 ..GlmSpec::default()
             }),
         ),
-        (AnalysisKindId::Multivariate, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })),
+        (AnalysisKindId::Multivariate, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson })),
         (AnalysisKindId::LinearRegression, AnalysisKind::LinearRegression(LinearRegressionSpec::default())),
         (AnalysisKindId::NonlinearRegression, AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl")))),
         (AnalysisKindId::PValueStack, AnalysisKind::PValueStack(PValueStackSpec::default())),
@@ -233,8 +231,6 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
                 ratio_median_ci: false,
@@ -256,8 +252,6 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
                 nested_comparison: None,
                 emit_cox_snell_residuals: false,
                 ci_method: Default::default(),
-                event_code: None,
-                censored_code: None,
                 treat_other_as: Default::default(),
                 status_codes: None,
             });
@@ -304,7 +298,10 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
         }
         AnalysisKindId::OneWayAnova => {
             let welch = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::WelchAnova));
-            let rm = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }));
+            let rm = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures)
+            });
             assert!(!welch.is_compatible_with(TableKind::Grouped));
             assert!(rm.is_compatible_with(TableKind::Grouped));
             for tk in TableKind::ALL {
@@ -401,7 +398,7 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             retention_rule: PcaRetentionRule::default(),
             emit_extra_matrices: false,
         }),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::KendallTauB) }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::KendallTauB }),
         AnalysisKind::Multivariate(MultivariateSpec::Clustering {
             k_means_k: Some(3),
             distance: ClusterDistance::Euclidean,
@@ -431,8 +428,6 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
             status_codes: None,
             ratio_median_ci: false,
@@ -454,8 +449,6 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             nested_comparison: None,
             emit_cox_snell_residuals: false,
             ci_method: RegressionCiMethod::default(),
-            event_code: None,
-            censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
             status_codes: None,
         }),
@@ -606,7 +599,8 @@ fn r23_additive_extensions_preserve_v8_deserialization_and_round_trip() {
         }),
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 }, ..TwoGroupSpec::default() }),
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
+            method: OneWayMethod::LognormalRepeatedMeasures,
+            sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
             ..OneWayAnovaSpec::default()
         }),
         AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
@@ -662,7 +656,7 @@ fn r23_additive_extensions_preserve_v8_deserialization_and_round_trip() {
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::Duncan, ..MultiplicitySpec::default() },
             ..OneWayAnovaSpec::default()
         }),
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::KendallTauB) }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::KendallTauB }),
     ];
     for kind in kinds {
         let json = serde_json::to_string(&kind).expect("serialize R23 AnalysisKind");
@@ -670,12 +664,9 @@ fn r23_additive_extensions_preserve_v8_deserialization_and_round_trip() {
         assert_eq!(parsed, kind);
     }
 
-    // Legacy CorrelationMatrix JSON without `method` must still deserialize cleanly.
-    let legacy_corr: AnalysisKind = serde_json::from_str(r#"{"Multivariate":{"CorrelationMatrix":{"spearman_rank":true}}}"#).expect("legacy corr");
-    assert_eq!(legacy_corr, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: None }));
-    assert_eq!(CorrelationMethod::resolve(true, None), CorrelationMethod::Spearman);
-    assert_eq!(CorrelationMethod::resolve(false, None), CorrelationMethod::Pearson);
-    assert_eq!(CorrelationMethod::resolve(false, Some(CorrelationMethod::KendallTauB)), CorrelationMethod::KendallTauB);
+    // CorrelationMatrix JSON omitting `method` defaults cleanly to Pearson.
+    let default_corr: AnalysisKind = serde_json::from_str(r#"{"Multivariate":{"CorrelationMatrix":{}}}"#).expect("default corr");
+    assert_eq!(default_corr, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method: CorrelationMethod::Pearson }));
 
     for plot in [
         DiagnosticPlotKind::HomoscedasticityPlot,
@@ -858,7 +849,8 @@ fn deming_title_two_group_alternative_sync_and_result_driven_rationales_and_assu
 
     // CB-1723: Classical RM ANOVA with unadjusted Fisher LSD does NOT emit REML/KR or FWER rationales.
     let rm_lsd_spec = OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        method: OneWayMethod::RepeatedMeasures,
+        sphericity_correction: curvebook_doc::RmSphericityCorrection::GreenhouseGeisser,
         mixed_effects_reml: false,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
         ..OneWayAnovaSpec::default()

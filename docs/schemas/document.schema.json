@@ -5695,7 +5695,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 19,
+      "maximum": 20,
       "minimum": 1,
       "type": "integer"
     },

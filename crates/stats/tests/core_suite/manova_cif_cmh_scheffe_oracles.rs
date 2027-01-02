@@ -114,7 +114,12 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
             SheetId::new("res-rm-sch"),
             rm_ds.id.clone(),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
+                method: OneWayMethod::RepeatedMeasures,
+                sphericity_correction: if gg {
+                    curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
+                } else {
+                    curvebook_doc::RmSphericityCorrection::None
+                },
                 multiplicity: mult,
                 ..OneWayAnovaSpec::default()
             }),
