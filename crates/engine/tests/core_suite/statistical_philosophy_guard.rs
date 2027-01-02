@@ -880,8 +880,8 @@ fn sp_guard_f10_f12_presummarized_tables_and_figure_companion_brackets() {
         .expect("inspect g-xy-f10");
     let xy_cap = xy_focus.get("caption").and_then(Value::as_str).expect("xy caption");
     assert!(
-        xy_cap.contains("Series A (n = 1 summary entries), Series B (n = 1 summary entries)."),
-        "MeanSdN XY caption must not triple-count SD/N: {xy_cap}"
+        xy_cap.contains("Series A (n = 6), Series B (n = 6)."),
+        "MeanSdN XY caption must report recorded N (6), not triple-count SD/N cells: {xy_cap}"
     );
     let cmps = xy_focus.get("signed_comparisons").and_then(Value::as_array).expect("signed_comparisons");
     assert!(!cmps.is_empty(), "expected signed comparison between Series A and Series B");
@@ -897,7 +897,7 @@ fn sp_guard_f10_f12_presummarized_tables_and_figure_companion_brackets() {
         curvebook_engine::services::inspect_document_control_json(session.document(), false, None, Some(&SheetId::new("g-grp-f10")), false)
             .expect("inspect g-grp-f10");
     let grp_cap = grp_focus.get("caption").and_then(Value::as_str).expect("grp caption");
-    assert!(grp_cap.contains("Treated (n = 2 summary entries)."), "MeanSdN Grouped caption must count 2 entries, not 6: {grp_cap}");
+    assert!(grp_cap.contains("Treated (n = 10)."), "MeanSdN Grouped caption must sum recorded N (10), not count 6 cells: {grp_cap}");
     let exact_vals = grp_focus.get("exact_values").and_then(Value::as_array).expect("exact_values");
     assert_eq!(exact_vals.len(), 2, "MeanSdN Grouped exact_values must emit only the 2 central means, not SD/N: {exact_vals:?}");
 
