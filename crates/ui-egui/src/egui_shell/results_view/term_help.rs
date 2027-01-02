@@ -446,8 +446,9 @@ fn paint_hover_term_scent(ui: &Ui, tokens: &Tokens, cell_vis: Rect, badge_rect: 
     let c = badge_rect.center();
     let r = 6.0_f32;
     let fill = if active { tokens.active_bg } else { Color32::TRANSPARENT };
+    let glyph_fg = if active { tokens.text_strong } else { tokens.text_muted };
     painter.circle(c, r, fill, Stroke::new(1.0, ink));
-    painter.text(c, Align2::CENTER_CENTER, "?", FontId::proportional(9.5), if active { tokens.text_strong } else { ink });
+    painter.text(c, Align2::CENTER_CENTER, "?", FontId::proportional(tokens.metrics.font_ui_small_pt), glyph_fg);
 }
 
 /// Inputs for wiring hover/focus click-to-learn-more help on a Results column header.
