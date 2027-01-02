@@ -504,6 +504,7 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
     }
 
     // Apply bulk subset alpha in one transaction (leaves series 1 untouched).
+    crate::helpers::scroll_inspector_to(&mut driver, "inspector.graph.subset.opacity_half")?;
     driver.click_widget_id("inspector.graph.subset.opacity_half")?;
     driver.run_settled();
     let g = driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?;
