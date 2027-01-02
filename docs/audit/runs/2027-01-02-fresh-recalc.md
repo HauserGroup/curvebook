@@ -1,8 +1,8 @@
 # 2027-01-02 · fresh-recalc
 
-**Now:** step 6 of 6 complete (all fixes, guards, and checks verified; draft PR #881 updated) · updated 12:12 · deadline 17:12
-**So far:** guard proven (16 of 17 known bugs) · 14 found (12 P1, 2 P2), 13 fixed, 1 left (`F14`, maintainer decision) · all 22 `fresh_recalc` guard tests passing in 0.34s
-**Decisions for you:** 1. Should refreshing an unchanged external link (`project.recalculate { include_external_links: true }` when `source_digest` matches) short-circuit as a no-op (`refreshed_links: 0`, `mutated: false`, no undo step), which requires updating `dag_and_links::sparse_large_link_refresh_remains_linear_and_catches_unowned_collision` (currently asserting `refreshed_links == 1`), or keep the current always-refresh semantics? (`F14`)
+**Now:** step 6 of 6 complete (all 14 findings F1–F14 fixed, guarded, and verified; `fresh-recalc` promoted to `guarded`) · updated 12:50 · deadline 17:12
+**So far:** guard proven (16 of 17 known bugs) · 14 found (12 P1, 2 P2), 14 fixed, 0 left · all 22 `fresh_recalc` guard tests passing (0 strict expected failures)
+**Decisions for you:** none (F14 resolved per maintainer decision: unchanged external links short-circuit as a no-op while preserving workbook content notices)
 
 ## Log
 - 11:13 Started. Base `origin/main` (`8b0e3a99f57c606e6d8fcb4694c15448826404b3`) is green (CI run https://github.com/HauserGroup/curvebook/actions/runs/53282186792). Maintainer explicitly authorized proceeding despite 3 open `bugfix/run-` PRs (#873, #877, #880).
@@ -130,18 +130,18 @@
 - **Location:** `crates/engine/src/dag/links.rs` (`refresh_single_region`), `crates/engine/src/cmd/project/io.rs` (`exec_project_recalculate`)
 - **What the user sees:** Calling `project.recalculate { include_external_links: true }` when a linked `.csv` or `.xlsx` file is unchanged on disk re-imports the region, reports `refreshed_links: 1` and `link_deltas`, and returns `CommandOutcome::mutated` (pushing an undo entry and marking the session dirty).
 - **Smallest case:** Import/link `data.csv` into `ds-csv`, then call `project.recalculate { include_external_links: true }` without editing `data.csv`.
-- **State:** Left (needs maintainer decision). `crates/engine/tests/core_suite/dag_and_links.rs:2505` (`sparse_large_link_refresh_remains_linear_and_catches_unowned_collision`) explicitly asserts `refreshed_links == 1` on an unchanged CSV link refresh. Recorded as strict expected failure `fresh_recalc::links_and_hooks::fresh_recalc_f14_unchanged_external_link_refresh_is_noop` (`#[should_panic(expected = "F14")]`).
+- **State:** Fixed per maintainer decision. `refresh_single_region` now short-circuits external `.csv`/`.xlsx` links whose `source_digest` matches (when not in a status-prefixed `[Conflict]`/`[Stale]`/`[Unavailable]` or legacy unverified state and with no `exclude_row_predicate`), returning `StaticUnchanged` while still forwarding workbook content warnings (`LinkRefreshWarningKind::SourceContent`). `exec_project_recalculate` returns `CommandOutcome::read_only` when no sheets were recalculated, no links were refreshed, no deltas occurred, and no link provenance changed. Updated `sparse_large_link_refresh_remains_linear_and_catches_unowned_collision` (now verifying both unchanged no-op and changed 10k-row linear refresh) and `link_expansion_blocks_overwrite_of_manual_cells_and_neighboring_links`, and removed `#[should_panic(expected = "F14")]` from `fresh_recalc_f14_unchanged_external_link_refresh_is_noop`.
 
 ## Final report
 
 ```text
 IMPROVEMENT RUN 2027-01-02 · class fresh-recalc
 Started / deadline / ended: 2027-01-02 11:13 CET / 2027-01-02 17:12 CET / 2027-01-02 12:12 CET
-Result: Built a 22-test fresh-recalc guard catching 16 of 17 historical bugs, fixed 13 verified recalculation/caching/hook/link bugs (F1–F13), left 1 finding (F14) as a strict expected failure pending maintainer decision, and updated docs/audit/classes.md to partial.
+Result: Built a 22-test fresh-recalc guard catching 16 of 17 historical bugs, fixed all 14 verified recalculation/caching/hook/link bugs (F1–F14), and updated docs/audit/classes.md to guarded.
 Guard: fresh_recalc (crates/engine/tests/core_suite/fresh_recalc/) · 22 tests (multi-hop DAG + 8-archetype A->B->A sweeps, frozen/clone/template, external/internal links & hooks, failure reporting) · 0.34s
 Proof on old code: 16 of 17 known bugs caught · missed: CB-1673 (SelectAndTransform row filter + derived column passed on 2b4a344b1)
-Found today: 14 (12 P1, 2 P2) · fixed 13 · left 1 (F14, maintainer decision)
-Blind search: found 6 distinct violations + 1 overlap with reviewer R1 (5 fixed as F9–F13; 1 recorded as strict expected failure F14 pending maintainer decision; reviewer also found 3 P1 + 1 P2 fixed as F6–F8)
+Found today: 14 (12 P1, 2 P2) · fixed 14 · left 0
+Blind search: found 6 distinct violations + 1 overlap with reviewer R1 (all 6 fixed as F9–F14; reviewer also found 3 P1 + 1 P2 fixed as F6–F8)
 Checks:
   - `cargo test --locked -p curvebook-engine --test core_suite fresh_recalc`: 22 passed, 0 failed (0.34s)
   - `cargo test --locked -p curvebook-doc`: 143 lib + 121 doc_suite + 1 doctest = 265 passed, 0 failed (4.37s)
@@ -150,7 +150,7 @@ Checks:
   - `cargo clippy --locked -p curvebook-doc -p curvebook-format-core -p curvebook-engine --all-targets -- -D warnings`: 0 warnings, 0 errors (14.08s)
   - `cargo xtask ci policy`: fmt, assets (301), brands (0), cleanroom (0), design-tokens, i18n (17 locales, en 4143/4143), commands (155), schemas (6), layers (45 packages), secrets (0), licenses, telemetry (0), offline YAML check all passed; not run locally: `actionlint`/`shellcheck` (not installed in PATH) and transitive reverse-dependent workspace tests (deferred to hosted CI).
 Pull request: https://github.com/HauserGroup/curvebook/pull/881 (draft)
-Decisions for you: 1. Should `project.recalculate { include_external_links: true }` short-circuit unchanged external links (matching `source_digest`) as a no-op (`refreshed_links: 0`, `mutated: false`, updating `dag_and_links::sparse_large_link_refresh_remains_linear_and_catches_unowned_collision`), or keep current always-refresh semantics? (F14)
+Decisions for you: none
 Not done: nothing
 Next class: export-fidelity
 ```

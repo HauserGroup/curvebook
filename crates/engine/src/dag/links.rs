@@ -798,6 +798,25 @@ fn refresh_single_region(
         RefreshSourceResolution::Ready(resolved) => resolved,
     };
 
+    let has_status_prefix = region.provenance_summary != strip_link_status_prefix(&region.provenance_summary);
+    if !has_status_prefix && !is_legacy_unverified && region.spec.filter.exclude_row_predicate.is_none() {
+        match &resolved {
+            ResolvedRefreshSource::Delimited { source_digest, .. } if region.source_digest.as_deref() == Some(source_digest.as_str()) => {
+                return Ok(RefreshRegionOutcome::StaticUnchanged);
+            }
+            ResolvedRefreshSource::Workbook { grid, source_digest, .. } if region.source_digest.as_deref() == Some(source_digest.as_str()) => {
+                ctx.report.link_warnings.extend(workbook_warnings(grid).map(|message| LinkRefreshWarning {
+                    target_sheet_id: target.id.clone(),
+                    region_id: region.id.clone(),
+                    kind: LinkRefreshWarningKind::SourceContent,
+                    message,
+                }));
+                return Ok(RefreshRegionOutcome::StaticUnchanged);
+            }
+            _ => {}
+        }
+    }
+
     let clean_provenance = strip_link_status_prefix(&region.provenance_summary).to_owned();
     let refresh_spec = make_refresh_spec(&region.spec, region.target_range.start);
     if let ResolvedRefreshSource::InternalResult(src_rs) = &resolved

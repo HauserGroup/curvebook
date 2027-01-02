@@ -317,13 +317,10 @@ fn fresh_recalc_internal_link_exclude_predicate_updates_on_info_constant_edit() 
 }
 
 #[test]
-#[should_panic(expected = "F14")]
 fn fresh_recalc_f14_unchanged_external_link_refresh_is_noop() {
-    // F14 (strict expected failure — left for maintainer decision):
-    // Refreshing an unchanged external link via `project.recalculate { include_external_links: true }`
-    // currently re-imports the file, reports `refreshed_links: 1`, and marks the command mutated
-    // (pushing an undo step). Changing this requires updating `dag_and_links::sparse_large_link_refresh_remains_linear_and_catches_unowned_collision`
-    // which explicitly asserts `refreshed_links == 1` on an unchanged CSV refresh.
+    // F14: Refreshing an unchanged external link via `project.recalculate { include_external_links: true }`
+    // short-circuits as a true no-op (refreshed_links == 0, mutated == false, no undo step),
+    // while modifying the external file on disk refreshes it cleanly.
     let ws = TempDir::new("fresh-recalc-f14-noop");
     let csv_path = ws.child("data.csv");
     fs::write(&csv_path, "A,B\n10,20\n30,40\n").unwrap();
@@ -335,6 +332,7 @@ fn fresh_recalc_f14_unchanged_external_link_refresh_is_noop() {
         "table.importCsv",
         json!({ "sheet_id": "ds-csv", "path": csv_path.display().to_string(), "archetype": "column", "link": true, "replace": true }),
     );
+    let undo_before = s.undo_depth();
     let out = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
     let refreshed = out.payload.get("refreshed_links").and_then(Value::as_u64).unwrap_or(0);
     assert!(
@@ -342,4 +340,12 @@ fn fresh_recalc_f14_unchanged_external_link_refresh_is_noop() {
         "F14: unchanged external link refresh should be a no-op (got refreshed_links={refreshed}, mutated={})",
         out.mutated
     );
+    assert_eq!(s.undo_depth(), undo_before, "unchanged external link refresh must not push an undo entry");
+
+    // Modifying the external file must still refresh and update values.
+    fs::write(&csv_path, "A,B\n15,25\n35,45\n").unwrap();
+    let out2 = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(out2.payload.get("refreshed_links").and_then(Value::as_u64), Some(1));
+    assert!(out2.mutated);
+    assert_matches_fresh_recalc(&s, "F14 after external CSV edit");
 }

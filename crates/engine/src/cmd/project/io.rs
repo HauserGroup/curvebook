@@ -1147,6 +1147,8 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
     let authorized_paths = ctx.session.authorized_external_link_paths.clone();
     let project_dir = ctx.session.file_path().and_then(|p| p.parent()).map(Path::to_path_buf);
     let session = &mut *ctx.session;
+    let before_provenances: Vec<String> =
+        session.doc.data_sheets.iter().flat_map(|ds| ds.linked_regions.iter().map(|r| r.provenance_summary.clone())).collect();
     let (summary, link_warnings, link_deltas) = recalculate_with_links_under_policy_and_warnings(
         &mut session.doc,
         include_external,
@@ -1156,20 +1158,28 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
         Some(ctx.cancelled),
         &mut session.recalc_fingerprints,
     )?;
+    let provenances_changed = session
+        .doc
+        .data_sheets
+        .iter()
+        .flat_map(|ds| ds.linked_regions.iter().map(|r| r.provenance_summary.as_str()))
+        .ne(before_provenances.iter().map(String::as_str));
     let message = match summary.failure_note() {
         Some(note) => format!("recalculated project{note}"),
         None => String::from("recalculated project"),
     };
-    Ok(CommandOutcome::mutated(
-        "project.recalculate",
-        message,
-        json!({
-            "recalculated_sheets": summary.recalculated_sheets,
-            "refreshed_links": summary.refreshed_links,
-            "link_deltas": link_deltas,
-            "failed_count": summary.failed_result_sheets.len(),
-            "failed_result_sheets": summary.failed_json(),
-        }),
-    )
-    .with_warnings(link_warnings))
+    let payload = json!({
+        "recalculated_sheets": summary.recalculated_sheets,
+        "refreshed_links": summary.refreshed_links,
+        "link_deltas": link_deltas,
+        "failed_count": summary.failed_result_sheets.len(),
+        "failed_result_sheets": summary.failed_json(),
+    });
+    let mutated = summary.recalculated_sheets > 0 || summary.refreshed_links > 0 || !link_deltas.is_empty() || provenances_changed;
+    let outcome = if mutated {
+        CommandOutcome::mutated("project.recalculate", message, payload)
+    } else {
+        CommandOutcome::read_only("project.recalculate", message, payload)
+    };
+    Ok(outcome.with_warnings(link_warnings))
 }
