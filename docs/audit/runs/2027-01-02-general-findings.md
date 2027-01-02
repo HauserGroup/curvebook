@@ -14,6 +14,8 @@ This class has no single rule, so it has no single guard and no old commit to pr
 - 15:09 Probed the CLI directly: crop options refuse bad values, and common commands on 10,000 to 40,000 rows take under 1.5 s (estimation plot with 60,000 points 2.9 s, development build). No finding.
 - 15:13 CB-2119 confirmed in Chrome: a recoloured point is missing from the SVG (4 of 5 points) and present in the PNG. CB-2120 confirmed in Chrome: a 6,000-point scatter exported at `target_width_pt` 700 has an empty plot.
 - 15:16 Four of six searchers have reported. Their candidates are listed below as unverified.
+- 15:18 CB-2121 confirmed: on a survival table coded event 2, censored 1, `treat_other_as: Censor` moves the median from 2.0 to 3.5 though no other value exists. CB-2122 confirmed: a caption says n = 3 for mean/SD/N data with N = 6.
+- 15:22 Fifth searcher (engine) reported 8 candidates.
 
 ## Candidates not yet reproduced
 
@@ -22,6 +24,7 @@ Reported by reading the code. A candidate becomes a finding, with a `CB-` number
 - Figures: signed XY comparison averages mean, SD and N · caption says n = 3 for a mean/SD/N group · DOCX caption counts hidden brackets · exact values ignore the right axis and hidden points · exact values number rows from 0
 - Statistics: Kaplan-Meier ignores the table's own status codes once any status option is set · one-sided methods text flips after a category reorder · Kaplan-Meier reference cohort with several status columns · reference denominator stated but not used · paired omissions counted twice · row-wise t test text with parentheses in a title
 - Interface: linked axes keep a stale range · dropped image inserted twice · study design draft applied after a column insert · Kaplan-Meier cohort change keeps the old reference · formula chip inserted at an old caret · caption section recompiles the figure every frame · Restore Previous Draft loses parameter rules · equation function picker inserts on the wrong line
+- Engine: study design replaces the columns chosen for a new t test · author captions missing from DOCX · repeated caption keys make every caption edit fail · duplicated or merged graph breaks its caption · override after a deleted group records another group's n · rename breaks caption links when series are reordered · false "earlier version" notice after clearing and refilling data · `project.recalculate` with `sheet_id` ignores link options
 - Desktop: bulk recovery discard without confirmation · lost recovery lock names a button that is not shown · Save As in that dialog loops · no `xclip` fallback after `wl-copy` fails · a user's own control token file is swept · unused automatic pruning of kept recovery work
 
 ## Findings
