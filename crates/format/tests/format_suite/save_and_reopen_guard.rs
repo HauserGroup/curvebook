@@ -65,7 +65,7 @@ fn minimal_progressive_jpeg(width: u16, height: u16) -> Vec<u8> {
     out.extend_from_slice(&height.to_be_bytes());
     out.extend_from_slice(&width.to_be_bytes());
     out.extend_from_slice(&[0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
-    out.extend_from_slice(&[0xFF, 0xD9]);
+    out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xFF, 0xD9]);
     out
 }
 
@@ -583,8 +583,9 @@ fn guard_v030_progressive_jpeg_reopens_cleanly() {
         .add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap())
         .unwrap();
     let prog_jpeg = minimal_progressive_jpeg(4000, 3000);
+    let asset_id = curvebook_doc::image::content_addressed_asset_id(&prog_jpeg);
     jpeg_doc.image_assets.push(ProjectImageAsset {
-        asset_id: String::from("img-e91d4fc3866c5964"),
+        asset_id,
         media_type: ImageMimeKind::Jpeg,
         pixel_size: (4000, 3000),
         bytes: prog_jpeg,
@@ -654,9 +655,8 @@ fn guard_large_v030_checkpoints_upgrade_cleanly() {
 #[test]
 fn guard_oversized_manifest_refused_on_save_not_reopen() {
     let mut huge_manifest_doc = ProjectDocument::new("Huge Manifest").unwrap();
-    // 4000 sheets with 256-byte quote-heavy titles expand > 4 MiB in manifest.json (`CB-1593`).
     let escaping_title = "\"".repeat(MAX_TITLE_BYTES);
-    for i in 0..4_000 {
+    for i in 0..curvebook_doc::MAX_SHEETS_PER_PROJECT {
         let mut info = InfoSheet::new_preseeded(format!("i-{i}"), &escaping_title).unwrap();
         info.notes_markdown.clear();
         huge_manifest_doc.add_info_sheet(info).unwrap();

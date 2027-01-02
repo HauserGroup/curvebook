@@ -72,7 +72,7 @@ pub(crate) struct RawGraphSheet {
     id: SheetId,
     title: String,
     initialized: bool,
-    spec: GraphSpec,
+    spec: super::spec::RawGraphSpec,
     floating_notes: Vec<FloatingNote>,
     color_tag: Option<Rgba8>,
     #[serde(default)]
@@ -85,7 +85,7 @@ impl GraphSheet {
             id: raw.id,
             title: raw.title,
             initialized: raw.initialized,
-            spec: raw.spec,
+            spec: GraphSpec::from_raw(raw.spec),
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,

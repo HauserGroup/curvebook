@@ -716,23 +716,9 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     for res in &mut out.result_sheets {
         res.frozen = false;
         res.status = ResultStatus::Dirty;
-        res.analyzable_data = None;
-        res.tabs.clear();
-        res.scalars.clear();
-        res.pairwise_comparisons.clear();
-        res.comparison_cells.clear();
+        res.clear_computed_outputs();
         // Level names are data; the numbers alone say which control or pairs were chosen.
         res.analysis.level_numbering.clear();
-        res.fitted_curves.clear();
-        res.eliminated_outliers.clear();
-        res.fit_precision_classes.clear();
-        res.fitted_curve_support.clear();
-        res.bootstrap_distributions.clear();
-        res.checklist.clear();
-        res.cell_details.clear();
-        res.observation_accounting = None;
-        res.p_value_method = None;
-        res.producer_revision = None;
         res.origin = None;
     }
     let mut dropped_graph_ids: HashSet<SheetId> = HashSet::new();
@@ -767,6 +753,22 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         }
         true
     });
+    if !dropped_result_ids.is_empty() || !dropped_graph_ids.is_empty() {
+        let surviving_sheets: std::collections::BTreeSet<SheetId> = out
+            .data_sheets
+            .iter()
+            .map(|s| s.id.clone())
+            .chain(out.info_sheets.iter().map(|s| s.id.clone()))
+            .chain(out.result_sheets.iter().map(|s| s.id.clone()))
+            .chain(out.graph_sheets.iter().map(|s| s.id.clone()))
+            .chain(out.layout_sheets.iter().map(|s| s.id.clone()))
+            .collect();
+        for graph in &mut out.graph_sheets {
+            if let Some(ref mut caption) = graph.spec.caption {
+                caption.poison_missing_sheets(&surviving_sheets);
+            }
+        }
+    }
     for layout in &mut out.layout_sheets {
         layout.origin = None;
         if !dropped_result_ids.is_empty() || !dropped_graph_ids.is_empty() {

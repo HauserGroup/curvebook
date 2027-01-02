@@ -181,6 +181,42 @@ fn collect_graph_referenced_sheet_ids(gs: &curvebook_doc::GraphSheet, refs: &mut
     for note in &gs.floating_notes {
         collect_inline_hook_sheet_ids(&note.body_markdown, refs);
     }
+    if let Some(caption) = &gs.spec.caption {
+        for span in &caption.spans {
+            let binding = match &span.kind {
+                curvebook_doc::CaptionSpanKind::LinkedClause { binding, .. }
+                | curvebook_doc::CaptionSpanKind::OverriddenFact { binding, .. } => Some(binding),
+                curvebook_doc::CaptionSpanKind::AuthorProse { .. }
+                | curvebook_doc::CaptionSpanKind::RemovedOptionalPlaceholder { .. } => None,
+            };
+            if let Some(binding) = binding {
+                match binding {
+                    curvebook_doc::CaptionBindingTarget::Graph { sheet_id } => {
+                        refs.insert(sheet_id.clone());
+                    }
+                    curvebook_doc::CaptionBindingTarget::Result { result_sheet_id }
+                    | curvebook_doc::CaptionBindingTarget::Comparison { result_sheet_id, .. } => {
+                        refs.insert(result_sheet_id.clone());
+                    }
+                    curvebook_doc::CaptionBindingTarget::Group { source_sheet_id, .. } => {
+                        refs.insert(source_sheet_id.clone());
+                    }
+                    curvebook_doc::CaptionBindingTarget::CountingUnit { result_sheet_id, source_sheet_id, .. } => {
+                        if let Some(rid) = result_sheet_id {
+                            refs.insert(rid.clone());
+                        }
+                        refs.insert(source_sheet_id.clone());
+                    }
+                    curvebook_doc::CaptionBindingTarget::Broken { former_sheet_id: Some(fid), .. } => {
+                        refs.insert(fid.clone());
+                    }
+                    curvebook_doc::CaptionBindingTarget::Broken { former_sheet_id: None, .. }
+                    | curvebook_doc::CaptionBindingTarget::AxisUnit { .. }
+                    | curvebook_doc::CaptionBindingTarget::Panel { .. } => {}
+                }
+            }
+        }
+    }
 }
 
 fn collect_info_referenced_sheet_ids(info: &curvebook_doc::InfoSheet, refs: &mut HashSet<SheetId>) {
