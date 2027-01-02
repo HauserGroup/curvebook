@@ -395,9 +395,18 @@ fn honest_models_nested_graph_captions_and_fallbacks() {
     push_if_missing(&mut violations, "g-nest-sem", "nested_summary", &summary_bal, "from wells", "must infer replicate noun");
     push_if_missing(&mut violations, "g-nest-sem", "nested_summary", &summary_bal, "SEM", "must name SEM");
     push_if_present(&mut violations, "g-nest-sem", "nested_summary", &summary_bal, "SD", "must not name SD when SEM drawn");
-    if find_nested_scene_text(&texts_bal).is_none() {
-        violations.push(format!("[g-nest-sem] nested unit summary caption missing from rendered scene texts: {texts_bal:?}"));
+    if let Some(leaked) = find_nested_scene_text(&texts_bal) {
+        violations.push(format!("[g-nest-sem] nested unit summary footnote must not be rendered on canvas (VP8.4), found `{leaked}`"));
     }
+    let caption_bal = curvebook_chart::FigureCaptionFacts::resolve(&gs_bal, &scene_bal, session.document()).render_english();
+    push_if_missing(
+        &mut violations,
+        "g-nest-sem",
+        "figure_caption",
+        &caption_bal,
+        "n = 5 mice/group",
+        "separate figure caption must retain nested unit summary",
+    );
 
     // Also verify methods report includes the exact nested graph summary!
     let _ = exec_spec(

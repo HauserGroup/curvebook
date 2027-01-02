@@ -40,10 +40,7 @@ pub use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds, warn_hi
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
-use nested::{
-    extract_nested_items, nested_caption_reserved_bottom_pt, render_nested_subordinate_observations, render_nested_unit_caption,
-    split_nested_unit_caption_lines,
-};
+use nested::{extract_nested_items, render_nested_subordinate_observations};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
@@ -161,7 +158,6 @@ struct HorizontalPlotLayout<'a> {
     tick_positions: &'a [(f64, String)],
     active_bracket_est: usize,
     has_cld: bool,
-    bottom_caption_extra_pt: f64,
 }
 
 /// Returns the width taken on the right for comparisons, and `false` when the legend has to go: it
@@ -176,7 +172,7 @@ fn configure_horizontal_plot_rect(
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let mut margins = YTickMarginLayout {
         has_y2: layout.has_y2,
-        extra_bottom_pt: cld_reserved_bottom_margin_pt(layout.has_cld) + layout.bottom_caption_extra_pt,
+        extra_bottom_pt: cld_reserved_bottom_margin_pt(layout.has_cld),
         legend_reserve: layout.legend_reserve,
         y_ticks: layout.tick_positions,
         ..Default::default()
@@ -585,8 +581,6 @@ pub fn compile_column_or_grouped_graph_with_typography(
         typography,
     );
 
-    let (nested_caption_lines, bottom_caption_extra_pt) = resolve_nested_caption_lines(graph, primary_opt, scene.width_pt, typography);
-
     let legend_repeats_axis = legend_repeats_axis_names(&items, &legend_items, &tick_positions);
     let (applied_extra_right, mut legend_fits) = if is_horizontal {
         configure_horizontal_plot_rect(
@@ -600,7 +594,6 @@ pub fn compile_column_or_grouped_graph_with_typography(
                 tick_positions: &tick_positions,
                 active_bracket_est,
                 has_cld: resolved_cld.is_some(),
-                bottom_caption_extra_pt,
             },
             typography,
         )
@@ -657,7 +650,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
             VerticalPlotLayout {
                 has_y2,
                 top_extra_pt,
-                bottom_extra_pt: cld_reserved_bottom_margin_pt(resolved_cld.is_some()) + bottom_caption_extra_pt,
+                bottom_extra_pt: cld_reserved_bottom_margin_pt(resolved_cld.is_some()),
                 legend_reserve,
                 legend_repeats_axis,
                 tick_positions: &tick_positions,
@@ -745,10 +738,6 @@ pub fn compile_column_or_grouped_graph_with_typography(
         render_pairwise_brackets_oriented(scene, graph, doc, &bounds, is_horizontal, typography);
     }
     let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right, typography)?;
-    if !nested_caption_lines.is_empty() {
-        let cld_caption_offset = cld_reserved_bottom_margin_pt(resolved_cld.as_ref().is_some_and(|c| !c.caption.trim().is_empty()));
-        render_nested_unit_caption(scene, &nested_caption_lines, cld_caption_offset, typography);
-    }
     Ok(())
 }
 
@@ -1430,23 +1419,6 @@ fn push_grouped_cell(
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });
-}
-
-fn resolve_nested_caption_lines(
-    graph: &GraphSheet,
-    primary_opt: Option<&curvebook_doc::DataSheet>,
-    width_pt: f64,
-    typography: &curvebook_text::ExportTypography,
-) -> (Vec<String>, f64) {
-    let lines = primary_opt
-        .and_then(|primary| match &primary.archetype {
-            TableArchetype::Nested(nested) => nested_graph_unit_summary_for_sheet(graph, primary, nested),
-            _ => None,
-        })
-        .map(|caption| split_nested_unit_caption_lines(&caption, width_pt, typography))
-        .unwrap_or_default();
-    let extra_pt = if lines.is_empty() { 0.0 } else { nested_caption_reserved_bottom_pt(&lines) };
-    (lines, extra_pt)
 }
 
 fn extend_domain_with_nested_subordinates(
