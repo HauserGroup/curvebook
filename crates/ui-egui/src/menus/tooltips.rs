@@ -441,6 +441,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.analyze.open" => ("menu.analyze", "Analyze/Analyze"),
         "ui.editParams.open" => ("menu.analyze", "Analyze/Change Analysis Parameters"),
         "ui.result.copyMethodsReport" => ("menu.analyze", "Analyze/Copy Methods Report"),
+        "ui.result.copyAiBundle" => ("menu.analyze", "Analyze/Copy for AI"),
         "ui.result.inspectDiagnostics" => ("menu.analyze", "Analyze/Inspect Diagnostics"),
         "ui.result.appendClusterColumn" => ("menu.analyze", "Analyze/Append Cluster Column"),
         "ui.formatPoints.open" => ("menu.change", "Change/Format Selected Points"),
@@ -584,7 +585,9 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             let target_rs = doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).or_else(|| doc.result_sheets.first());
             target_rs.is_some_and(|rs| !rs.frozen && !rs.is_imported())
         }
-        "ui.result.copyMethodsReport" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => !doc.result_sheets.is_empty(),
+        "ui.result.copyMethodsReport" | "ui.result.copyAiBundle" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
+            !doc.result_sheets.is_empty()
+        }
         "ui.result.appendClusterColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(|rs| {
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))
                 && rs.analysis.source_sheet_id.as_ref().is_none_or(|src| !doc.is_sheet_frozen(src))
@@ -830,6 +833,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "analysis.exportJson"
         | "result.generateReport"
         | "ui.result.copyMethodsReport"
+        | "ui.result.copyAiBundle"
         | "ui.result.inspectDiagnostics"
         | "ui.export.resultsCsv.open" => {
             if doc.result_sheets.is_empty() {

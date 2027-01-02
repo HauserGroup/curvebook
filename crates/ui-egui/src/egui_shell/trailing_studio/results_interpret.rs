@@ -829,35 +829,35 @@ fn render_methods_tab(
         state.results.last_copied_methods = false;
     }
 
-    // Side-by-side dot-free `Copy` (primary), `Save`, and `Cite` actions (`R20.7`, `R20.15`, `R14.7`).
-    // Fits all three on one row when natural widths fit; wraps `Cite` onto a second row for longer
-    // translations (e.g., German/Russian) so none of the labels ellipsize in the 280 pt studio.
+    // Side-by-side dot-free `Copy` (primary) + `Copy for AI` (secondary) on row 1, and `Save` + `Cite`
+    // on row 2 (`R20.7`, `R20.15`, `R14.7`). Widths adapt to natural label measurements so none of the
+    // labels ellipsize in the 280 pt studio across all active locales.
     let copy_lbl = tr(locale, "results.methods_copy");
+    let copy_ai_lbl = tr(locale, "toolbar.copy_for_ai");
     let save_lbl = tr(locale, "results.methods_save");
     let cite_lbl = tr(locale, "results.methods_cite");
     let font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
     let measure = |text: &str| (ui.painter().layout_no_wrap(text.to_owned(), font.clone(), tokens.text_primary).size().x + 20.0).max(48.0);
-    let (nat_copy, nat_save, nat_cite) = (measure(copy_lbl), measure(save_lbl), measure(cite_lbl));
+    let (nat_copy, nat_ai, nat_save, nat_cite) = (measure(copy_lbl), measure(copy_ai_lbl), measure(save_lbl), measure(cite_lbl));
     let avail_w = ui.available_width().max(152.0);
-    let single_row = nat_copy + nat_save + nat_cite + 8.0 <= avail_w;
-    let (copy_w, save_w, cite_w) = if single_row {
-        let extra = ((avail_w - 8.0) - (nat_copy + nat_save + nat_cite)) / 3.0;
-        (nat_copy + extra, nat_save + extra, nat_cite + extra)
-    } else {
+    let pair_widths = |a: f32, b: f32| -> (bool, f32, f32) {
         let pair_w = (avail_w - 4.0).max(112.0);
-        let pair_sum = (nat_copy + nat_save).max(1.0);
-        let (cw, sw) = if pair_sum <= pair_w {
-            let extra = (pair_w - pair_sum) / 2.0;
-            (nat_copy + extra, nat_save + extra)
+        if a + b <= pair_w {
+            let extra = (pair_w - (a + b)) / 2.0;
+            (true, a + extra, b + extra)
         } else {
-            let scale = pair_w / pair_sum;
-            ((nat_copy * scale).max(48.0), (nat_save * scale).max(48.0))
-        };
-        (cw, sw, avail_w)
+            (false, avail_w, avail_w)
+        }
     };
+    let (row1_side_by_side, copy_w, ai_w) = pair_widths(nat_copy, nat_ai);
+    let (row2_side_by_side, save_w, cite_w) = pair_widths(nat_save, nat_cite);
+
+    let copy_ai_spec = StudioButtonSpec::new("inspector.copy_ai_bundle", copy_ai_lbl, tr(locale, "studio.tip.copy_ai_bundle"), ctx_in.enabled)
+        .with_command_id(Some("ui.result.copyAiBundle"));
     let cite_spec =
         StudioButtonSpec::new("inspector.cite_curvebook", cite_lbl, tr(locale, "menu.help.cite"), ctx_in.enabled).with_command_id(Some("app.cite"));
-    let mut cite_clicked = false;
+
+    let mut copy_ai_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if studio_sized_button(
@@ -883,6 +883,29 @@ fn render_methods_tab(
                 }),
             );
         }
+        if row1_side_by_side && studio_sized_button(ui, tokens, meta, ai_w, &copy_ai_spec) {
+            copy_ai_clicked = true;
+        }
+    });
+    if !row1_side_by_side {
+        ui.add_space(4.0);
+        if studio_sized_button(ui, tokens, meta, ai_w, &copy_ai_spec) {
+            copy_ai_clicked = true;
+        }
+    }
+    if copy_ai_clicked {
+        intents.push_ui(
+            "ui.result.copyAiBundle",
+            json!({
+                "result_sheet_id": rs.id.as_str(),
+            }),
+        );
+    }
+
+    ui.add_space(4.0);
+    let mut cite_clicked = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         if studio_sized_button(
             ui,
             tokens,
@@ -900,11 +923,11 @@ fn render_methods_tab(
                 }),
             );
         }
-        if single_row && studio_sized_button(ui, tokens, meta, cite_w, &cite_spec) {
+        if row2_side_by_side && studio_sized_button(ui, tokens, meta, cite_w, &cite_spec) {
             cite_clicked = true;
         }
     });
-    if !single_row {
+    if !row2_side_by_side {
         ui.add_space(4.0);
         if studio_sized_button(ui, tokens, meta, cite_w, &cite_spec) {
             cite_clicked = true;

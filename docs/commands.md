@@ -848,9 +848,9 @@ Registered commands: 154
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `File/Export/Methods Report`
-- **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.
-- **Beginner note:** Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.
-- **Parameters:** `figure_sheet_id` (string|null), `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
+- **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally appending pre-flight audit notices (`include_audit`) or saving to disk.
+- **Beginner note:** Creates a narrative methods paragraph or full analysis summary bundle (with optional pre-flight audit notices) describing the statistical test, sample sizes, and options used.
+- **Parameters:** `figure_sheet_id` (string|null), `format` (string|null), `include_audit` (boolean|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
 
 ### `stats.pvalueStack` — Multiple Testing p-Value Adjustment
 

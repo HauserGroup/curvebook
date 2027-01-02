@@ -9,6 +9,12 @@ Use CurveBook's local stdio MCP server (`curvebook-cli mcp --workdir <data-dir>`
 
 If `curvebook-cli` is not installed yet, follow the setup checklist at <https://curvebook.org/agents.md>.
 
+## Inspect a result in one call
+
+- **MCP:** call `run_command` with `command_id: "result.generateReport"` and `params: { "result_sheet_id": "<id>", "format": "markdown", "include_audit": true }` (or call `result_generate_report` when the `analysis` toolset is enabled).
+- **CLI:** run `curvebook-cli report <file> --sheet <id> --include-audit` (omit `--sheet` to summarize the first result sheet).
+- Returns a single-call Markdown summary of what ran, settings, sample sizes/exclusions, result tables, assumption checklist, and pre-flight audit notices.
+
 ## 1. Inspect and audit before mutating
 
 - Start every session with `inspect_project` (read-only) to see the active project, sheet IDs, schema version (current: `v19`), analyses, graphs, and variables. Use `detail: "compact"` or `include_cells: false` first to keep context small. Use `create_project` to start a blank project or reset the current session.
@@ -60,7 +66,7 @@ When running outside an MCP host (shell scripts, pipelines, CI):
 
 - Pass `--json` to get machine-readable output and structured error envelopes (`code`, `category`, `message`, `retryable`, `remediation`).
 - Pass `--workdir <dir>` to confine filesystem access.
-- Useful subcommands: `curvebook-cli info <file> --list-sheets --json`, `curvebook-cli audit <file> --format markdown`, `curvebook-cli convert <in> <out>`, `curvebook-cli export <in> <out>`, `curvebook-cli run <script>`, and `curvebook-cli batch <manifest>`.
+- Useful subcommands: `curvebook-cli info <file> --list-sheets --json`, `curvebook-cli audit <file> --format markdown`, `curvebook-cli report <file> --include-audit`, `curvebook-cli convert <in> <out>`, `curvebook-cli export <in> <out>`, `curvebook-cli run <script>`, and `curvebook-cli batch <manifest>`.
 - Exit codes: `0` success, `1` runtime/solver/IO error, `2` usage or `--workdir` policy error, `130` interrupted.
 
 ## References

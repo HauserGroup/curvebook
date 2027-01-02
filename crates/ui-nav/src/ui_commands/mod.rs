@@ -320,6 +320,16 @@ const UI_COMMANDS_PRIMARY: &[UiCommandSpec] = &[
         headless: HeadlessReach::Partial(&["result.generateReport"]),
     },
     UiCommandSpec {
+        id: "ui.result.copyAiBundle",
+        label: "Copy for AI",
+        shortcut: "",
+        params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\",\"skip_os_clipboard\":\"optional bool\"}",
+        summary: "Copy a self-contained Markdown analysis summary (executed method, settings, results, exclusions, and audit notices) to the clipboard.",
+        beginner: "Copies a structured Markdown bundle of the executed method, settings, results, exclusions, and audit notices ready to paste into an AI assistant or collaborator message.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::Engine(&["result.generateReport"]),
+    },
+    UiCommandSpec {
         id: "ui.result.inspectDiagnostics",
         label: "Inspect Diagnostics",
         shortcut: "",
@@ -631,7 +641,7 @@ const fn concat_ui_commands() -> [UiCommandSpec; ALL_UI_COMMANDS_LEN] {
     out
 }
 
-const ALL_UI_COMMANDS: [UiCommandSpec; ALL_UI_COMMANDS_LEN] = concat_ui_commands();
+static ALL_UI_COMMANDS: [UiCommandSpec; ALL_UI_COMMANDS_LEN] = concat_ui_commands();
 
 /// Every front-end command, in palette order.
-pub const UI_COMMANDS: &[UiCommandSpec] = &ALL_UI_COMMANDS;
+pub static UI_COMMANDS: &[UiCommandSpec] = &ALL_UI_COMMANDS;

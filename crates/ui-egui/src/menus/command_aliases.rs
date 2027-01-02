@@ -202,6 +202,10 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
         command_id: "ui.result.copyMethodsReport",
         aliases: &["methods report", "methods section", "manuscript text", "LaTeX", "Markdown", "reproducible methods"],
     },
+    CommandAliasSpec {
+        command_id: "ui.result.copyAiBundle",
+        aliases: &["copy for ai", "ai summary", "markdown bundle", "assistant summary", "analysis summary"],
+    },
     CommandAliasSpec { command_id: "result.generateReport", aliases: &["methods report", "export methods", "statistical summary"] },
     CommandAliasSpec { command_id: "ui.result.inspectDiagnostics", aliases: &["residuals", "Q-Q plot", "assumptions", "diagnostics", "normality"] },
     CommandAliasSpec { command_id: "ui.result.appendClusterColumn", aliases: &["k-means labels", "cluster assignment", "append clusters"] },

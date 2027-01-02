@@ -6,6 +6,12 @@ CurveBook's MCP server lets an MCP client, such as an AI assistant, run calculat
 
 For one-click Claude Desktop setup and example prompts, see [Using CurveBook with your AI assistant](../../mcp-for-beginners.md). The generated [MCP Tools & Surface Registry](../registry/mcp-tools.html) and [Engine Command Registry](../registry/commands.html) contain the complete tool schemas, annotations, prompts, and resources.
 
+## Inspect a result in one call {#inspect-result-one-call}
+
+- Call `run_command` with `{"command_id":"result.generateReport","params":{"result_sheet_id":"<id>","format":"markdown","include_audit":true}}`.
+- Or enable the `analysis` toolset and call `result_generate_report` directly with `{"result_sheet_id":"<id>","format":"markdown","include_audit":true}`.
+- Returns a single-call Markdown summary of what ran, settings, sample sizes/exclusions, result tables, assumption checklist, and pre-flight audit notices.
+
 ## Manual client setup {#manual-setup}
 
 To configure an MCP client manually, point it at `curvebook-cli mcp` with `--workdir` set to your data folder.

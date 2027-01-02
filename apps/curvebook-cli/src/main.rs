@@ -8,6 +8,7 @@ mod cmd_bench_perf;
 mod cmd_commands;
 mod cmd_convert;
 mod cmd_info;
+mod cmd_report;
 mod cmd_run_batch;
 mod cmd_thumbnail;
 mod error;
@@ -128,7 +129,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 println!("curvebook-cli {}", env!("CARGO_PKG_VERSION"));
                 Ok(())
             }
-            Some(sub @ ("info" | "audit" | "run" | "batch" | "convert" | "export" | "thumbnail" | "bench" | "perf" | "mcp"))
+            Some(sub @ ("info" | "audit" | "report" | "run" | "batch" | "convert" | "export" | "thumbnail" | "bench" | "perf" | "mcp"))
                 if wants_subcommand_help(tail) =>
             {
                 if let Some(help) = cli_catalog::format_subcommand_help(sub) {
@@ -140,6 +141,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             }
             Some("info") => cmd_info::run_info(tail),
             Some("audit") => cmd_audit::run_audit(tail),
+            Some("report") => cmd_report::run_report(tail),
             Some("commands") => cmd_commands::run_commands(tail),
             Some("run") => cmd_run_batch::run_script(tail),
             Some("batch") => cmd_run_batch::run_batch(tail),

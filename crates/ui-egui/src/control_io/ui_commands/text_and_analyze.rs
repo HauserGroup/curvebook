@@ -51,6 +51,42 @@ pub(super) fn dispatch_ui_result_copy_methods_report(app: &mut UiApp, params: &V
     }))
 }
 
+pub(super) fn dispatch_ui_result_copy_ai_bundle(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let rs_id = resolve_target_result_sheet_id(app.document(), params)?;
+    let skip_os_clipboard = opt_bool_param(params, &["skip_os_clipboard"])? == Some(true);
+    let outcome = app.execute_command(
+        "result.generateReport",
+        json!({
+            "result_sheet_id": rs_id.as_str(),
+            "format": "markdown",
+            "scope": "full",
+            "include_audit": true,
+        }),
+    )?;
+    let report = outcome.payload.get("report").and_then(Value::as_str).unwrap_or_default().to_owned();
+
+    let clipboard_status = if skip_os_clipboard {
+        Value::Null
+    } else {
+        let status = app.write_clipboard_text(&report).map_err(|err| ControlCallError::from(format!("clipboard write failed: {err}")))?;
+        serde_json::to_value(status).map_err(|err| ControlCallError::from(format!("failed to serialize clipboard status: {err}")))?
+    };
+    let notice_msg = app.tr("notice.copied_ai_bundle").to_owned();
+    app.canvas_dialogs.publish_notice(
+        crate::dialogs_canvas::NoticeSeverity::Info,
+        notice_msg,
+        None,
+        Some(crate::dialogs_canvas::NoticeKey::Operation(String::from("result.copy_ai_bundle"))),
+    );
+    Ok(json!({
+        "sheet_id": rs_id.as_str(),
+        "format": "markdown",
+        "scope": "full",
+        "include_audit": true,
+        "report": report,
+        "clipboard_status": clipboard_status,
+    }))
+}
 pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, ControlCallError> {
     let requested_tab = opt_non_empty_str_param(params, &["tab_id"]).map_err(|m| bad_input_pointer_err("/tab_id", m))?;
     let requested_tab_index = opt_usize_param(params, &["tab_index"]).map_err(|m| bad_input_pointer_err("/tab_index", m))?;

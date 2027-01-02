@@ -71,6 +71,9 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<(Option<&'st
             Some(&["result_sheet_id", "sheet_id", "sheetId", "format", "scope", "skip_os_clipboard"]),
             text_and_analyze::dispatch_ui_result_copy_methods_report,
         )),
+        "ui.result.copyAiBundle" => {
+            Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "skip_os_clipboard"]), text_and_analyze::dispatch_ui_result_copy_ai_bundle))
+        }
         "ui.result.inspectDiagnostics" => {
             Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "tab_id", "tab_index", "preserve_tab"]), |app, p| {
                 text_and_analyze::dispatch_ui_result_inspect_diagnostics(app, p, false)
