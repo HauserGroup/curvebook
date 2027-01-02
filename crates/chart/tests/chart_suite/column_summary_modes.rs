@@ -543,25 +543,17 @@ fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
         joined_cld.contains("sharing a letter") || joined_cld.contains("not significantly different"),
         "unexpected CLD caption lines: {joined_cld:?}"
     );
-    let nested_text = sc
-        .primitives
-        .iter()
-        .find_map(|p| match p {
-            ScenePrimitive::Text(t) if t.rich.plain_text().contains("mice/group") => Some(t),
-            _ => None,
-        })
-        .expect("nested unit caption primitive missing");
+    assert!(
+        !sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("mice/group"))),
+        "nested unit-count footnote must not be rendered onto the plot canvas (VP8.4)"
+    );
+    let caption = curvebook_chart::FigureCaptionFacts::resolve(&gs, &sc, &doc).render_english();
+    assert!(caption.contains("mice/group"), "separate figure caption must retain nested unit summary: {caption}");
 
     assert!(
         cld_lines.iter().all(|t| t.font_size_pt >= 5.0 && t.font_size_pt < 6.5),
         "long CLD caption on narrow 160pt canvas must stay in [5.0, 6.5) pt, got {:?}",
         cld_lines.iter().map(|t| t.font_size_pt).collect::<Vec<_>>()
-    );
-    assert!(
-        cld_lines.iter().all(|t| (t.anchor_pt.y - nested_text.anchor_pt.y).abs() >= 8.0),
-        "CLD caption y={:?} and nested caption y={} overlap on bottom margin",
-        cld_lines.iter().map(|t| t.anchor_pt.y).collect::<Vec<_>>(),
-        nested_text.anchor_pt.y
     );
 }
 

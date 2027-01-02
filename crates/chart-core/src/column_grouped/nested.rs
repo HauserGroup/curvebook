@@ -6,11 +6,10 @@ use curvebook_doc::{
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{MarkerStyle, Rgba8};
-use curvebook_text::{ExportTypography, RichText};
 
 use super::{CategorySlotItem, ExtractedKind, RawObs, category_axis, resolve_series_style};
 use crate::scales::dispersion::small_n_not_drawn;
-use crate::scene::{ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor};
+use crate::scene::{ChartScene, ChartWarning, PointPt, ScenePrimitive, SourceCellId};
 
 /// Minimum number of experimental (biological) units required to draw a unit-level
 /// box-and-whisker or violin distribution on a nested table (`R24.8`, `SP2.3`, `SP3.6`).
@@ -20,11 +19,6 @@ pub(crate) const NESTED_DISTRIBUTION_MIN_UNITS: usize = 5;
 pub(crate) fn nested_group_active_unit_count(group: &NestedGroupColumn) -> usize {
     group.active_unit_count()
 }
-
-/// Vertical bottom margin (in pt) reserved for one generated nested unit-count caption line.
-pub(super) const NESTED_CAPTION_EXTRA_BOTTOM_PT: f64 = 14.0;
-/// Line spacing (in pt) between wrapped nested caption lines.
-const NESTED_CAPTION_LINE_STEP_PT: f64 = 8.5;
 
 pub(super) const fn is_inferential_error_bar(metric: ErrorBarMetric) -> bool {
     matches!(metric, ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95)
@@ -628,70 +622,4 @@ pub fn nested_graph_unit_summary_for_sheet(graph: &GraphSheet, sheet: &curvebook
         }
     };
     Some(format!("{base}; {scope_note}"))
-}
-
-/// Split a nested bottom caption into multiple lines along `; ` clause boundaries so the
-/// scope/observation disclosure fits cleanly within standard journal figure widths at >= 5 pt.
-pub(super) fn split_nested_unit_caption_lines(caption: &str, canvas_width_pt: f64, typography: &ExportTypography) -> Vec<String> {
-    let max_width_pt = (canvas_width_pt - 12.0).max(40.0);
-    let fits_5pt = |s: &str| curvebook_text::measure_text_pt_with_typography(&RichText::plain(s), 5.0, typography, None).width_pt <= max_width_pt;
-    if fits_5pt(caption) {
-        return vec![caption.to_owned()];
-    }
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for clause in caption.split("; ").map(str::trim).filter(|c| !c.is_empty()) {
-        if current.is_empty() {
-            current.push_str(clause);
-            continue;
-        }
-        let candidate = format!("{current}; {clause}");
-        if fits_5pt(&candidate) {
-            current = candidate;
-        } else {
-            lines.push(current);
-            current = clause.to_owned();
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() { vec![caption.to_owned()] } else { lines }
-}
-
-/// Vertical bottom margin (in pt) reserved for `lines` of nested unit-count caption text.
-pub(super) fn nested_caption_reserved_bottom_pt(lines: &[String]) -> f64 {
-    if lines.len() > 1 {
-        NESTED_CAPTION_EXTRA_BOTTOM_PT + NESTED_CAPTION_LINE_STEP_PT * ((lines.len() - 1) as f64)
-    } else {
-        NESTED_CAPTION_EXTRA_BOTTOM_PT
-    }
-}
-
-/// Render the generated nested unit-count caption centered along the bottom margin of `scene`,
-/// wrapping scope disclosures onto a second line when needed and scaling font size cleanly on
-/// narrow canvases so it never clips outside canvas bounds.
-pub(super) fn render_nested_unit_caption(scene: &mut ChartScene, lines: &[String], bottom_offset_pt: f64, typography: &ExportTypography) {
-    if lines.is_empty() {
-        return;
-    }
-    let font_size_pt = lines
-        .iter()
-        .map(|line| super::brackets_cld::fit_bottom_caption_font_size_pt(&RichText::plain(line), 7.0, scene.width_pt, typography))
-        .fold(7.0_f64, f64::min);
-    let x = 0.5 * scene.width_pt;
-    let bottom_y = (scene.height_pt - 5.0 - bottom_offset_pt.max(0.0)).max(scene.plot_rect_pt.bottom() + 9.0);
-    let line_step = (font_size_pt * 1.25).max(6.0);
-    let last_idx = lines.len().saturating_sub(1);
-    for (idx, line) in lines.iter().enumerate() {
-        let y = bottom_y - ((last_idx - idx) as f64) * line_step;
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(line),
-            anchor_pt: PointPt { x, y },
-            anchor: TextAnchor::Middle,
-            font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::rgba(0x4B, 0x55, 0x63, 0xFF),
-        }));
-    }
 }

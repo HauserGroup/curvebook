@@ -1,6 +1,9 @@
 //! Tests for generated nested-graph unit-count captions and summary lines (`R33.7`, `SP2.3`).
 
-use curvebook_chart::{compile_graph, nested_graph_unit_summary, pluralize_nested_noun, preflight_check_scene};
+use curvebook_chart::{
+    FigureCaptionFacts, FigureDescription, compile_graph, nested_graph_unit_summary, nested_graph_unit_summary_for_sheet, pluralize_nested_noun,
+    preflight_check_scene,
+};
 use curvebook_doc::{
     Cell, DataSheet, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject, NestedTable, ProjectDocument,
     ReplicateOverlayStyle, SheetId, SummaryMeasure, TableArchetype,
@@ -26,7 +29,7 @@ fn build_mice_wells_nested_table() -> TestResult<NestedTable> {
 }
 
 #[test]
-fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
+fn nested_graph_keeps_unit_count_and_summary_in_caption_not_on_canvas() -> TestResult {
     let nested = build_mice_wells_nested_table()?;
     let mut doc = ProjectDocument::default();
     let ds = DataSheet::new(SheetId::new("ds-nested-cap"), "MiceWells", TableArchetype::Nested(nested.clone()))?;
@@ -51,11 +54,12 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
     }
 
     let expected = "n = 4 mice/group (from wells); points are unit means; bars show 95% CI of unit means";
-    let expected_scene_head =
+    let expected_for_sheet_head =
         "n = 4 mice/group (from wells); large points are unit means; small points are individual observations; bars show 95% CI of unit means";
     let scope_note = "grouping only (independent unit not declared); 24 observations";
-    let expected_scene = format!("{expected_scene_head}; {scope_note}");
+    let expected_for_sheet = format!("{expected_for_sheet_head}; {scope_note}");
     assert_eq!(nested_graph_unit_summary(&gs, &nested).as_deref(), Some(expected));
+    assert_eq!(nested_graph_unit_summary_for_sheet(&gs, &ds, &nested).as_deref(), Some(expected_for_sheet.as_str()));
 
     let scene = compile_graph(&gs, &doc)?;
     assert!(all_points_finite(&scene));
@@ -67,18 +71,20 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
             _ => None,
         })
         .collect();
-    let has_full_single = texts.iter().any(|t| t == &expected_scene);
-    let has_wrapped_pair = texts.iter().any(|t| t == expected_scene_head) && texts.iter().any(|t| t == scope_note);
-    let has_wrapped_clauses = expected_scene.split("; ").all(|clause| texts.iter().any(|t| t.contains(clause)));
     assert!(
-        has_full_single || has_wrapped_pair || has_wrapped_clauses,
-        "expected nested unit caption `{expected_scene}` (single or wrapped) in scene texts: {texts:?}"
+        texts.iter().all(|t| !t.contains("n = 4 mice") && !t.contains("unit means") && !t.contains("grouping only")),
+        "nested unit-count footnote must not be rendered onto the plot canvas (VP8.4), got texts: {texts:?}"
     );
+
+    let caption = FigureCaptionFacts::resolve(&gs, &scene, &doc).render_english();
+    assert!(caption.contains(&expected_for_sheet), "separate figure caption must retain full nested summary: {caption}");
+    let description = FigureDescription::from_graph(&gs, &scene, &doc);
+    assert!(description.caption.contains(&expected_for_sheet), "accessible description must retain full nested summary: {}", description.caption);
 
     let issues = preflight_check_scene(&scene);
     assert!(
         issues.iter().all(|i| !i.message.contains("out of bounds") && !i.message.contains("outside")),
-        "nested caption must stay within scene bounds: {issues:?}"
+        "nested scene must stay within bounds: {issues:?}"
     );
     Ok(())
 }
