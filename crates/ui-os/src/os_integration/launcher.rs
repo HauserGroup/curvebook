@@ -8,8 +8,420 @@ pub const GITHUB_FEEDBACK_URL: &str = "https://github.com/HauserGroup/curvebook/
 /// Canonical CurveBook GitHub issues index URL opened from the Help dialog.
 pub const GITHUB_ISSUES_URL: &str = "https://github.com/HauserGroup/curvebook/issues";
 
+/// Canonical CurveBook online user manual base URL for allowlisted topic deep-links.
+pub const MANUAL_BASE_URL: &str = "https://curvebook.org/manual/latest/";
+
 /// Canonical CurveBook online user manual URL opened from the Help dialog.
 pub const MANUAL_WEBSITE_URL: &str = "https://curvebook.org/manual/latest/index.html";
+
+/// Compile-time metadata for an allowlisted CurveBook online manual deep-link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManualTopicSpec {
+    /// Typed topic identifier.
+    pub topic: ManualTopic,
+    /// Full allowlisted HTTPS URL (`https://curvebook.org/manual/latest/<page>.html#<anchor>`).
+    pub url: &'static str,
+    /// Published HTML page path relative to `manual/latest/` (e.g. `"analyses/column.html"`).
+    pub page_rel_html: &'static str,
+    /// Heading/section HTML `id` anchor on `page_rel_html` (without leading `#`).
+    pub anchor: &'static str,
+    /// Source repository Markdown path under `docs/reference/`.
+    pub source_doc: &'static str,
+}
+
+macro_rules! define_manual_topics {
+    (
+        $(
+            $(#[$meta:meta])*
+            $variant:ident => {
+                page_rel_html: $page_rel_html:literal,
+                anchor: $anchor:literal,
+                source_doc: $source_doc:literal,
+            }
+        ),* $(,)?
+    ) => {
+        /// Compile-time allowlisted online manual deep-link topics for in-app statistical
+        /// definitions, Method Reference cards, and results interpretation links.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ManualTopic {
+            $(
+                $(#[$meta])*
+                $variant,
+            )*
+        }
+
+        /// Exhaustive compile-time table of allowlisted CurveBook online manual deep-links.
+        ///
+        /// Verified fail-closed by `cargo xtask docs-site --check` so every page and `#anchor`
+        /// resolves to a real published heading under `docs/reference/`.
+        pub const MANUAL_TOPIC_URLS: &[ManualTopicSpec] = &[
+            $(
+                ManualTopicSpec {
+                    topic: ManualTopic::$variant,
+                    url: concat!("https://curvebook.org/manual/latest/", $page_rel_html, "#", $anchor),
+                    page_rel_html: $page_rel_html,
+                    anchor: $anchor,
+                    source_doc: $source_doc,
+                },
+            )*
+        ];
+
+        impl ManualTopic {
+            /// Return the exact allowlisted HTTPS deep-link URL for this manual topic.
+            #[must_use]
+            pub const fn url(self) -> &'static str {
+                match self {
+                    $(
+                        Self::$variant => concat!("https://curvebook.org/manual/latest/", $page_rel_html, "#", $anchor),
+                    )*
+                }
+            }
+
+            /// Return the full [`ManualTopicSpec`] entry for this manual topic.
+            #[must_use]
+            pub const fn spec(self) -> ManualTopicSpec {
+                match self {
+                    $(
+                        Self::$variant => ManualTopicSpec {
+                            topic: Self::$variant,
+                            url: concat!("https://curvebook.org/manual/latest/", $page_rel_html, "#", $anchor),
+                            page_rel_html: $page_rel_html,
+                            anchor: $anchor,
+                            source_doc: $source_doc,
+                        },
+                    )*
+                }
+            }
+        }
+    };
+}
+
+define_manual_topics! {
+    /// Multiple-comparison procedures (Tukey, Dunnett, Holm–Šídák, BH/BY/BKY FDR, etc.).
+    MultipleComparisons => {
+        page_rel_html: "analyses.html",
+        anchor: "multiple-comparisons",
+        source_doc: "docs/reference/analyses.md",
+    },
+    /// Two-group and one-sample comparisons (Welch, Student, Mann–Whitney, Wilcoxon, TOST, BF, Bootstrap).
+    TwoGroupComparison => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-two-group-comparison",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// One-way ANOVA and nonparametric equivalents (Welch, Ordinary, RM, Kruskal–Wallis, Friedman).
+    OneWayAnova => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-one-way-anova",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// Nested t-test and nested one-way ANOVA (REML / Kenward–Roger).
+    NestedComparison => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-nested-comparison",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// Bland–Altman method comparison.
+    BlandAltman => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-bland-altman",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// ROC curve analysis (DeLong AUC, Youden cutoff).
+    RocCurve => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-roc-curve",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// Levene / Brown–Forsythe variance homogeneity test.
+    LeveneTest => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-levene-test",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// Analyze a stack of P values (FDR / FWER adjustment).
+    PValueStack => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-p-value-stack",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// Statistical power and sample size.
+    PowerAnalysis => {
+        page_rel_html: "analyses/column.html",
+        anchor: "analysis-power-analysis",
+        source_doc: "docs/reference/analyses/column.md",
+    },
+    /// Two-way, three-way, and multifactor ANOVA / REML.
+    FactorialAnova => {
+        page_rel_html: "analyses/grouped.html",
+        anchor: "analysis-factorial-anova",
+        source_doc: "docs/reference/analyses/grouped.md",
+    },
+    /// Multiple row-wise t-tests and nonparametric tests.
+    MultipleRowTTests => {
+        page_rel_html: "analyses/grouped.html",
+        anchor: "analysis-multiple-row-t-tests",
+        source_doc: "docs/reference/analyses/grouped.md",
+    },
+    /// Survival analysis (Kaplan–Meier, log-rank, Cox PH, RMST).
+    Survival => {
+        page_rel_html: "analyses/survival.html",
+        anchor: "analysis-survival",
+        source_doc: "docs/reference/analyses/survival.md",
+    },
+    /// Competing-risks cumulative incidence (Aalen–Johansen & Gray's test).
+    CompetingRisks => {
+        page_rel_html: "analyses/survival.html",
+        anchor: "analysis-competing-risks",
+        source_doc: "docs/reference/analyses/survival.md",
+    },
+    /// Contingency tables, proportions, odds/risk ratios, and rater agreement.
+    Contingency => {
+        page_rel_html: "analyses/contingency.html",
+        anchor: "analysis-contingency",
+        source_doc: "docs/reference/analyses/contingency.md",
+    },
+    /// Stratified 2x2xK Cochran–Mantel–Haenszel test.
+    CochranMantelHaenszel => {
+        page_rel_html: "analyses/contingency.html",
+        anchor: "analysis-cochran-mantel-haenszel",
+        source_doc: "docs/reference/analyses/contingency.md",
+    },
+    /// Simple and Deming linear regression.
+    LinearRegression => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-linear-regression",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Nonlinear regression and custom equations.
+    NonlinearRegression => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-nonlinear-regression",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Simple logistic regression.
+    SimpleLogisticRegression => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-simple-logistic-regression",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Passing–Bablok regression.
+    PassingBablok => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-passing-bablok",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Fit spline / LOWESS curve.
+    FitSplineLowess => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-fit-spline-lowess",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Area under the curve (AUC).
+    AreaUnderCurve => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-area-under-curve",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Curve calculus (differentiate, integrate, smooth).
+    CurveCalculus => {
+        page_rel_html: "analyses/xy-regression.html",
+        anchor: "analysis-curve-calculus",
+        source_doc: "docs/reference/analyses/xy-regression.md",
+    },
+    /// Generalized linear models (linear, logistic, Poisson, Negative Binomial).
+    GeneralizedLinearModel => {
+        page_rel_html: "analyses/multivariate.html",
+        anchor: "analysis-generalized-linear-model",
+        source_doc: "docs/reference/analyses/multivariate.md",
+    },
+    /// Multivariate analysis (PCA, PCR, correlation, clustering, MICE).
+    Multivariate => {
+        page_rel_html: "analyses/multivariate.html",
+        anchor: "analysis-multivariate",
+        source_doc: "docs/reference/analyses/multivariate.md",
+    },
+    /// Analysis of covariance (ANCOVA).
+    Ancova => {
+        page_rel_html: "analyses/multivariate.html",
+        anchor: "analysis-ancova",
+        source_doc: "docs/reference/analyses/multivariate.md",
+    },
+    /// One-way MANOVA.
+    Manova => {
+        page_rel_html: "analyses/multivariate.html",
+        anchor: "analysis-manova",
+        source_doc: "docs/reference/analyses/multivariate.md",
+    },
+    /// Column descriptive statistics, normality, and one-sample tests.
+    DescriptiveStats => {
+        page_rel_html: "analyses/descriptive.html",
+        anchor: "analysis-descriptive-stats",
+        source_doc: "docs/reference/analyses/descriptive.md",
+    },
+    /// Outlier detection (Grubbs and ROUT).
+    OutlierDetection => {
+        page_rel_html: "analyses/descriptive.html",
+        anchor: "analysis-outlier-detection",
+        source_doc: "docs/reference/analyses/descriptive.md",
+    },
+    /// Frequency distribution.
+    FrequencyDistribution => {
+        page_rel_html: "analyses/descriptive.html",
+        anchor: "analysis-frequency-distribution",
+        source_doc: "docs/reference/analyses/descriptive.md",
+    },
+    /// Data transforms, reshaping, and simulation.
+    Transforms => {
+        page_rel_html: "analyses/transforms.html",
+        anchor: "analysis-transform",
+        source_doc: "docs/reference/analyses/transforms.md",
+    },
+    /// Row statistics (replicate summaries).
+    RowStatistics => {
+        page_rel_html: "analyses/transforms.html",
+        anchor: "analysis-row-statistics",
+        source_doc: "docs/reference/analyses/transforms.md",
+    },
+    /// Fraction of total (Wilson / Clopper–Pearson proportion CIs).
+    FractionOfTotal => {
+        page_rel_html: "analyses/transforms.html",
+        anchor: "analysis-fraction-of-total",
+        source_doc: "docs/reference/analyses/transforms.md",
+    },
+    /// Monte Carlo simulation.
+    MonteCarloSimulation => {
+        page_rel_html: "analyses/transforms.html",
+        anchor: "analysis-monte-carlo-simulation",
+        source_doc: "docs/reference/analyses/transforms.md",
+    },
+    /// Curve fitting methods and estimation objectives (LS, Poisson deviance, Robust Cauchy, ROUT).
+    FittingMethods => {
+        page_rel_html: "fitting.html",
+        anchor: "fitting-methods",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Curve fitting weighting schemes and replicate summary moments.
+    FittingWeighting => {
+        page_rel_html: "fitting.html",
+        anchor: "weighting-and-moments",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Curve fitting parameter scopes, bounds, and dynamic hooks.
+    FittingParameterScopes => {
+        page_rel_html: "fitting.html",
+        anchor: "parameter-scopes",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Curve fitting parameter uncertainty, profile-likelihood CIs, Hougaard skewness, and diagnostics.
+    FittingUncertainty => {
+        page_rel_html: "fitting.html",
+        anchor: "uncertainty-and-diagnostics",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Nonlinear model comparison (Extra sum-of-squares F, AICc, LRT) and interpolation.
+    FittingModelComparison => {
+        page_rel_html: "fitting.html",
+        anchor: "comparison-and-interpolation",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Custom equation DSL and first-order ODE models.
+    FittingCustomDsl => {
+        page_rel_html: "fitting.html",
+        anchor: "custom-dsl-and-ode",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Solver and fitting defaults.
+    FittingDefaults => {
+        page_rel_html: "fitting.html",
+        anchor: "fitting-defaults",
+        source_doc: "docs/reference/fitting.md",
+    },
+    /// Why CurveBook avoids a default P < 0.05 dichotomy.
+    InterpretingNoDichotomy => {
+        page_rel_html: "interpreting-results.html",
+        anchor: "why-no-default-dichotomy",
+        source_doc: "docs/reference/interpreting-results.md",
+    },
+    /// Interpreting effect sizes and confidence/compatibility intervals.
+    InterpretingEffectSizeAndCi => {
+        page_rel_html: "interpreting-results.html",
+        anchor: "effect-size-and-ci",
+        source_doc: "docs/reference/interpreting-results.md",
+    },
+    /// Reading exact P values and Shannon S-values (bits of surprisal).
+    InterpretingPValuesAndSValues => {
+        page_rel_html: "interpreting-results.html",
+        anchor: "p-values-and-s-values",
+        source_doc: "docs/reference/interpreting-results.md",
+    },
+    /// Reading raw P, adjusted P, and FDR q values.
+    InterpretingMultiplicityPAndQ => {
+        page_rel_html: "interpreting-results.html",
+        anchor: "multiplicity-p-and-q",
+        source_doc: "docs/reference/interpreting-results.md",
+    },
+    /// Why CurveBook defaults to Welch's tests for unpaired comparisons.
+    DefaultsWelch => {
+        page_rel_html: "defaults.html",
+        anchor: "welch-unpaired",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Follow-up families and multiplicity control defaults.
+    DefaultsMultiplicity => {
+        page_rel_html: "defaults.html",
+        anchor: "multiplicity",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Repeated-measures ANOVA Greenhouse–Geisser sphericity correction default.
+    DefaultsGreenhouseGeisser => {
+        page_rel_html: "defaults.html",
+        anchor: "greenhouse-geisser",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Mixed-effects and nested models: REML and Kenward–Roger defaults.
+    DefaultsRemlKenwardRoger => {
+        page_rel_html: "defaults.html",
+        anchor: "reml-kenward-roger",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Nonlinear curve fits: profile-likelihood confidence intervals default.
+    DefaultsProfileLikelihood => {
+        page_rel_html: "defaults.html",
+        anchor: "profile-likelihood",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Focused Descriptive Statistics without a normality gate.
+    DefaultsDescriptive => {
+        page_rel_html: "defaults.html",
+        anchor: "descriptive-defaults",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Numeric P values, S-values, and 95% confidence defaults.
+    DefaultsPValuesAndConfidence => {
+        page_rel_html: "defaults.html",
+        anchor: "p-values-and-confidence",
+        source_doc: "docs/reference/defaults.md",
+    },
+    /// Glossary terms A–C.
+    GlossaryAC => {
+        page_rel_html: "glossary.html",
+        anchor: "glossary-a-c",
+        source_doc: "docs/reference/glossary.md",
+    },
+    /// Glossary terms D–L.
+    GlossaryDL => {
+        page_rel_html: "glossary.html",
+        anchor: "glossary-d-l",
+        source_doc: "docs/reference/glossary.md",
+    },
+    /// Glossary terms M–Z.
+    GlossaryMZ => {
+        page_rel_html: "glossary.html",
+        anchor: "glossary-m-z",
+        source_doc: "docs/reference/glossary.md",
+    },
+}
 
 /// Canonical CurveBook releases page URL opened from the About and Help dialogs.
 pub const RELEASES_WEBSITE_URL: &str = "https://curvebook.org/releases.html";
@@ -32,7 +444,8 @@ pub fn validate_github_issue_url(url: &str) -> Result<(), String> {
 }
 
 /// Validate that `url` exactly matches an allowlisted CurveBook external URL (`GITHUB_FEEDBACK_URL`,
-/// [`CURVEBOOK_CITATION`]'s repository URL, or its minted concept DOI URL when configured).
+/// [`MANUAL_TOPIC_URLS`], [`CURVEBOOK_CITATION`]'s repository URL, or its minted concept DOI URL
+/// when configured).
 ///
 /// # Errors
 /// Returns a descriptive error string when `url` is not in the compile-time exact-match allowlist.
@@ -48,6 +461,7 @@ pub(crate) fn validate_external_url_with_doi(url: &str, concept_doi: Option<&str
         || url == CURVEBOOK_CITATION.repository_url
         || url == HELP_MAILTO_URL
         || url == WINDOWS_DEFAULT_APPS_URL
+        || MANUAL_TOPIC_URLS.iter().any(|entry| entry.url == url)
     {
         return Ok(());
     }

@@ -58,7 +58,8 @@ fn verify_generated_pages(root: &Path, out_dir: &Path, site: &GeneratedSite) -> 
     }
     html_audit::check_unique_titles_and_descriptions(&facts)?;
     html_audit::check_page_map_links_and_fragments(root, out_dir, site.meta.is_release_snapshot, &facts)?;
-    coverage::check_registry_coverage(root, &facts, site)
+    coverage::check_registry_coverage(root, &facts, site)?;
+    html_audit::check_allowlisted_manual_topic_urls(&facts)
 }
 
 fn verify_workspace_and_manual(

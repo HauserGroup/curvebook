@@ -308,7 +308,12 @@ impl UiApp {
         )
     }
 
-    fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, UiError> {
+    /// Open any exact-match allowlisted CurveBook external URL (including [`ManualTopic`](crate::ManualTopic)
+    /// deep-links) via the configured [`PlatformUrlOpener`], respecting `human_path_only` and test stubs.
+    ///
+    /// # Errors
+    /// Returns [`UiError`] if `url` fails allowlist validation or the configured opener returns an error.
+    pub fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, UiError> {
         let fallback = format!("Could not open browser. Visit {url}");
         self.open_allowlisted_url_with_fallback(url, &fallback)
     }

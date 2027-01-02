@@ -24,6 +24,10 @@ use super::helpers::{render_dataset_checklist, resolve_source_data_sheet};
 use super::linear_regression::{
     NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
 };
+use super::term_glossary::{
+    cluster_distance_definition, cluster_linkage_definition, correlation_method_definition, kmeans_algorithm_definition, pca_matrix_definition,
+    pca_parallel_analysis_definition,
+};
 
 /// Enablement for auto-graph checkboxes that `commit_intents` honors on existing results only
 /// when no linked graph of `kind` already points to `ep.result_sheet_id`.
@@ -132,8 +136,8 @@ fn render_pca_design_controls(
     );
     if let Some(std_flag) = form.radio_grid(
         [
-            RadioItem::new("edit.pca.corr", "Standardize variables (Correlation matrix)", true),
-            RadioItem::new("edit.pca.cov", "Center only (Covariance matrix)", false),
+            RadioItem::new("edit.pca.corr", "Standardize variables (Correlation matrix)", true).with_definition(pca_matrix_definition(locale, true)),
+            RadioItem::new("edit.pca.cov", "Center only (Covariance matrix)", false).with_definition(pca_matrix_definition(locale, false)),
         ],
         |&val| standardize == val,
     ) {
@@ -146,7 +150,8 @@ fn render_pca_design_controls(
     let auto_graph_en = linked_graph_create_enablement(doc, ep, GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot));
     form.check_list(
         [
-            CheckItem::new("edit.pca.parallel", "Horn's Monte Carlo parallel analysis", parallel_analysis_seed.is_some(), true),
+            CheckItem::new("edit.pca.parallel", "Horn's Monte Carlo parallel analysis", parallel_analysis_seed.is_some(), true)
+                .with_definition(pca_parallel_analysis_definition(locale)),
             CheckItem::new("edit.pca.biplot", tr(locale, "pca.generate_biplot"), ep.mv_corr.pca_biplot, false).with_enablement(auto_graph_en),
         ],
         |is_parallel| {
@@ -432,10 +437,14 @@ fn render_clustering_design_controls(
         "Select how pairwise sample dissimilarity and inter-cluster merging distances are computed.",
     );
     if let Some(d) = form.segmented_row([
-        SegmentItem::new("edit.cluster.dist.euclidean", "Euclidean", ClusterDistance::Euclidean, *distance == ClusterDistance::Euclidean),
-        SegmentItem::new("edit.cluster.dist.manhattan", "Manhattan", ClusterDistance::Manhattan, *distance == ClusterDistance::Manhattan),
-        SegmentItem::new("edit.cluster.dist.pearson", "Pearson (1-r)", ClusterDistance::Pearson, *distance == ClusterDistance::Pearson),
-        SegmentItem::new("edit.cluster.dist.cosine", "Cosine", ClusterDistance::Cosine, *distance == ClusterDistance::Cosine),
+        SegmentItem::new("edit.cluster.dist.euclidean", "Euclidean", ClusterDistance::Euclidean, *distance == ClusterDistance::Euclidean)
+            .with_definition(cluster_distance_definition(locale, ClusterDistance::Euclidean)),
+        SegmentItem::new("edit.cluster.dist.manhattan", "Manhattan", ClusterDistance::Manhattan, *distance == ClusterDistance::Manhattan)
+            .with_definition(cluster_distance_definition(locale, ClusterDistance::Manhattan)),
+        SegmentItem::new("edit.cluster.dist.pearson", "Pearson (1-r)", ClusterDistance::Pearson, *distance == ClusterDistance::Pearson)
+            .with_definition(cluster_distance_definition(locale, ClusterDistance::Pearson)),
+        SegmentItem::new("edit.cluster.dist.cosine", "Cosine", ClusterDistance::Cosine, *distance == ClusterDistance::Cosine)
+            .with_definition(cluster_distance_definition(locale, ClusterDistance::Cosine)),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::Multivariate(MultivariateSpec::Clustering { distance: dm, .. }) = kind {
@@ -445,13 +454,20 @@ fn render_clustering_design_controls(
     }
     if let Some(l) = form.radio_grid(
         [
-            RadioItem::new("edit.cluster.link.ward", "Ward", ClusterLinkage::Ward),
-            RadioItem::new("edit.cluster.link.complete", "Complete", ClusterLinkage::Complete),
-            RadioItem::new("edit.cluster.link.single", "Single", ClusterLinkage::Single),
-            RadioItem::new("edit.cluster.link.upgma", "UPGMA", ClusterLinkage::Upgma),
-            RadioItem::new("edit.cluster.link.wpgma", "WPGMA", ClusterLinkage::Wpgma),
-            RadioItem::new("edit.cluster.link.centroid", "Centroid", ClusterLinkage::Centroid),
-            RadioItem::new("edit.cluster.link.median", "Median", ClusterLinkage::Median),
+            RadioItem::new("edit.cluster.link.ward", "Ward", ClusterLinkage::Ward)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Ward)),
+            RadioItem::new("edit.cluster.link.complete", "Complete", ClusterLinkage::Complete)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Complete)),
+            RadioItem::new("edit.cluster.link.single", "Single", ClusterLinkage::Single)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Single)),
+            RadioItem::new("edit.cluster.link.upgma", "UPGMA", ClusterLinkage::Upgma)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Upgma)),
+            RadioItem::new("edit.cluster.link.wpgma", "WPGMA", ClusterLinkage::Wpgma)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Wpgma)),
+            RadioItem::new("edit.cluster.link.centroid", "Centroid", ClusterLinkage::Centroid)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Centroid)),
+            RadioItem::new("edit.cluster.link.median", "Median", ClusterLinkage::Median)
+                .with_definition(cluster_linkage_definition(locale, ClusterLinkage::Median)),
         ],
         |&val| *linkage == val,
     ) {
@@ -600,19 +616,22 @@ fn render_clustering_design_controls(
                     tr(locale, "stat_params.cluster.alg.lloyd"),
                     KMeansAlgorithm::Lloyd,
                     *kmeans_algorithm == KMeansAlgorithm::Lloyd,
-                ),
+                )
+                .with_definition(kmeans_algorithm_definition(locale, KMeansAlgorithm::Lloyd)),
                 SegmentItem::new(
                     "edit.cluster.kmeans_alg.hartigan_wong",
                     tr(locale, "stat_params.cluster.alg.hartigan_wong"),
                     KMeansAlgorithm::HartiganWong,
                     *kmeans_algorithm == KMeansAlgorithm::HartiganWong,
-                ),
+                )
+                .with_definition(kmeans_algorithm_definition(locale, KMeansAlgorithm::HartiganWong)),
                 SegmentItem::new(
                     "edit.cluster.kmeans_alg.macqueen",
                     tr(locale, "stat_params.cluster.alg.macqueen"),
                     KMeansAlgorithm::MacQueen,
                     *kmeans_algorithm == KMeansAlgorithm::MacQueen,
-                ),
+                )
+                .with_definition(kmeans_algorithm_definition(locale, KMeansAlgorithm::MacQueen)),
             ]) {
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::Multivariate(MultivariateSpec::Clustering { kmeans_algorithm: ka, .. }) = kind {
@@ -651,6 +670,7 @@ pub(super) fn render_multivariate_design_controls(
             render_pca_design_controls(&mut form, MultivariateDesignCtx { doc, ep, spec, mv, locale_preset }, state, intents);
         }
         MultivariateSpec::CorrelationMatrix { method } => {
+            let locale = form.tokens.locale;
             let resolved = *method;
             form.section_title_with_tooltip(
                 "Correlation Coefficient",
@@ -658,9 +678,12 @@ pub(super) fn render_multivariate_design_controls(
             );
             if let Some(chosen) = form.radio_grid(
                 [
-                    RadioItem::new("edit.corr.pearson", "Pearson r (linear correlation)", CorrelationMethod::Pearson),
-                    RadioItem::new("edit.corr.spearman", "Spearman r_s (monotonic rank)", CorrelationMethod::Spearman),
-                    RadioItem::new("edit.corr.kendall", tr(form.tokens.locale, "corr.method.kendall"), CorrelationMethod::KendallTauB),
+                    RadioItem::new("edit.corr.pearson", "Pearson r (linear correlation)", CorrelationMethod::Pearson)
+                        .with_definition(correlation_method_definition(locale, CorrelationMethod::Pearson)),
+                    RadioItem::new("edit.corr.spearman", "Spearman r_s (monotonic rank)", CorrelationMethod::Spearman)
+                        .with_definition(correlation_method_definition(locale, CorrelationMethod::Spearman)),
+                    RadioItem::new("edit.corr.kendall", tr(locale, "corr.method.kendall"), CorrelationMethod::KendallTauB)
+                        .with_definition(correlation_method_definition(locale, CorrelationMethod::KendallTauB)),
                 ],
                 |&m| resolved == m,
             ) {

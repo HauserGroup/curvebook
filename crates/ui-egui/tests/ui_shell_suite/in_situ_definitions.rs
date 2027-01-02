@@ -5,14 +5,19 @@
 //! keyboard accessibility (`Tab`/`Enter`/`Space`/`Esc`), and in-app Method Reference drill-up links
 //! (`DP5`, `I5.10`, `R36.7`).
 
+use std::sync::Arc;
+
+use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use crate::prelude::*;
 
-use curvebook_doc::{MultipleRowTestsSpec, OutlierSpec};
+use curvebook_doc::{ContingencySpec, ContingencyTable, MultipleRowTestsSpec, OutlierSpec};
+use curvebook_ui_egui::ManualTopic;
 use curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
 use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
 use curvebook_ui_egui::egui_shell::ui_kit::{
-    TERM_DEF_BODY_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID, TERM_DEF_TITLE_WIDGET_ID,
+    TERM_DEF_BODY_WIDGET_ID, TERM_DEF_MANUAL_LINK_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID, TERM_DEF_TITLE_WIDGET_ID,
 };
+use curvebook_ui_egui::os_integration::StubPlatformUrlOpener;
 
 fn seed_term_def_doc() -> ProjectDocument {
     let mut doc = ProjectDocument::new("In-Situ Term Definitions Fixtures").expect("project");
@@ -789,4 +794,214 @@ fn cb_1311_popover_avoids_selected_radio_and_card_when_inspect_meta_recording_is
         "CB-1311: desktop placement {pop_rect:?} diverged from recording=true placement {expected_rect:?}"
     );
     Ok(())
+}
+
+#[test]
+fn term_definition_manual_link_dispatches_allowlisted_url_to_opener() -> TestRes {
+    let url_stub = Arc::new(StubPlatformUrlOpener::new());
+    let mut drv = open_edit_params_driver(
+        seed_term_def_doc(),
+        "res-manual-link",
+        "ds-tg",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()),
+        "experimental_design",
+        false,
+    );
+    drv.state_mut().app.set_url_opener(Arc::clone(&url_stub) as Arc<dyn curvebook_ui_egui::PlatformUrlOpener>);
+    drv.run_settled();
+
+    // 1. Open popover -> click "Read full guide ↗" inside popover -> exact allowlisted URL dispatched.
+    drv.click_widget_id("edit.tg.welch_t.info")?;
+    let manual_entry =
+        drv.frame_meta().find_by_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID).ok_or("expected Read full guide link inside term popover")?;
+    assert!(manual_entry.enabled, "Read full guide link must be enabled");
+    assert!(manual_entry.label.contains("Read full guide"), "unexpected manual link label: {}", manual_entry.label);
+    drv.click_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID)?;
+    assert!(drv.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_none(), "clicking Read full guide must dismiss popover");
+    assert_eq!(
+        url_stub.captured_urls(),
+        vec![ManualTopic::TwoGroupComparison.url().to_owned()],
+        "popover manual link must dispatch exact allowlisted ManualTopic URL"
+    );
+
+    // 2. Open popover -> drill up to Method Reference -> click "Read full guide ↗" inside Method Reference card.
+    drv.click_widget_id("edit.tg.welch_t.info")?;
+    drv.click_widget_id(TERM_DEF_METHOD_REF_WIDGET_ID)?;
+    assert!(drv.state().views.stats_modals.show_method_reference, "drill-up must open Method Reference panel");
+    let card_link =
+        drv.frame_meta().find_by_widget_id("edit.method_ref.manual_link").ok_or("expected Read full guide link inside Method Reference")?;
+    assert!(card_link.enabled, "Method Reference manual link must be enabled");
+    drv.click_widget_id("edit.method_ref.manual_link")?;
+    assert_eq!(
+        url_stub.captured_urls(),
+        vec![ManualTopic::TwoGroupComparison.url().to_owned(), ManualTopic::TwoGroupComparison.url().to_owned()],
+        "Method Reference manual link must dispatch exact allowlisted ManualTopic URL"
+    );
+
+    // 3. Reopen popover and verify Esc dismisses cleanly.
+    drv.click_widget_id("edit.tg.welch_t.info")?;
+    assert!(drv.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_some(), "popover should reopen");
+    drv.press_key("Escape", KeyModifiers::default())?;
+    assert!(drv.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_none(), "Esc must dismiss popover");
+    Ok(())
+}
+
+#[test]
+fn specialist_modal_and_results_label_popovers_en_de_layout_and_a11y() -> TestRes {
+    // Part A: Specialist Contingency setup modal (Piece 2) in en vs de.
+    let mut cont_bodies = Vec::new();
+    for locale in ["en", "de"] {
+        let mut doc = ProjectDocument::new("Contingency Term Help").expect("project");
+        let mut ct = ContingencyTable::new(2, 2).expect("2x2");
+        ct.row_titles = vec![String::from("Drug"), String::from("Placebo")];
+        fill_col_values(&mut ct.data_sets[0], "Improved", &[18.0, 7.0]);
+        fill_col_values(&mut ct.data_sets[1], "Unchanged", &[6.0, 17.0]);
+        doc.add_data_sheet(DataSheet::new("ds-cont", "2x2 Assay", TableArchetype::Contingency(ct)).unwrap()).unwrap();
+
+        let mut drv = open_edit_params_driver(
+            doc,
+            "res-cont-help",
+            "ds-cont",
+            AnalysisKind::Contingency(ContingencySpec::default()),
+            "experimental_design",
+            false,
+        );
+        drv.state_mut().app.locale = locale.to_owned();
+        drv.set_tokens(Tokens::from_theme_spec(&drv.state().app.theme, locale));
+        drv.run_settled();
+
+        assert_trigger_scent_and_a11y(&mut drv, "edit.cont.fisher");
+        drv.click_widget_id("edit.cont.fisher.info")?;
+        assert_popover_open_non_occluding(&drv, "edit.cont.fisher", "Fisher");
+        let body = drv.frame_meta().find_by_widget_id(TERM_DEF_BODY_WIDGET_ID).ok_or("missing contingency popover body")?;
+        let manual = drv.frame_meta().find_by_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID).ok_or("missing contingency popover manual link")?;
+        assert!(body.clipped_rect.is_positive() && manual.clipped_rect.is_positive(), "popover rects must be positive in `{locale}`");
+        cont_bodies.push(body.label.clone());
+    }
+    assert_ne!(cont_bodies[0], cont_bodies[1], "specialist modal definition must localize between en and de");
+
+    // Part B: Results-sheet specialist metric label popover (Piece 3) in en vs de + URL dispatch.
+    let mut res_bodies = Vec::new();
+    for locale in ["en", "de"] {
+        let url_stub = Arc::new(StubPlatformUrlOpener::new());
+        let mut session = Session::from_document(seed_term_def_doc());
+        let _ = session
+            .execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ds-tg",
+                    "kind": serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap(),
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+        let rs_id = session.document().result_sheets.first().map(|r| r.id.clone()).ok_or("missing result sheet after analysis.run")?;
+        let _ = session.execute("sheet.select", json!({ "sheet_id": rs_id.as_str() })).map_err(|e| e.to_string())?;
+        let mut drv = make_doc_driver(session.document().clone(), 1280.0, 800.0);
+        drv.state_mut().app.locale = locale.to_owned();
+        drv.state_mut().app.set_url_opener(Arc::clone(&url_stub) as Arc<dyn curvebook_ui_egui::PlatformUrlOpener>);
+        drv.set_tokens(Tokens::from_theme_spec(&drv.state().app.theme, locale));
+        drv.run_settled();
+
+        // Find the Hedges' g_s specialist metric row-stub header on the live Results sheet.
+        let hedges_entry = drv
+            .frame_meta()
+            .entries
+            .iter()
+            .find(|e| e.widget_id.starts_with("result.header.row.") && e.label.starts_with("Hedges' g_s"))
+            .cloned()
+            .ok_or("expected Hedges' g_s row header on Two-Group Results sheet")?;
+        assert_eq!(hedges_entry.role, "rowheader", "Results metric label must preserve rowheader role");
+        assert!(drv.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_none(), "Results sheet must have no popover at rest");
+
+        drv.click_widget_id(&hedges_entry.widget_id)?;
+        let pop = drv.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).ok_or("clicking specialist metric label must open popover")?;
+        assert_eq!(pop.z_layer, curvebook_ui_egui::inspect::ZLayer::FloatingOverlay, "workspace Results popover must use FloatingOverlay ZLayer");
+        assert!(
+            !pop.unclipped_rect.intersects(hedges_entry.unclipped_rect),
+            "Results popover {:?} must not occlude metric label {:?}",
+            pop.unclipped_rect,
+            hedges_entry.unclipped_rect
+        );
+        let body = drv.frame_meta().find_by_widget_id(TERM_DEF_BODY_WIDGET_ID).ok_or("missing Results popover body")?;
+        assert!(
+            drv.frame_meta().find_by_widget_id(TERM_DEF_METHOD_REF_WIDGET_ID).is_none(),
+            "workspace Results popover must omit modal-only Method Reference link"
+        );
+        let manual = drv.frame_meta().find_by_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID).ok_or("missing Results popover manual link")?;
+        assert!(body.clipped_rect.is_positive() && manual.clipped_rect.is_positive(), "Results popover rects must be positive in `{locale}`");
+        res_bodies.push(body.label.clone());
+
+        drv.click_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID)?;
+        assert_eq!(
+            url_stub.captured_urls(),
+            vec![ManualTopic::InterpretingEffectSizeAndCi.url().to_owned()],
+            "Results popover Read full guide must dispatch allowlisted manual URL"
+        );
+    }
+    assert_ne!(res_bodies[0], res_bodies[1], "Results metric definition must localize between en and de");
+    Ok(())
+}
+
+#[test]
+fn wf_results_specialist_metric_click_to_learn_more_five_stage() -> TestRes {
+    let mut run = WorkflowRun::start("WF-RESULTS-TERM-HELP");
+
+    // Stage 1 & 2: Create a Column table from empty UiApp and enter two-group data via grid cells.
+    let ds_id = run.create_table_via_welcome("welcome.arch.column", "Two-Group Term Help", &[])?;
+    let group_a = [10.2_f64, 11.1, 9.8, 10.6, 10.9];
+    let group_b = [15.4_f64, 16.8, 14.9, 17.2, 16.1];
+    run.enter_column_title(0, "Vehicle")?;
+    run.enter_column_title(1, "Treated")?;
+    for (r, &v) in group_a.iter().enumerate() {
+        run.enter_grid_cell(r, 0, 0, &format!("{v}"))?;
+    }
+    for (r, &v) in group_b.iter().enumerate() {
+        run.enter_grid_cell(r, 1, 0, &format!("{v}"))?;
+    }
+
+    // Stage 3: Configure & run Two-Group Comparison through the Analyze menu.
+    let rs_id = run.run_analyze_entry("Two-Group", "analyze.entry.stats.two_group")?;
+
+    // Stage 4: Verify against an independent headless Session oracle.
+    let mut ref_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).map_err(|e| e.to_string())?;
+    fill_col_values(&mut ref_col.data_sets[0], "Vehicle", &group_a);
+    fill_col_values(&mut ref_col.data_sets[1], "Treated", &group_b);
+    let ref_sheet = DataSheet::new("ref-tg", "Two-Group Term Help", TableArchetype::Column(ref_col)).map_err(|e| e.to_string())?;
+    let kind_val = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(rs_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-tg", "kind": kind_val })).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .scalar("HedgesG", None, 1e-9, 1e-9)
+        .scalar("CohensD", None, 1e-9, 1e-9)
+        .scalar("PValue", None, 1e-12, 1e-12),
+    )?;
+
+    // Stage 5: Live-edit a data cell and confirm Hedges' g updates reactively.
+    run.live_edit(
+        LiveEditTarget::sheet_grid_cell(ds_id, 0, 1, 0, "24.0"),
+        LiveEditExpectation::scalar_changed(rs_id.clone(), "HedgesG", None, 0.05),
+    )?;
+
+    // Click the specialist metric label ("Hedges' g_s (pooled SD)") on the live Results sheet and verify popover + Esc dismiss.
+    run.select_sheet(&rs_id)?;
+    let hedges_wid = run
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("result.header.row.") && e.label.starts_with("Hedges' g_s"))
+        .map(|e| e.widget_id.clone())
+        .ok_or("missing Hedges' g_s row header on live Results sheet")?;
+    run.click(&hedges_wid)?;
+    let pop = run.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).ok_or("expected open popover after clicking Hedges' g_s")?;
+    assert_eq!(pop.z_layer, curvebook_ui_egui::inspect::ZLayer::FloatingOverlay);
+    let body = run.frame_meta().find_by_widget_id(TERM_DEF_BODY_WIDGET_ID).ok_or("expected definition body inside popover")?;
+    assert!(body.label.trim().len() >= 24, "definition body too short: {}", body.label);
+    assert!(run.frame_meta().find_by_widget_id(TERM_DEF_MANUAL_LINK_WIDGET_ID).is_some(), "expected Read full guide link inside popover");
+
+    run.press_egui_key(Key::Escape, Modifiers::NONE)?;
+    assert!(run.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_none(), "Esc must dismiss Results metric popover");
+
+    run.finish()
 }

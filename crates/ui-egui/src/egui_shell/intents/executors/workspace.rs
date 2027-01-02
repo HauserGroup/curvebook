@@ -250,6 +250,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::OpenManualWebsite => {
             app.open_manual_website().map_err(EngineError::new)?;
         }
+        UiIntent::OpenAllowlistedUrl { url } => {
+            app.open_allowlisted_url(&url).map_err(EngineError::new)?;
+        }
         UiIntent::OpenReleasesWebsite => {
             app.open_releases_website().map_err(EngineError::new)?;
         }

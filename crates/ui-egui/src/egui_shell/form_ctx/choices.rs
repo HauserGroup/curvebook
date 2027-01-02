@@ -153,6 +153,13 @@ impl<'a, T> CheckItem<'a, T> {
         self.tooltip = Some(tooltip);
         self
     }
+
+    /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[must_use]
+    pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
+        self.term_definition = Some(definition);
+        self
+    }
 }
 
 /// Resolved non-wrapping layout mode for modal choice groups (`I5.7`, `V7.4`, `V4.11`).

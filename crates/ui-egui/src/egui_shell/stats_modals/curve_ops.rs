@@ -20,6 +20,7 @@ use super::linear_regression::{
     render_optional_numeric_input,
 };
 use super::mv_design::linked_graph_create_enablement;
+use super::term_glossary::{auc_bailer_definition, curve_calculus_op_definition, spline_lowess_method_definition};
 
 pub(super) fn render_curve_calculus_design(
     ui: &mut Ui,
@@ -43,21 +44,30 @@ pub(super) fn render_curve_calculus_design(
     );
     if let Some(default_op) = form.radio_grid(
         [
-            RadioItem::new(
-                "edit.curve_calc.op.savitzky_golay",
-                tr(locale, "curve_calc.op.savitzky_golay"),
-                CurveCalculusOp::SmoothSavitzkyGolay { window: 5, order: 2 },
-            ),
-            RadioItem::new(
-                "edit.curve_calc.op.moving_avg",
-                tr(locale, "curve_calc.op.moving_avg"),
-                CurveCalculusOp::SmoothMovingAverage { window: 5 },
-            ),
-            RadioItem::new(
-                "edit.curve_calc.op.lowess",
-                tr(locale, "curve_calc.op.lowess"),
-                CurveCalculusOp::SmoothLowess { span: 0.3, robustness_iters: 2 },
-            ),
+            {
+                let op = CurveCalculusOp::SmoothSavitzkyGolay { window: 5, order: 2 };
+                let item = RadioItem::new("edit.curve_calc.op.savitzky_golay", tr(locale, "curve_calc.op.savitzky_golay"), op);
+                match curve_calculus_op_definition(locale, &op) {
+                    Some(def) => item.with_definition(def),
+                    None => item,
+                }
+            },
+            {
+                let op = CurveCalculusOp::SmoothMovingAverage { window: 5 };
+                let item = RadioItem::new("edit.curve_calc.op.moving_avg", tr(locale, "curve_calc.op.moving_avg"), op);
+                match curve_calculus_op_definition(locale, &op) {
+                    Some(def) => item.with_definition(def),
+                    None => item,
+                }
+            },
+            {
+                let op = CurveCalculusOp::SmoothLowess { span: 0.3, robustness_iters: 2 };
+                let item = RadioItem::new("edit.curve_calc.op.lowess", tr(locale, "curve_calc.op.lowess"), op);
+                match curve_calculus_op_definition(locale, &op) {
+                    Some(def) => item.with_definition(def),
+                    None => item,
+                }
+            },
             RadioItem::new("edit.curve_calc.op.first_deriv", tr(locale, "curve_calc.op.first_deriv"), CurveCalculusOp::FirstDerivative),
             RadioItem::new("edit.curve_calc.op.second_deriv", tr(locale, "curve_calc.op.second_deriv"), CurveCalculusOp::SecondDerivative),
             RadioItem::new(
@@ -229,11 +239,13 @@ pub(super) fn render_spline_lowess_design(ui: &mut Ui, rcx: &mut crate::egui_she
         "Model-Free Curve Method",
         "Smooth or interpolate X-Y curves without assuming a parametric equation (Cubic Spline, Akima, or LOWESS).",
     );
-    if let Some(method) = form
-        .radio_grid(SplineLowessMethod::ALL.into_iter().map(|m| RadioItem::new(format!("edit.spline.method.{m:?}"), m.label(), m)), |&m| {
-            sp.method == m
-        })
-    {
+    let locale = form.tokens.locale;
+    if let Some(method) = form.radio_grid(
+        SplineLowessMethod::ALL
+            .into_iter()
+            .map(|m| RadioItem::new(format!("edit.spline.method.{m:?}"), m.label(), m).with_definition(spline_lowess_method_definition(locale, m))),
+        |&m| sp.method == m,
+    ) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FitSplineLowess(s) = kind {
                 s.method = method;
@@ -484,7 +496,7 @@ pub(super) fn render_area_under_curve_design(
                 RadioItem::new("edit.auc.replicate_mode.row_mean", tr(locale, "auc.replicate_mode.row_mean"), AucReplicateMode::RowMeanOnly)
                     .with_tooltip(tr(locale, "auc.replicate_mode.row_mean.hint")),
                 RadioItem::new("edit.auc.replicate_mode.bailer", tr(locale, "auc.replicate_mode.bailer"), AucReplicateMode::IndependentCohortsBailer)
-                    .with_tooltip(tr(locale, "auc.replicate_mode.bailer.hint")),
+                    .with_definition(auc_bailer_definition(locale)),
                 RadioItem::new("edit.auc.replicate_mode.per_subject", tr(locale, "auc.replicate_mode.per_subject"), AucReplicateMode::PerSubject)
                     .with_enablement(per_subj_en)
                     .with_tooltip(tr(locale, "auc.replicate_mode.per_subject.hint")),
@@ -505,11 +517,12 @@ pub(super) fn render_area_under_curve_design(
         form.ui.add(egui::Label::new(egui::RichText::new(tr(locale, hint_key)).small().color(form.tokens.text_muted)).wrap());
     } else {
         let bailer_on = eff_mode == AucReplicateMode::IndependentCohortsBailer;
-        if form.modal_checkbox(
+        if form.modal_checkbox_with_definition(
             "edit.auc.independent_time_points",
             tr(locale, "auc.independent_time_points"),
             bailer_on,
             &ControlEnablement::enabled(),
+            auc_bailer_definition(locale),
         ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::AreaUnderCurve(a) = kind {

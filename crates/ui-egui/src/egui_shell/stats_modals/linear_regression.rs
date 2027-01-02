@@ -13,6 +13,7 @@ use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, ed
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
+use super::term_glossary::{glm_family_definition, glm_vif_definition, linear_model_definition};
 
 pub(super) struct NumericInputSpec<'a> {
     pub(super) salt: (&'a str, &'a str),
@@ -257,8 +258,8 @@ pub(super) fn render_linear_regression_design(
     );
     if let Some(deming) = form.radio_grid(
         [
-            RadioItem::new("edit.lin.ols", "Ordinary Least Squares (Model I)", false),
-            RadioItem::new("edit.lin.deming", "Deming Model II (Error in both X and Y)", true),
+            RadioItem::new("edit.lin.ols", "Ordinary Least Squares (Model I)", false).with_definition(linear_model_definition(locale, false)),
+            RadioItem::new("edit.lin.deming", "Deming Model II (Error in both X and Y)", true).with_definition(linear_model_definition(locale, true)),
         ],
         |&val| lin.deming_model_ii == val,
     ) && deming != lin.deming_model_ii
@@ -687,4 +688,45 @@ pub(super) fn render_simple_logistic_design(
     });
     render_numeric_field_errors(&mut form, state, &["edit.sl.cutoff", "edit.sl.plot_x_min", "edit.sl.plot_x_max"]);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+pub(super) fn render_glm_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, glm: &curvebook_doc::GlmSpec) {
+    let (mut form, intents) = rcx.split_form(ui);
+    let locale = form.tokens.locale;
+    form.section_title_with_tooltip(
+        "Exponential Family & Link Function",
+        "Choose the response distribution (Gaussian, Binomial, Poisson, Negative Binomial) and its link function.",
+    );
+    if let Some(fam) = form.radio_grid(
+        [
+            RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", curvebook_doc::GlmFamily::Linear)
+                .with_definition(glm_family_definition(locale, curvebook_doc::GlmFamily::Linear)),
+            RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", curvebook_doc::GlmFamily::Logistic)
+                .with_definition(glm_family_definition(locale, curvebook_doc::GlmFamily::Logistic)),
+            RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", curvebook_doc::GlmFamily::Poisson)
+                .with_definition(glm_family_definition(locale, curvebook_doc::GlmFamily::Poisson)),
+            RadioItem::new("edit.glm.negbin", tr(locale, "stat_params.glm.family.negbin"), curvebook_doc::GlmFamily::NegativeBinomial)
+                .with_definition(glm_family_definition(locale, curvebook_doc::GlmFamily::NegativeBinomial)),
+        ],
+        |&f| glm.family == f,
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::GeneralizedLinearModel(g) = kind {
+                g.family = fam;
+            }
+        });
+    }
+    if form.modal_checkbox_with_definition(
+        "edit.glm.compute_vif",
+        "Compute Variance Inflation Factors (VIF)",
+        glm.compute_vif,
+        &ControlEnablement::enabled(),
+        glm_vif_definition(locale),
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::GeneralizedLinearModel(g) = kind {
+                g.compute_vif = !glm.compute_vif;
+            }
+        });
+    }
 }

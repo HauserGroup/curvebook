@@ -200,6 +200,9 @@ pub struct ResultsViewEguiState {
     /// Monotonic revision bumped whenever manual column widths change, for `CachedResultTableLayout` invalidation.
     #[doc(hidden)]
     pub manual_col_widths_rev: u64,
+    /// Last `(sheet_id, active_tab_index)` rendered, used to dismiss stale Results term popovers on switch.
+    #[doc(hidden)]
+    pub last_rendered_sheet_tab: Option<(SheetId, usize)>,
 }
 
 impl ResultsViewEguiState {

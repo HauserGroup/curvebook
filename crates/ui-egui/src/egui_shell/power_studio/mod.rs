@@ -20,7 +20,7 @@ use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardSta
 
 use super::form_ctx::{FormCtx, SegmentItem};
 use super::inspect_bridge::ModalCaptureReport;
-use super::stats_modals::{AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, show_analysis_modal};
+use super::stats_modals::{AnalysisModalHost, ModalActionButtonSpec, render_method_reference_panel, render_modal_action_button, show_analysis_modal};
 use super::ui_kit::ModalShellSpec;
 use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -100,6 +100,8 @@ pub struct PowerStudioEguiState {
     pub effect_input_generation: u64,
     /// Plan shape behind the visible input rows; typed drafts and their errors belong to one shape.
     pub last_effect_context: Option<(PowerTestFamily, PowerEffectInputMode, PowerSolveTarget, PowerWizardStage)>,
+    pub show_method_reference: bool,
+    pub method_reference_focus: Option<crate::egui_shell::ui_kit::MethodReferenceDrillUp>,
 }
 
 /// Clear transient Results sub-tab, spinner editing/drag state, and validation drafts when the modal closes or commits.
@@ -120,6 +122,8 @@ pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.effect_input_errors.clear();
     state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
     state.last_effect_context = None;
+    state.show_method_reference = false;
+    state.method_reference_focus = None;
 }
 
 /// Return `true` when `ActiveDialog::PowerAndSampleSize` OR `EditAnalysisParameters` (`PowerAnalysis`) is open.
@@ -264,6 +268,22 @@ pub fn render_power_studio_modal(
                         .show(ui, |ui| {
                             ui.set_width(scroll_w);
                             ui.set_max_width(scroll_w);
+                            if state.show_method_reference {
+                                let focus = state.method_reference_focus.clone();
+                                render_method_reference_panel(
+                                    ui,
+                                    tokens,
+                                    meta,
+                                    locale,
+                                    "Cohen (1988), Fleiss, Levin & Paik (2003), Schoenfeld (1983), Freedman (1982), and Gelman & Carlin (2014) retrodesign.",
+                                    focus.as_ref(),
+                                    &mut state.show_method_reference,
+                                );
+                                if !state.show_method_reference {
+                                    state.method_reference_focus = None;
+                                }
+                                ui.add_space(tokens.metrics.space_sm);
+                            }
                             match pw.stage {
                                 PowerWizardStage::ExperimentDesign => render_stage1_design(ui, app, pw, state, tokens, meta, intents),
                                 PowerWizardStage::EffectSize => render_stage2_effect(ui, app, pw, state, tokens, meta, intents),
@@ -334,6 +354,7 @@ pub fn render_power_studio_modal(
                                 enablement: &can_ok_edit,
                             },
                         ) {
+                            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ui.ctx());
                             reset_results_transient_state(footer_state);
                             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                         }
@@ -369,6 +390,7 @@ pub fn render_power_studio_modal(
                                 enablement: &can_create,
                             },
                         ) {
+                            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ui.ctx());
                             reset_results_transient_state(footer_state);
                             intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
                         }
@@ -392,6 +414,7 @@ pub fn render_power_studio_modal(
                             enablement: &ControlEnablement::enabled(),
                         },
                     ) {
+                        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ui.ctx());
                         let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                         reset_results_transient_state(footer_state);
                         if is_edit_mode {
@@ -412,13 +435,39 @@ pub fn render_power_studio_modal(
     } else {
         can_next.enabled
     };
+    handle_power_studio_post_frame(ctx, state, is_edit_mode, pw.stage, can_enter_submit, wants_kb_before, intents);
+
+    capture
+}
+
+fn handle_power_studio_post_frame(
+    ctx: &Context,
+    state: &mut PowerStudioEguiState,
+    is_edit_mode: bool,
+    stage: PowerWizardStage,
+    can_enter_submit: bool,
+    wants_kb_before: bool,
+    intents: &mut PendingUiIntents,
+) {
+    if let Some(drill_up) = crate::egui_shell::ui_kit::take_method_reference_drill_up(ctx) {
+        state.show_method_reference = true;
+        state.method_reference_focus = Some(drill_up);
+        ctx.request_repaint();
+    }
+
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
-        reset_results_transient_state(state);
-        if is_edit_mode {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        if state.show_method_reference {
+            state.show_method_reference = false;
+            state.method_reference_focus = None;
         } else {
-            intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
+            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+            reset_results_transient_state(state);
+            if is_edit_mode {
+                intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+            } else {
+                intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
+            }
         }
     } else if can_enter_submit
         && !wants_kb_before
@@ -426,17 +475,17 @@ pub fn render_power_studio_modal(
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         if is_edit_mode {
+            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
             reset_results_transient_state(state);
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-        } else if pw.stage == PowerWizardStage::Results {
+        } else if stage == PowerWizardStage::Results {
+            crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
             reset_results_transient_state(state);
             intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
         } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
         }
     }
-
-    capture
 }
 
 fn format_power_banner(pw: &PowerWizardState, refused_input: Option<&str>, preset: &crate::i18n::LocalePreset) -> String {

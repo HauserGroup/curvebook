@@ -16,6 +16,10 @@ use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds, RadioItem, 
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::helpers::render_dataset_checklist;
+use super::term_glossary::{
+    cmh_term_definition, competing_risks_ci_definition, competing_risks_rho_definition, contingency_method_definition, kappa_weighting_definition,
+    proportion_ci_definition,
+};
 
 pub(super) struct ContingencyDesignCtx<'a> {
     pub(super) doc: &'a ProjectDocument,
@@ -75,11 +79,16 @@ pub(super) fn render_contingency_design(
     let mut picked_method = None;
     if let Some(method) = form.radio_grid(
         [
-            RadioItem::new("edit.cont.fisher", "Fisher's exact test", ContingencyMethod::FisherExact),
-            RadioItem::new("edit.cont.chisq", "Pearson Chi-square", ContingencyMethod::PearsonChiSquare { yates_continuity: false }),
+            RadioItem::new("edit.cont.fisher", "Fisher's exact test", ContingencyMethod::FisherExact)
+                .with_definition(contingency_method_definition(locale, ContingencyMethod::FisherExact)),
+            RadioItem::new("edit.cont.chisq", "Pearson Chi-square", ContingencyMethod::PearsonChiSquare { yates_continuity: false })
+                .with_definition(contingency_method_definition(locale, ContingencyMethod::PearsonChiSquare { yates_continuity: false })),
             RadioItem::new("edit.cont.yates", "Chi-square + Yates", ContingencyMethod::PearsonChiSquare { yates_continuity: true })
-                .with_enablement(two_by_two_en.clone()),
-            RadioItem::new("edit.cont.mcnemar", "McNemar's paired test", ContingencyMethod::McNemarPaired).with_enablement(two_by_two_en.clone()),
+                .with_enablement(two_by_two_en.clone())
+                .with_definition(contingency_method_definition(locale, ContingencyMethod::PearsonChiSquare { yates_continuity: true })),
+            RadioItem::new("edit.cont.mcnemar", "McNemar's paired test", ContingencyMethod::McNemarPaired)
+                .with_enablement(two_by_two_en.clone())
+                .with_definition(contingency_method_definition(locale, ContingencyMethod::McNemarPaired)),
         ],
         is_selected,
     ) {
@@ -107,12 +116,16 @@ pub(super) fn render_contingency_design(
             );
             if let Some(method) = sub.radio_two_col(
                 [
-                    RadioItem::new("edit.cont.g2", "Likelihood Ratio G\u{00b2}", ContingencyMethod::LikelihoodRatioG2),
+                    RadioItem::new("edit.cont.g2", "Likelihood Ratio G\u{00b2}", ContingencyMethod::LikelihoodRatioG2)
+                        .with_definition(contingency_method_definition(locale, ContingencyMethod::LikelihoodRatioG2)),
                     RadioItem::new("edit.cont.barnard", "Barnard's exact test", ContingencyMethod::BarnardExact)
-                        .with_enablement(two_by_two_en.clone()),
+                        .with_enablement(two_by_two_en.clone())
+                        .with_definition(contingency_method_definition(locale, ContingencyMethod::BarnardExact)),
                     RadioItem::new("edit.cont.trend", "Cochran\u{2013}Armitage trend", ContingencyMethod::CochranArmitageTrend)
-                        .with_enablement(trend_en),
-                    RadioItem::new("edit.cont.exact_binomial", "Exact Binomial test", ContingencyMethod::ExactBinomial),
+                        .with_enablement(trend_en)
+                        .with_definition(contingency_method_definition(locale, ContingencyMethod::CochranArmitageTrend)),
+                    RadioItem::new("edit.cont.exact_binomial", "Exact Binomial test", ContingencyMethod::ExactBinomial)
+                        .with_definition(contingency_method_definition(locale, ContingencyMethod::ExactBinomial)),
                 ],
                 is_selected,
             ) {
@@ -126,8 +139,10 @@ pub(super) fn render_contingency_design(
             );
             if let Some(method) = sub.radio_two_col(
                 [
-                    RadioItem::new("edit.cont.kappa", "Cohen's Kappa", ContingencyMethod::CohenKappa { weighting: cur_kappa_weighting }),
-                    RadioItem::new("edit.cont.fleiss_kappa", "Fleiss' Kappa", ContingencyMethod::FleissKappa),
+                    RadioItem::new("edit.cont.kappa", "Cohen's Kappa", ContingencyMethod::CohenKappa { weighting: cur_kappa_weighting })
+                        .with_definition(contingency_method_definition(locale, ContingencyMethod::CohenKappa { weighting: cur_kappa_weighting })),
+                    RadioItem::new("edit.cont.fleiss_kappa", "Fleiss' Kappa", ContingencyMethod::FleissKappa)
+                        .with_definition(contingency_method_definition(locale, ContingencyMethod::FleissKappa)),
                 ],
                 is_selected,
             ) {
@@ -142,9 +157,12 @@ pub(super) fn render_contingency_design(
                             "Unweighted",
                             KappaWeighting::Unweighted,
                             weighting == KappaWeighting::Unweighted,
-                        ),
-                        SegmentItem::new("edit.cont.kappa.linear", "Linear", KappaWeighting::Linear, weighting == KappaWeighting::Linear),
-                        SegmentItem::new("edit.cont.kappa.quadratic", "Quadratic", KappaWeighting::Quadratic, weighting == KappaWeighting::Quadratic),
+                        )
+                        .with_definition(kappa_weighting_definition(locale, KappaWeighting::Unweighted)),
+                        SegmentItem::new("edit.cont.kappa.linear", "Linear", KappaWeighting::Linear, weighting == KappaWeighting::Linear)
+                            .with_definition(kappa_weighting_definition(locale, KappaWeighting::Linear)),
+                        SegmentItem::new("edit.cont.kappa.quadratic", "Quadratic", KappaWeighting::Quadratic, weighting == KappaWeighting::Quadratic)
+                            .with_definition(kappa_weighting_definition(locale, KappaWeighting::Quadratic)),
                     ]) {
                         picked_method = Some(ContingencyMethod::CohenKappa { weighting: w });
                     }
@@ -265,6 +283,7 @@ pub(super) fn render_cmh_design(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
         "Cochran\u{2013}Mantel\u{2013}Haenszel Chi-Square Test",
@@ -272,8 +291,9 @@ pub(super) fn render_cmh_design(
     );
     if let Some(cc) = form.radio_grid(
         [
-            RadioItem::new("edit.cmh.cc.true", "Apply 0.5 continuity correction (Mantel & Haenszel 1959)", true),
-            RadioItem::new("edit.cmh.cc.false", "Uncorrected CMH statistic (M^2)", false),
+            RadioItem::new("edit.cmh.cc.true", "Apply 0.5 continuity correction (Mantel & Haenszel 1959)", true)
+                .with_definition(cmh_term_definition(locale, true)),
+            RadioItem::new("edit.cmh.cc.false", "Uncorrected CMH statistic (M^2)", false).with_definition(cmh_term_definition(locale, false)),
         ],
         |&val| cmh.continuity_correction == val,
     ) {
@@ -302,6 +322,7 @@ pub(super) fn render_competing_risks_design(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
         "Confidence Interval Transformation",
@@ -309,8 +330,10 @@ pub(super) fn render_competing_risks_design(
     );
     if let Some(ll) = form.radio_grid(
         [
-            RadioItem::new("edit.cr.ci.loglog", "Complementary log-log CI (Choudhury 2002; recommended)", true),
-            RadioItem::new("edit.cr.ci.linear", "Linear Wald CI clipped to [0, 1]", false),
+            RadioItem::new("edit.cr.ci.loglog", "Complementary log-log CI (Choudhury 2002; recommended)", true)
+                .with_definition(competing_risks_ci_definition(locale, true)),
+            RadioItem::new("edit.cr.ci.linear", "Linear Wald CI clipped to [0, 1]", false)
+                .with_definition(competing_risks_ci_definition(locale, false)),
         ],
         |&val| cr.log_log_ci == val,
     ) {
@@ -326,9 +349,12 @@ pub(super) fn render_competing_risks_design(
         "Weight early vs. late competing-risk events in Gray's test (rho = 0 weights all time points equally).",
     );
     if let Some(rho) = form.segmented_row([
-        SegmentItem::new("edit.cr.rho.0", "rho = 0 (Gray log-rank)", 0.0_f64, (cr.gray_rho - 0.0).abs() < 1e-9),
-        SegmentItem::new("edit.cr.rho.1", "rho = 1 (early-time weight)", 1.0_f64, (cr.gray_rho - 1.0).abs() < 1e-9),
-        SegmentItem::new("edit.cr.rho.neg1", "rho = -1 (late-time weight)", -1.0_f64, (cr.gray_rho + 1.0).abs() < 1e-9),
+        SegmentItem::new("edit.cr.rho.0", "rho = 0 (Gray log-rank)", 0.0_f64, (cr.gray_rho - 0.0).abs() < 1e-9)
+            .with_definition(competing_risks_rho_definition(locale, 0.0)),
+        SegmentItem::new("edit.cr.rho.1", "rho = 1 (early-time weight)", 1.0_f64, (cr.gray_rho - 1.0).abs() < 1e-9)
+            .with_definition(competing_risks_rho_definition(locale, 1.0)),
+        SegmentItem::new("edit.cr.rho.neg1", "rho = -1 (late-time weight)", -1.0_f64, (cr.gray_rho + 1.0).abs() < 1e-9)
+            .with_definition(competing_risks_rho_definition(locale, -1.0)),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::CompetingRisks(c) = kind {
@@ -634,12 +660,24 @@ pub(super) fn render_fraction_of_total_design(
     if let Some(ci) = form.radio_grid(
         [
             RadioItem::new("edit.fraction_total.ci.none", tr(locale, "fraction_total.ci.none"), ProportionCiMethod::None),
-            RadioItem::new("edit.fraction_total.ci.wilson", tr(locale, "fraction_total.ci.wilson"), ProportionCiMethod::Wilson),
-            RadioItem::new(
-                "edit.fraction_total.ci.clopper_pearson",
-                tr(locale, "fraction_total.ci.clopper_pearson"),
-                ProportionCiMethod::ClopperPearson,
-            ),
+            {
+                let item = RadioItem::new("edit.fraction_total.ci.wilson", tr(locale, "fraction_total.ci.wilson"), ProportionCiMethod::Wilson);
+                match proportion_ci_definition(locale, ProportionCiMethod::Wilson) {
+                    Some(def) => item.with_definition(def),
+                    None => item,
+                }
+            },
+            {
+                let item = RadioItem::new(
+                    "edit.fraction_total.ci.clopper_pearson",
+                    tr(locale, "fraction_total.ci.clopper_pearson"),
+                    ProportionCiMethod::ClopperPearson,
+                );
+                match proportion_ci_definition(locale, ProportionCiMethod::ClopperPearson) {
+                    Some(def) => item.with_definition(def),
+                    None => item,
+                }
+            },
         ],
         |&m| fot.ci_method == m,
     ) {

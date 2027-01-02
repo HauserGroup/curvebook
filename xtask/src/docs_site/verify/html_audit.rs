@@ -286,6 +286,31 @@ pub(super) fn check_page_map_links_and_fragments(
     Ok(())
 }
 
+/// Fail-closed check verifying that every compile-time allowlisted online manual deep-link in
+/// [`curvebook_ui_egui::MANUAL_TOPIC_URLS`] resolves to a real published page and `#anchor` id.
+pub(super) fn check_allowlisted_manual_topic_urls(facts: &BTreeMap<String, PageFacts>) -> Result<(), String> {
+    let base = curvebook_ui_egui::MANUAL_BASE_URL;
+    for spec in curvebook_ui_egui::MANUAL_TOPIC_URLS {
+        let expected_url = format!("{base}{}#{}", spec.page_rel_html, spec.anchor);
+        if spec.url != expected_url {
+            return Err(format!("allowlisted manual deep-link `{}` does not match canonical `{expected_url}`", spec.url));
+        }
+        let Some(page_facts) = facts.get(spec.page_rel_html) else {
+            return Err(format!(
+                "allowlisted manual deep-link `{}` targets missing published page `{}` (source `{}`)",
+                spec.url, spec.page_rel_html, spec.source_doc
+            ));
+        };
+        if !page_facts.ids.contains(spec.anchor) {
+            return Err(format!(
+                "allowlisted manual deep-link `{}` targets missing anchor `#{}` in `{}` (source `{}`)",
+                spec.url, spec.anchor, spec.page_rel_html, spec.source_doc
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_cached_html_fragment(
     target_path: &Path,
     cache_key: &str,
