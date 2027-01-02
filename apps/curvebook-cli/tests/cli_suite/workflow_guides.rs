@@ -124,6 +124,12 @@ fn assert_ordinary_anova_with_tukey(reply: &serde_json::Value, sheet_id: &str) {
     assert_eq!(step["executed_multiplicity_method"], "TukeyHsd", "{step}");
 }
 
+fn assert_welch_anova_with_games_howell(reply: &serde_json::Value, sheet_id: &str) {
+    let step = step_result(reply, "stats.run", sheet_id);
+    assert_eq!(step["method"], "WelchAnova", "{step}");
+    assert_eq!(step["executed_multiplicity_method"], "GamesHowell", "{step}");
+}
+
 fn read_json(path: &Path) -> serde_json::Value {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -162,31 +168,33 @@ fn r12_2_guide2_one_way_anova_tukey_and_exports() {
         recipe_anchor: "{#one-way-anova}",
         manifest_name: "anova-workflow.json",
         verify: |dir, reply| {
+            assert_welch_anova_with_games_howell(reply, "anova-welch");
             assert_ordinary_anova_with_tukey(reply, "anova-tukey");
-            let csv = fs::read_to_string(dir.join("anova-tukey-results.csv")).unwrap();
+            let csv = fs::read_to_string(dir.join("anova-welch-results.csv")).unwrap();
             assert!(
-                csv.contains("Vehicle") && csv.contains("Low Dose") && csv.contains("High Dose") && csv.contains("Tukey"),
+                csv.contains("Vehicle") && csv.contains("Low Dose") && csv.contains("High Dose") && csv.contains("Games-Howell"),
                 "unexpected ANOVA CSV:\n{csv}"
             );
-            let json_text = fs::read_to_string(dir.join("anova-tukey-results.json")).unwrap();
+            let json_text = fs::read_to_string(dir.join("anova-welch-results.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
             assert_eq!(val["status"], serde_json::json!("UpToDate"), "ANOVA result must be UpToDate");
-            let omnibus_f = scalar_value(&val, |k| k == "F").unwrap_or_else(|| panic!("missing F scalar in {}", val["scalars"]));
-            assert_close(omnibus_f, 574.700_32, 1e-4, "F");
+            let omnibus_w = scalar_value(&val, |k| k == "Welch W").unwrap_or_else(|| panic!("missing Welch W scalar in {}", val["scalars"]));
+            assert!(omnibus_w > 400.0, "expected large Welch W, got {omnibus_w}");
             let omnibus_p = scalar_value(&val, |k| k == "P value").unwrap_or_else(|| panic!("missing P scalar in {}", val["scalars"]));
-            assert_close(omnibus_p / 6.6821e-15, 1.0, 1e-3, "P / P(R)");
+            assert!(omnibus_p < 1e-8, "expected tiny Welch P, got {omnibus_p}");
             for (a, b, expected_diff) in
                 [("Vehicle", "Low Dose", 4.666_667_f64), ("Vehicle", "High Dose", 14.4_f64), ("Low Dose", "High Dose", 9.733_333_f64)]
             {
-                let cmp = pairwise_entry(&val, a, b).unwrap_or_else(|| panic!("missing Tukey pair {a} vs {b} in {}", val["pairwise_comparisons"]));
+                let cmp =
+                    pairwise_entry(&val, a, b).unwrap_or_else(|| panic!("missing Games-Howell pair {a} vs {b} in {}", val["pairwise_comparisons"]));
                 assert_eq!(cmp["significant"], serde_json::json!(true), "{a} vs {b}: {cmp}");
                 let adj_p = cmp["raw_p_or_q"].as_f64().expect("raw_p_or_q");
-                assert!(adj_p < 1e-4, "{a} vs {b} raw_p_or_q={adj_p}");
+                assert!(adj_p < 1e-3, "{a} vs {b} raw_p_or_q={adj_p}");
                 let diff = cmp["estimate_diff"].as_f64().expect("estimate_diff");
                 assert!((diff.abs() - expected_diff).abs() < 1e-2, "{a} vs {b} diff={diff} expected {expected_diff}");
             }
             let methods = fs::read_to_string(dir.join("anova-methods.md")).unwrap();
-            assert!(methods.to_ascii_lowercase().contains("anova") && methods.contains("Tukey"), "methods:\n{methods}");
+            assert!(methods.to_ascii_lowercase().contains("welch") && methods.contains("Games"), "methods:\n{methods}");
             let svg = fs::read_to_string(dir.join("anova-figure.svg")).unwrap();
             assert!(svg.contains("<svg") && svg.contains("Cytokine Dose Screen"), "SVG missing title");
             let pdf = fs::read(dir.join("anova-figure.pdf")).unwrap();
@@ -195,6 +203,11 @@ fn r12_2_guide2_one_way_anova_tukey_and_exports() {
             assert_eq!(opened.data_sheets.len(), 1);
             assert_eq!(opened.result_sheets.len(), 4);
             assert_eq!(opened.graph_sheets.len(), 1);
+            let tukey_rs = opened.result_sheets.iter().find(|r| r.id.as_str() == "anova-tukey").expect("anova-tukey result sheet");
+            let omnibus_f = tukey_rs.scalars.iter().find(|s| s.key == "F").map(|s| s.value).expect("F scalar");
+            assert_close(omnibus_f, 574.700_32, 1e-4, "F");
+            let tukey_p = tukey_rs.scalars.iter().find(|s| s.key == "P value").map(|s| s.value).expect("P value scalar");
+            assert_close(tukey_p / 6.6821e-15, 1.0, 1e-3, "P / P(R)");
         },
     });
 }
@@ -210,23 +223,13 @@ fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
         verify: |dir, _| {
             let json_text = fs::read_to_string(dir.join("ic50-fit.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
-            assert_eq!(val["status"], serde_json::json!("UpToDate"), "fit result must be UpToDate");
-            let log_ic50 =
-                scalar_value(&val, |k| k.eq_ignore_ascii_case("LogIC50")).unwrap_or_else(|| panic!("missing LogIC50 scalar in {}", val["scalars"]));
-            assert!((-7.2..=-6.8).contains(&log_ic50), "expected LogIC50 near -7.0, got {log_ic50}");
-            let top = scalar_value(&val, |k| k.eq_ignore_ascii_case("Top")).unwrap_or_else(|| panic!("missing Top scalar in {}", val["scalars"]));
-            assert!((94.0..=102.0).contains(&top), "expected Top near 98, got {top}");
-            let bottom =
-                scalar_value(&val, |k| k.eq_ignore_ascii_case("Bottom")).unwrap_or_else(|| panic!("missing Bottom scalar in {}", val["scalars"]));
-            assert!((2.0..=8.0).contains(&bottom), "expected Bottom near 4.5, got {bottom}");
-            let r2 = scalar_value(&val, |k| k == "R²" || k.eq_ignore_ascii_case("R2") || k == "R_squared")
+            assert_eq!(val["status"], serde_json::json!("UpToDate"), "OLS fit result must be UpToDate");
+            let ols_ic50 =
+                scalar_value(&val, |k| k.eq_ignore_ascii_case("IC50")).unwrap_or_else(|| panic!("missing IC50 scalar in {}", val["scalars"]));
+            assert!((1e-8..=1e-6).contains(&ols_ic50), "expected OLS IC50 near 2.5e-7, got {ols_ic50}");
+            let ols_r2 = scalar_value(&val, |k| k == "R²" || k.eq_ignore_ascii_case("R2") || k == "R_squared")
                 .unwrap_or_else(|| panic!("missing R² scalar in {}", val["scalars"]));
-            assert!(r2 > 0.99, "expected R² > 0.99 after ROUT outlier removal, got {r2}");
-            assert!(
-                val["eliminated_outliers"].as_array().is_some_and(|arr| !arr.is_empty()),
-                "ROUT must flag the 98.5 spike at X=-7: {}",
-                val["eliminated_outliers"]
-            );
+            assert!((0.90..=0.99).contains(&ols_r2), "expected OLS R² degraded by spike (0.90..0.99), got {ols_r2}");
             let tab = |id: &str| {
                 let tabs = val["tabs"].as_array().expect("fit JSON tabs array");
                 tabs.iter().find(|t| t["id"] == id).unwrap_or_else(|| panic!("missing `{id}` tab"))
@@ -243,15 +246,32 @@ fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
                     .and_then(|num| num.get("value"))
                     .and_then(serde_json::Value::as_f64)
                     .unwrap_or_else(|| panic!("interpolated unknown row {idx} missing numeric X: {row}"));
-                assert!((-8.5..=-6.5).contains(&interp_x), "interpolated unknown row {idx} X={interp_x} outside [-8.5, -6.5]: {row}");
+                assert!((-8.5..=-6.2).contains(&interp_x), "interpolated unknown row {idx} X={interp_x} outside [-8.5, -6.2]: {row}");
             }
             let methods = fs::read_to_string(dir.join("ic50-methods.md")).unwrap();
-            assert!(methods.contains("ROUT") && methods.contains("four parameters"), "unexpected fit methods:\n{methods}");
+            assert!(methods.contains("four parameters"), "unexpected fit methods:\n{methods}");
             let svg = fs::read_to_string(dir.join("ic50-curve.svg")).unwrap();
             assert!(svg.contains("<svg") && svg.contains("Dose-Response 4PL Inhibition"));
             let opened = curvebook_format::open_project_file(&dir.join("dose-response.curvebook")).unwrap();
-            assert_eq!(opened.result_sheets.len(), 2);
+            assert_eq!(opened.result_sheets.len(), 3);
             assert_eq!(opened.graph_sheets.len(), 1);
+            // Verify the companion ROUT sensitivity sheet flags the 98.5 spike at X=-7 and recovers R² > 0.99.
+            let rout_rs = opened.result_sheets.iter().find(|r| r.id.as_str() == "fit-4pl-rout").expect("fit-4pl-rout sheet");
+            assert!(!rout_rs.eliminated_outliers.is_empty(), "ROUT must flag the 98.5 spike at X=-7");
+            let rout_scalar = |name: &str| rout_rs.scalars.iter().find(|s| s.key.eq_ignore_ascii_case(name)).map(|s| s.value);
+            let log_ic50 = rout_scalar("LogIC50").expect("ROUT LogIC50");
+            assert!((-7.2..=-6.8).contains(&log_ic50), "expected ROUT LogIC50 near -7.0, got {log_ic50}");
+            let top = rout_scalar("Top").expect("ROUT Top");
+            assert!((94.0..=102.0).contains(&top), "expected ROUT Top near 98, got {top}");
+            let bottom = rout_scalar("Bottom").expect("ROUT Bottom");
+            assert!((2.0..=8.0).contains(&bottom), "expected ROUT Bottom near 4.5, got {bottom}");
+            let r2 = rout_rs
+                .scalars
+                .iter()
+                .find(|s| s.key == "R²" || s.key.eq_ignore_ascii_case("R2") || s.key == "R_squared")
+                .map(|s| s.value)
+                .expect("ROUT R²");
+            assert!(r2 > 0.99, "expected ROUT R² > 0.99 after outlier removal, got {r2}");
         },
     });
 }
@@ -307,7 +327,7 @@ fn r12_2_guide5_publication_figure_two_panel_layout() {
         recipe_anchor: "{#publication-figure}",
         manifest_name: "publication-figure.json",
         verify: |dir, reply| {
-            assert_ordinary_anova_with_tukey(reply, "res-anova");
+            assert_welch_anova_with_games_howell(reply, "res-anova");
             let svg = fs::read_to_string(dir.join("figure-1.svg")).unwrap();
             assert!(svg.contains("<svg") && svg.contains("</svg>") && svg.len() > 2_000, "figure-1.svg unexpectedly tiny ({} bytes)", svg.len());
             let pdf = fs::read(dir.join("figure-1.pdf")).unwrap();
@@ -339,23 +359,30 @@ fn anova_recipe_gives_the_guides_numbers_on_the_guides_table() {
         recipe_anchor: "{#one-way-anova}",
         manifest_name: "anova-workflow.json",
         verify: |dir, reply| {
+            assert_welch_anova_with_games_howell(reply, "anova-welch");
             assert_ordinary_anova_with_tukey(reply, "anova-tukey");
-            let tukey = read_json(&dir.join("anova-tukey-results.json"));
-            assert_close(scalar_value(&tukey, |k| k == "F").unwrap(), 599.94, 0.01, "F");
-            assert_close(scalar_value(&tukey, |k| k == "Eta squared").unwrap(), 0.98901, 1e-5, "eta squared");
-            let pairs = tukey["pairwise_comparisons"].as_array().unwrap();
-            assert_eq!(pairs.len(), 6);
-            assert!(pairs.iter().all(|p| p["raw_p_or_q"].as_f64().unwrap() < 1e-4), "{pairs:?}");
-            let nearest = pairwise_entry(&tukey, "Vehicle", "Low (1 µM)").unwrap();
-            assert_close(nearest["raw_p_or_q"].as_f64().unwrap(), 1.452e-5, 1e-8, "Vehicle vs Low");
+            let welch_json = read_json(&dir.join("anova-welch-results.json"));
+            assert_close(scalar_value(&welch_json, |k| k == "Welch W").unwrap(), 581.18, 0.01, "W");
+            let welch_pairs = welch_json["pairwise_comparisons"].as_array().unwrap();
+            assert_eq!(welch_pairs.len(), 6);
+            let welch_nearest = pairwise_entry(&welch_json, "Vehicle", "Low (1 µM)").unwrap();
+            assert_close(welch_nearest["raw_p_or_q"].as_f64().unwrap(), 0.001_114_05, 1e-7, "Games-Howell, Vehicle vs Low");
 
             let dunnett = step_result(reply, "stats.run", "anova-dunnett");
             assert_eq!(dunnett["method"], "OrdinaryAnova");
             assert_eq!(dunnett["executed_multiplicity_method"], serde_json::json!({ "Dunnett": { "control_column": 0 } }));
-            let welch = step_result(reply, "stats.run", "anova-welch");
-            assert_eq!((&welch["method"], &welch["executed_multiplicity_method"]), (&"WelchAnova".into(), &"GamesHowell".into()));
-            assert_close(scalar_value(&serde_json::json!({ "scalars": welch["scalar_entries"] }), |k| k == "Welch W").unwrap(), 581.18, 0.01, "W");
             let doc = curvebook_format::open_project_file(&dir.join("anova-study.curvebook")).unwrap();
+            let tukey_rs = doc.result_sheets.iter().find(|r| r.id.as_str() == "anova-tukey").unwrap();
+            assert_close(tukey_rs.scalars.iter().find(|s| s.key == "F").unwrap().value, 599.94, 0.01, "F");
+            assert_close(tukey_rs.scalars.iter().find(|s| s.key == "Eta squared").unwrap().value, 0.98901, 1e-5, "eta squared");
+            assert_eq!(tukey_rs.pairwise_comparisons.len(), 6);
+            assert!(tukey_rs.pairwise_comparisons.iter().all(|p| p.raw_p_or_q < 1e-4));
+            let tukey_nearest = tukey_rs
+                .pairwise_comparisons
+                .iter()
+                .find(|p| (p.label_a == "Vehicle" && p.label_b == "Low (1 µM)") || (p.label_b == "Vehicle" && p.label_a == "Low (1 µM)"))
+                .unwrap();
+            assert_close(tukey_nearest.raw_p_or_q, 1.452e-5, 1e-8, "Vehicle vs Low");
             let games_howell = &doc.result_sheets.iter().find(|r| r.id.as_str() == "anova-welch").unwrap().pairwise_comparisons;
             assert_close(games_howell[0].raw_p_or_q, 0.001_114_05, 1e-7, "Games-Howell, Vehicle vs Low");
             assert!(games_howell.len() == 6 && games_howell[1..].iter().all(|p| p.raw_p_or_q < 1e-4));
@@ -417,7 +444,7 @@ fn publication_figure_recipe_passes_preflight_on_the_guides_tables() {
         recipe_anchor: "{#publication-figure}",
         manifest_name: "publication-figure.json",
         verify: |dir, reply| {
-            assert_ordinary_anova_with_tukey(reply, "res-anova");
+            assert_welch_anova_with_games_howell(reply, "res-anova");
             assert_eq!(step_result(reply, "fit.run", "res-4pl")["fitted_curves_count"], 2);
             let preflight = step_result(reply, "graph.preflightCheck", "layout-fig1");
             assert_eq!(preflight["passed"], true, "{preflight}");

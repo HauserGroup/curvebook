@@ -1070,44 +1070,75 @@ pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_d
                 p.info_sheet_id.take_if(|iid| to_delete.contains(iid));
             }
             AnalysisKind::MonteCarloSimulation(mc) => {
-                if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| to_delete.contains(down)) {
+                let deleted_downstream = mc.downstream_result_sheet_id.as_ref().filter(|down| to_delete.contains(*down)).cloned();
+                if deleted_downstream.is_some() {
                     mc.downstream_result_sheet_id = None;
                 }
                 if mc.downstream_result_sheet_id.is_some() {
                     let mut index_map: Vec<Option<usize>> = Vec::with_capacity(mc.tracked_scalars.len());
                     let mut kept = Vec::with_capacity(mc.tracked_scalars.len());
-                    let mut dropped_labels = Vec::new();
-                    for scalar in std::mem::take(&mut mc.tracked_scalars) {
+                    let mut dropped_scalars = Vec::new();
+                    for mut scalar in std::mem::take(&mut mc.tracked_scalars) {
                         if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
                             index_map.push(None);
-                            dropped_labels.push(scalar.label);
+                            scalar.result_sheet_id = None;
+                            dropped_scalars.push(scalar);
                         } else {
                             index_map.push(Some(kept.len()));
                             kept.push(scalar);
                         }
                     }
-                    mc.tracked_scalars = kept;
-                    if !dropped_labels.is_empty() {
-                        let rules_before = mc.hit_rules.len();
-                        mc.hit_rules.retain_mut(|rule| match index_map.get(rule.scalar_index).copied().flatten() {
-                            Some(new_idx) => {
-                                rule.scalar_index = new_idx;
-                                true
-                            }
-                            None => false,
-                        });
-                        let dropped_rules = rules_before.saturating_sub(mc.hit_rules.len());
+                    if kept.is_empty() && !dropped_scalars.is_empty() {
+                        // Never let deleting the last explicit tracked scalar leave `tracked_scalars`
+                        // empty (which would silently fall back to auto-discovering `downstream_result_sheet_id`
+                        // or builtin summary statistics); clear `downstream_result_sheet_id` and keep
+                        // the dropped scalar specs with `result_sheet_id: None` so recalculation fails cleanly.
+                        let dropped_labels: Vec<String> = dropped_scalars.iter().map(|s| s.label.clone()).collect();
+                        mc.downstream_result_sheet_id = None;
+                        mc.tracked_scalars = dropped_scalars;
                         warnings.push(format!(
-                            "removed tracked scalar(s) [{}] and {dropped_rules} hit rule(s) from simulation `{}` because their target analysis was deleted",
+                            "simulation `{}` lost all tracked scalar target(s) [{}] because their target analysis was deleted",
+                            rs.id.as_str(),
                             dropped_labels.join(", "),
-                            rs.id.as_str()
                         ));
+                    } else {
+                        mc.tracked_scalars = kept;
+                        if !dropped_scalars.is_empty() {
+                            let dropped_labels: Vec<String> = dropped_scalars.iter().map(|s| s.label.clone()).collect();
+                            let rules_before = mc.hit_rules.len();
+                            mc.hit_rules.retain_mut(|rule| match index_map.get(rule.scalar_index).copied().flatten() {
+                                Some(new_idx) => {
+                                    rule.scalar_index = new_idx;
+                                    true
+                                }
+                                None => false,
+                            });
+                            let dropped_rules = rules_before.saturating_sub(mc.hit_rules.len());
+                            warnings.push(format!(
+                                "removed tracked scalar(s) [{}] and {dropped_rules} hit rule(s) from simulation `{}` because their target analysis was deleted",
+                                dropped_labels.join(", "),
+                                rs.id.as_str()
+                            ));
+                        }
                     }
                 } else {
                     for scalar in &mut mc.tracked_scalars {
                         if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
                             scalar.result_sheet_id = None;
                         }
+                    }
+                    if let Some(down_id) = deleted_downstream
+                        && mc.tracked_scalars.is_empty()
+                    {
+                        // Deleting the downstream analysis of an auto-discover Monte Carlo simulation
+                        // must not silently switch it to builtin summary statistics.
+                        mc.tracked_scalars.push(curvebook_doc::MonteCarloTrackedScalar {
+                            label: format!("deleted:{down_id}"),
+                            parameter_key: String::from("<deleted>"),
+                            data_set_index: None,
+                            result_sheet_id: None,
+                        });
+                        warnings.push(format!("simulation `{}` lost its downstream analysis `{down_id}` because it was deleted", rs.id.as_str()));
                     }
                 }
             }

@@ -88,7 +88,7 @@ See [Analysis Registry: `cochran-mantel-haenszel`](../registry/tables.html#analy
 
 ### Assumptions, diagnostics & edge cases
 
-- **Effect modification warning:** The checklist warns when stratum odds ratios show significant heterogeneity ($P_{\text{Tarone}} < \alpha$), so you do not over-interpret a pooled common odds ratio when effect modification is present.
+- **Effect modification warning:** The checklist warns when stratum odds ratios show evidence of heterogeneity ($P_{\text{Tarone}} < \alpha$), so you do not over-interpret a pooled common odds ratio when effect modification is present.
 - **Count and stratum handling:** Non-integer and negative counts are rejected. Completely empty strata (total count 0) are skipped; non-empty zero-margin strata are retained as non-informative without dividing by zero.
 - **Zero pooled variance:** If the pooled hypergeometric variance across all strata equals zero, the analysis returns a zero-variance error.
 - **Homogeneity test limits:** Breslow–Day and Tarone tests are omitted when fewer than two strata have strictly positive fitted cells or when the pooled common odds ratio is 0 or undefined.

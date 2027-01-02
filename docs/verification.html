@@ -18,7 +18,7 @@
   <meta property="og:description" content="How CurveBook validates biostatistics and nonlinear regression against NIST StRD benchmarks, independent R and Python (SciPy, statsmodels) reference runs, and peer-reviewed literature.">
   <meta property="og:url" content="https://curvebook.org/verification.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
-  <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
+  <meta property="og:image:alt" content="CurveBook Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, group comparison plot, embedded summary table, and millimeter rulers.">
   <meta property="og:image:width" content="1440">
   <meta property="og:image:height" content="900">
   <meta name="twitter:card" content="summary_large_image">
@@ -103,7 +103,7 @@
           <p>Real lab tables contain missing replicates, tied ranks, zero-variance groups, and extreme concentrations. CurveBook checks these difficult inputs across hundreds of automated edge-case tests so analyses return clear warnings instead of silent errors or crashes.</p>
           <ul>
             <li><strong>Built for reliability:</strong> CurveBook is engineered to handle unexpected inputs safely, reporting clear diagnostics instead of crashing or silently dropping data.</li>
-            <li><strong>Reproducible offline runs:</strong> Because CurveBook never phones home or pulls remote scripts, the same project file produces the same results across macOS, Windows, and Linux.</li>
+            <li><strong>Reproducible offline runs:</strong> Reopening a saved project preserves exact stored results across macOS, Windows, and Linux. Rerunning an unchanged analysis produces identical outputs on the same platform within a release, and agrees within documented numerical tolerances across platforms. Resampling uses recorded seeds, while random allocation and row sampling draw fresh, recorded seeds by default.</li>
             <li><strong>Full method references:</strong> Browse exact formulas and options in the <a href="statistical-methods.html">statistical methods overview</a>, <a href="manual/latest/analyses.html">analyses reference</a>, and <a href="manual/latest/fitting.html">curve-fitting reference</a>.</li>
           </ul>
         </section>
