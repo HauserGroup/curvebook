@@ -1084,6 +1084,25 @@ fn render_kind_filter_button(
     );
 }
 
+/// Paint the resting `1 pt` structural pane seam (`tokens.pane_divider`) along the
+/// workspace-adjoining edge of a dock splitter gutter, snapped to physical pixels (`V4.5`, `V6.2`, `V6.7`).
+///
+/// The seam is inset by half its snapped stroke width inside `split_rect` so its full physical
+/// pixel thickness stays inside the splitter panel and is never overpainted by `CenterStage`.
+pub(in crate::egui_shell) fn paint_dock_workspace_seam(painter: &egui::Painter, tokens: &Tokens, split_rect: Rect, workspace_on_right: bool) {
+    let ppp = painter.pixels_per_point();
+    let stroke = crate::egui_shell::ui_kit::snap_stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.pane_divider), ppp);
+    if stroke == Stroke::NONE || stroke.width <= 0.0 {
+        return;
+    }
+    let edge_x = if workspace_on_right {
+        crate::egui_shell::ui_kit::snap_px(split_rect.right(), ppp) - stroke.width * 0.5
+    } else {
+        crate::egui_shell::ui_kit::snap_px(split_rect.left(), ppp) + stroke.width * 0.5
+    };
+    crate::egui_shell::ui_kit::paint_vline_snapped(painter, edge_x, split_rect.top(), split_rect.bottom(), stroke);
+}
+
 fn render_leading_dock_splitter(
     ui: &mut egui::Ui,
     _app: &UiApp,
@@ -1111,8 +1130,10 @@ fn render_leading_dock_splitter(
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, enabled, "Navigator Dock Splitter"));
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            crate::egui_shell::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
+        } else {
+            paint_dock_workspace_seam(ui.painter(), tokens, split_rect, !ctx_in.layout.rtl_mirrored);
         }
-        crate::egui_shell::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
 
         if enabled {
             if resp.double_clicked() {

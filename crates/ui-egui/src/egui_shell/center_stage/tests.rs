@@ -355,3 +355,39 @@ fn split_header_disambiguation_and_graph_upstream_caches_reuse_until_mutation() 
     assert!(!Arc::ptr_eq(&deps2, &deps3), "mutation_seq bump must invalidate graph upstream dependency cache");
     Ok(())
 }
+
+#[test]
+fn split_header_chrome_uses_workspace_header_bg() {
+    let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+    assert_ne!(tokens.workspace_header_bg, tokens.surface_backdrop, "Light workspace_header_bg must differ from surface_backdrop");
+    let ctx = egui::Context::default();
+    let header_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(480.0, tokens.metrics.panel_header_h));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(header_rect), ..Default::default() }, |ui| {
+        super::split_stage::paint_split_header_chrome(ui, header_rect, &tokens, true);
+    });
+    out.textures_delta.clear();
+    let mut has_bg = false;
+    let mut has_divider = false;
+    let mut has_focus = false;
+    for clipped in &out.shapes {
+        match &clipped.shape {
+            egui::Shape::Rect(r) if r.fill == tokens.workspace_header_bg && r.rect == header_rect => has_bg = true,
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == tokens.divider => has_divider = true,
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == tokens.accent => has_focus = true,
+            egui::Shape::Vec(children) => {
+                for ch in children {
+                    match ch {
+                        egui::Shape::Rect(r) if r.fill == tokens.workspace_header_bg && r.rect == header_rect => has_bg = true,
+                        egui::Shape::LineSegment { stroke, .. } if stroke.color == tokens.divider => has_divider = true,
+                        egui::Shape::LineSegment { stroke, .. } if stroke.color == tokens.accent => has_focus = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(has_bg, "split header chrome must fill with tokens.workspace_header_bg");
+    assert!(has_divider, "split header chrome must preserve internal bottom divider");
+    assert!(has_focus, "focused split header chrome must preserve top accent indicator");
+}

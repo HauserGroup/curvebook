@@ -118,10 +118,16 @@ pub struct Tokens {
     pub panel_bg: Color32,
     pub surface_recessed: Color32,
     pub surface_bg: Color32,
+    /// Frozen data-sheet row/column gutter background (lighter than `surface_backdrop` in Light).
+    pub sheet_gutter_bg: Color32,
+    /// Workspace header strip background (slightly darker than `surface_backdrop` in Light).
+    pub workspace_header_bg: Color32,
     pub canvas_mat: Color32,
     pub header_bg: Color32,
     pub border: Color32,
     pub divider: Color32,
+    /// Structural `1 pt` pane seam between major workspace regions (darker than internal `divider` in Light).
+    pub pane_divider: Color32,
     pub hover_bg: Color32,
     pub hover_border: Color32,
     pub active_bg: Color32,
@@ -260,10 +266,13 @@ impl Tokens {
             panel_bg: rgba8_to_color32(spec.panel_bg),
             surface_recessed: rgba8_to_color32(p.surface_recessed),
             surface_bg: rgba8_to_color32(spec.surface_bg),
+            sheet_gutter_bg: rgba8_to_color32(p.sheet_gutter_bg),
+            workspace_header_bg: rgba8_to_color32(p.workspace_header_bg),
             canvas_mat: rgba8_to_color32(p.canvas_mat),
             header_bg: rgba8_to_color32(p.header_bg),
             border,
             divider: rgba8_to_color32(p.divider),
+            pane_divider: rgba8_to_color32(p.pane_divider),
             hover_bg: rgba8_to_color32(p.hover_bg),
             hover_border: rgba8_to_color32(p.hover_border),
             active_bg: rgba8_to_color32(p.active_bg),
@@ -662,6 +671,8 @@ impl Tokens {
             ("text_primary on panel_bg", self.text_primary, self.panel_bg),
             ("text_primary on app_bar", self.text_primary, self.app_bar),
             ("text_primary on header_bg", self.text_primary, self.header_bg),
+            ("text_primary on sheet_gutter_bg", self.text_primary, self.sheet_gutter_bg),
+            ("text_primary on workspace_header_bg", self.text_primary, self.workspace_header_bg),
             ("text_primary on input_bg", self.text_primary, self.input_bg),
             ("text_primary on button_bg", self.text_primary, self.button_bg),
             ("text_primary on hover_bg", self.text_primary, self.hover_bg),
@@ -671,6 +682,7 @@ impl Tokens {
             ("text_strong on surface_bg", self.text_strong, self.surface_bg),
             ("text_strong on surface_recessed", self.text_strong, self.surface_recessed),
             ("text_strong on panel_bg", self.text_strong, self.panel_bg),
+            ("text_strong on workspace_header_bg", self.text_strong, self.workspace_header_bg),
             ("text_strong on hover_bg", self.text_strong, self.hover_bg),
             ("text_strong on active_bg", self.text_strong, self.active_bg),
             ("text_strong on pressed_bg", self.text_strong, self.pressed_bg),
@@ -681,6 +693,8 @@ impl Tokens {
             ("text_muted on panel_bg", self.text_muted, self.panel_bg),
             ("text_muted on app_bar", self.text_muted, self.app_bar),
             ("text_muted on header_bg", self.text_muted, self.header_bg),
+            ("text_muted on sheet_gutter_bg", self.text_muted, self.sheet_gutter_bg),
+            ("text_muted on workspace_header_bg", self.text_muted, self.workspace_header_bg),
             ("text_muted on input_bg", self.text_muted, self.input_bg),
             ("text_muted on button_bg", self.text_muted, self.button_bg),
             ("text_muted on hover_bg", self.text_muted, self.hover_bg),
@@ -741,6 +755,7 @@ impl Tokens {
             ("on_accent check/thumb on accent_hover", self.on_accent, self.accent_hover),
             ("icon on surface_bg", self.icon, self.surface_bg),
             ("icon on panel_bg", self.icon, self.panel_bg),
+            ("icon on workspace_header_bg", self.icon, self.workspace_header_bg),
             ("icon on surface_recessed", self.icon, self.surface_recessed),
             ("role_num on surface_bg", self.role_num, self.surface_bg),
             ("role_cat on surface_bg", self.role_cat, self.surface_bg),
@@ -1096,5 +1111,37 @@ mod tests {
             primary_violations.iter().any(|v| v.contains("text_primary") && v.contains("18.0:1")),
             "HighContrast must enforce >= 18.0:1 on primary text, got {primary_violations:?}"
         );
+    }
+
+    #[test]
+    fn workspace_surface_depth_tokens_preserve_light_hierarchy_and_dark_hc_fallbacks() {
+        let light = Tokens::for_mode(UiThemeMode::Light);
+        let l = |c: Color32| color32_to_rgba8(c).to_oklab().l;
+        assert_eq!(light.paper_white, Color32::WHITE);
+        assert_eq!(light.surface_card, light.paper_white);
+        assert_eq!(light.app_bar, light.surface_backdrop);
+        assert!(
+            l(light.paper_white) == l(light.surface_card)
+                && l(light.surface_card) > l(light.sheet_gutter_bg)
+                && l(light.sheet_gutter_bg) > l(light.surface_backdrop)
+                && l(light.surface_backdrop) > l(light.workspace_header_bg)
+                && l(light.workspace_header_bg) > l(light.canvas_mat)
+                && l(light.canvas_mat) > l(light.divider)
+                && l(light.divider) > l(light.pane_divider),
+            "Light Tokens tonal hierarchy violated"
+        );
+        for neutral in [light.sheet_gutter_bg, light.workspace_header_bg, light.canvas_mat, light.pane_divider] {
+            let c = color32_to_rgba8(neutral).to_oklch().c;
+            assert!(c <= 0.004, "Light neutral token {neutral:?} chroma {c:.5} > 0.004");
+        }
+
+        for mode in [UiThemeMode::Dark, UiThemeMode::HighContrast] {
+            let t = Tokens::for_mode(mode);
+            assert_eq!(t.paper_white, Color32::WHITE, "{mode:?} paper_white must remain pure white");
+            assert_eq!(t.sheet_gutter_bg, t.panel_bg, "{mode:?} sheet_gutter_bg fallback");
+            assert_eq!(t.workspace_header_bg, t.surface_backdrop, "{mode:?} workspace_header_bg fallback");
+            assert_eq!(t.canvas_mat, t.surface_backdrop, "{mode:?} canvas_mat fallback");
+            assert_eq!(t.pane_divider, t.divider, "{mode:?} pane_divider fallback");
+        }
     }
 }

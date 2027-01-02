@@ -67,10 +67,16 @@ pub struct DerivedUiPalette {
     pub panel_bg: Rgba8,
     pub surface_recessed: Rgba8,
     pub surface_bg: Rgba8,
+    /// Frozen data-sheet row/column gutter background (lighter than `surface_backdrop` in Light).
+    pub sheet_gutter_bg: Rgba8,
+    /// Workspace header strip background (slightly darker than `surface_backdrop` in Light).
+    pub workspace_header_bg: Rgba8,
     pub canvas_mat: Rgba8,
     pub header_bg: Rgba8,
     pub border: Rgba8,
     pub divider: Rgba8,
+    /// Structural `1 pt` pane seam between major workspace regions (darker than internal `divider` in Light).
+    pub pane_divider: Rgba8,
     pub hover_bg: Rgba8,
     pub hover_border: Rgba8,
     pub active_bg: Rgba8,
@@ -165,9 +171,13 @@ impl DerivedUiPalette {
                 let n = oklab_even_steps(dark_ink, Rgba8::WHITE, 17);
                 let surface_backdrop = Oklch::new(0.965, chrome_c, nh).to_rgba8_gamut_mapped();
                 let surface_card = Rgba8::WHITE;
+                let sheet_gutter_bg = Oklch::new(0.978, chrome_c, nh).to_rgba8_gamut_mapped();
+                let workspace_header_bg = Oklch::new(0.944, chrome_c, nh).to_rgba8_gamut_mapped();
+                let canvas_mat = Oklch::new(0.920, chrome_c, nh).to_rgba8_gamut_mapped();
                 let card_edge = Oklch::new(0.892, chrome_c, nh).to_rgba8_gamut_mapped();
                 let surface_recessed = Oklch::new(0.925, chrome_c, nh).to_rgba8_gamut_mapped();
                 let divider = Oklch::new(0.905, chrome_c, nh).to_rgba8_gamut_mapped();
+                let pane_divider = Oklch::new(0.852, chrome_c, nh).to_rgba8_gamut_mapped();
                 let app_bar = surface_backdrop;
                 let panel_bg = surface_backdrop;
                 let surface_bg = surface_card;
@@ -205,10 +215,13 @@ impl DerivedUiPalette {
                     panel_bg,
                     surface_recessed,
                     surface_bg,
-                    canvas_mat: surface_backdrop,
+                    sheet_gutter_bg,
+                    workspace_header_bg,
+                    canvas_mat,
                     header_bg,
                     border,
                     divider,
+                    pane_divider,
                     hover_bg,
                     hover_border: accent,
                     active_bg,
@@ -307,10 +320,13 @@ impl DerivedUiPalette {
                     panel_bg,
                     surface_recessed,
                     surface_bg,
+                    sheet_gutter_bg: panel_bg,
+                    workspace_header_bg: surface_backdrop,
                     canvas_mat: surface_backdrop,
                     header_bg,
                     border,
                     divider: step(&n, 4),
+                    pane_divider: step(&n, 4),
                     hover_bg,
                     hover_border: accent,
                     active_bg,
@@ -402,10 +418,13 @@ impl DerivedUiPalette {
                     panel_bg,
                     surface_recessed,
                     surface_bg,
+                    sheet_gutter_bg: panel_bg,
+                    workspace_header_bg: panel_bg,
                     canvas_mat: panel_bg,
                     header_bg: step(&n, 3),
                     border,
                     divider: step(&n, 12),
+                    pane_divider: step(&n, 12),
                     hover_bg,
                     hover_border: accent,
                     active_bg,
@@ -820,9 +839,13 @@ mod tests {
                 p.panel_bg,
                 p.surface_recessed,
                 p.surface_bg,
+                p.sheet_gutter_bg,
+                p.workspace_header_bg,
+                p.canvas_mat,
                 p.app_bar,
                 p.header_bg,
                 p.divider,
+                p.pane_divider,
                 p.border,
                 p.selection_unemphasized_bg,
                 p.excluded_cell_text,
@@ -832,7 +855,15 @@ mod tests {
             }
             assert_eq!(p.panel_bg, p.surface_backdrop);
             assert_eq!(p.surface_bg, p.surface_card);
-            assert_eq!(p.canvas_mat, p.surface_backdrop);
+            assert_eq!(p.paper_white, Rgba8::WHITE, "{mode:?} paper_white must remain pure white");
+            if matches!(mode, UiThemeMode::Light) {
+                assert_ne!(p.canvas_mat, p.surface_backdrop, "Light canvas_mat must be decoupled from surface_backdrop");
+            } else {
+                assert_eq!(p.canvas_mat, p.surface_backdrop, "{mode:?} canvas_mat must preserve surface_backdrop fallback");
+                assert_eq!(p.sheet_gutter_bg, p.panel_bg, "{mode:?} sheet_gutter_bg must preserve panel_bg fallback");
+                assert_eq!(p.workspace_header_bg, p.surface_backdrop, "{mode:?} workspace_header_bg must preserve surface_backdrop fallback");
+                assert_eq!(p.pane_divider, p.divider, "{mode:?} pane_divider must preserve divider fallback");
+            }
             assert_eq!(p.text_link, p.accent, "{mode:?} text_link must match accent");
             assert!(p.excluded_cell_text.meets_wcag_aa(p.surface_bg), "{mode:?} excluded_cell_text AA surface_bg");
             assert!(p.excluded_cell_text.meets_wcag_aa(p.panel_bg), "{mode:?} excluded_cell_text AA panel_bg");
@@ -852,11 +883,27 @@ mod tests {
         let light = super::DerivedUiPalette::for_mode(UiThemeMode::Light);
         let light_hover_l = light.hover_bg.to_oklab().l;
         let light_divider_l = light.divider.to_oklab().l;
+        let light_pane_divider_l = light.pane_divider.to_oklab().l;
         let light_recessed_l = light.surface_recessed.to_oklab().l;
         let light_backdrop_l = light.surface_backdrop.to_oklab().l;
         let light_card_l = light.surface_card.to_oklab().l;
+        let light_paper_l = light.paper_white.to_oklab().l;
+        let light_gutter_l = light.sheet_gutter_bg.to_oklab().l;
+        let light_ws_header_l = light.workspace_header_bg.to_oklab().l;
+        let light_canvas_mat_l = light.canvas_mat.to_oklab().l;
         assert!((light_backdrop_l - 0.965).abs() <= 0.008, "Light Mode surface_backdrop must sit near OKLab L = 0.965 (got {light_backdrop_l:.4})");
         assert_eq!(light.surface_card, Rgba8::WHITE, "Light Mode cards must be white");
+        assert_eq!(light.paper_white, light.surface_card, "Light Mode paper_white must equal surface_card");
+        assert!(
+            light_paper_l == light_card_l
+                && light_card_l > light_gutter_l
+                && light_gutter_l > light_backdrop_l
+                && light_backdrop_l > light_ws_header_l
+                && light_ws_header_l > light_canvas_mat_l
+                && light_canvas_mat_l > light_divider_l
+                && light_divider_l > light_pane_divider_l,
+            "Light Mode tonal depth ordering failed: paper={light_paper_l:.4}, card={light_card_l:.4}, gutter={light_gutter_l:.4}, backdrop={light_backdrop_l:.4}, ws_header={light_ws_header_l:.4}, canvas_mat={light_canvas_mat_l:.4}, divider={light_divider_l:.4}, pane_divider={light_pane_divider_l:.4}"
+        );
         assert!(
             light_recessed_l < light_backdrop_l && light_backdrop_l < light_card_l,
             "Light Mode recessed < backdrop < card ordering failed (recessed={light_recessed_l:.4}, backdrop={light_backdrop_l:.4}, card={light_card_l:.4})"

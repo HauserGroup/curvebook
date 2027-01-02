@@ -441,8 +441,8 @@ pub(super) fn render_split_stage(
     sync_two_way_split_brushing(rcx.app, views, primary_id.as_ref(), secondary_id.as_ref(), rcx.intents);
 }
 
-fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, focused: bool) {
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+pub(super) fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, focused: bool) {
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.workspace_header_bg);
     crate::egui_shell::ui_kit::paint_hline_snapped(
         ui.painter(),
         header_rect.left(),

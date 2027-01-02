@@ -278,7 +278,7 @@ fn paint_multi_x_cell(
     let tokens = mctx.tokens;
     let geom = mctx.geom;
     let base_fill = if dbuf.x_seq_readonly {
-        tokens.panel_bg
+        tokens.sheet_gutter_bg
     } else if p.mixed_type_text {
         tokens.warning_bg
     } else {
