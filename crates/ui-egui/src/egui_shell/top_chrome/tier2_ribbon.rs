@@ -208,6 +208,10 @@ fn render_band_slot(ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>, item: &
 
     if clicked && !normal_dropdown {
         rcx.state.close_all_popups();
+        if act.widget_id == "toolbar.decimal_format" {
+            rcx.intents.push(UiIntent::ToggleDecimalFormatPopover { anchor_rect: Some(resp.rect) });
+            return;
+        }
         emit_tier2_action_intent(act, rcx.intents);
     }
 

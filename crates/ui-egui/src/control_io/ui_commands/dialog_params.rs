@@ -476,7 +476,7 @@ pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -
     if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
         return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
     }
-    let (sheet_id, modal) = {
+    let (sheet_id, popover) = {
         let doc = app.session.document();
         let sheet_id = match explicit {
             Some(id) => id,
@@ -492,12 +492,13 @@ pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -
         let preferred_col = opt_usize_param(params, &["col"])
             .map_err(|m| UiError::Engine(bad_input_pointer_err("/col", m)))?
             .or_else(|| app.shell.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
-        let Some(modal) = crate::egui_shell::app_modals::build_decimal_format_modal(doc, &sheet_id, preferred_col) else {
+        let Some(popover) = crate::egui_shell::app_modals::build_decimal_format_popover(doc, &sheet_id, preferred_col, None) else {
             return Err(UiError::InvalidParam(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str())));
         };
-        (sheet_id, modal)
+        (sheet_id, popover)
     };
-    open_shell_action_modal(app, modal);
+    app.egui_views.app_modals.decimal_format_popover = Some(popover);
+    app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
     Ok(json!({ "dialog": "DecimalFormat", "sheet_id": sheet_id.as_str() }))
 }
 

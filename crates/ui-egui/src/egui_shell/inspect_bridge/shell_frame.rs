@@ -11,7 +11,7 @@ use crate::control_io::host_routing::contextual_command_params;
 use crate::dialogs_canvas::ActiveDialog;
 #[cfg(any(test, feature = "test-support"))]
 use crate::egui_shell::FrameInspectEntryInput;
-use crate::egui_shell::app_modals::render_app_modal;
+use crate::egui_shell::app_modals::{render_app_modal, render_decimal_format_popover};
 use crate::egui_shell::center_stage::{CenterStageContext, render_center_stage};
 use crate::egui_shell::command_palette::render_command_palette;
 use crate::egui_shell::fit_modal::{render_fit_modal, render_hook_constant_modal};
@@ -526,6 +526,23 @@ pub fn render_egui_shell_frame_with_host(
 
     if let Some(url) = crate::egui_shell::ui_kit::take_term_manual_link_request(&ctx) {
         intents.push(UiIntent::OpenAllowlistedUrl { url });
+    }
+
+    let doc = app.document();
+    let keep_decimal_popover = !decision.modal_backdrop_active
+        && !live_top_chrome.is_stage_hidden(app)
+        && views.app_modals.decimal_format_popover.as_ref().is_some_and(|p| {
+            let sid = p.sheet_id();
+            let exists = doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some();
+            exists && doc.active_sheet_id == p.opened_active_sheet_id
+        });
+    if !keep_decimal_popover {
+        if views.app_modals.decimal_format_popover.is_some() {
+            views.app_modals.decimal_format_popover = None;
+            intents.push(UiIntent::CloseDecimalFormatPopover);
+        }
+    } else {
+        render_decimal_format_popover(&ctx, app, &mut views.app_modals, top_rep.total_height_pt, &tokens, meta, intents);
     }
 
     // Catch-all boundary flush (`R17.10`, `#125`): if any intent was queued this frame while a

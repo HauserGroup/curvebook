@@ -17,7 +17,6 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::decimal_format::{DecimalFormatModalState, emit_decimal_format_commit, render_decimal_format_body};
 use super::external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, emit_authorize_external_links_commit, emit_relink_external_source_commit,
     render_authorize_external_links_body, render_relink_external_source_body,
@@ -39,7 +38,6 @@ pub enum ShellActionModal {
         sheet_id: SheetId,
         title: String,
     },
-    DecimalFormat(DecimalFormatModalState),
     RecodeLevels {
         sheet_id: SheetId,
         columns: Vec<(usize, String)>,
@@ -247,7 +245,6 @@ pub(crate) fn render_shell_action_modal(
     let (widget_id, title_owned, preferred_w) = match &dialog {
         ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
         ShellActionModal::RenameSheet { .. } => ("dialog.sheet.rename", String::from("Rename Sheet"), 400.0),
-        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", tr(locale, "dialog.decimal_format.title").to_owned(), 420.0),
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 736.0),
@@ -314,7 +311,6 @@ pub(crate) fn render_shell_action_modal(
                     **enter_ref = submitted;
                     valid
                 }
-                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, locale, df),
                 ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                     render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
                 }
@@ -403,8 +399,7 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
-                        ShellActionModal::DecimalFormat(_)
-                        | ShellActionModal::FillSeries(_)
+                        ShellActionModal::FillSeries(_)
                         | ShellActionModal::UserManual { .. }
                         | ShellActionModal::HelpLinks => "Enter valid values before continuing",
                     });
@@ -752,7 +747,6 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
                 }));
             }
         }
-        ShellActionModal::DecimalFormat(df) => emit_decimal_format_commit(df, intents),
         ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
             if let Some((col_idx, _)) = columns.get(*selected_col_pos) {
                 let mut map = std::collections::BTreeMap::new();

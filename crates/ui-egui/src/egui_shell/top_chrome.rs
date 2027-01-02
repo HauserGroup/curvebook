@@ -100,6 +100,7 @@ pub struct TopChromeLiveViews {
     pub trailing_collapsed_rail: bool,
     pub row_titles_collapsed: bool,
     pub launcher_open: bool,
+    pub decimal_format_popover_open: bool,
     pub active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
 }
 
@@ -136,6 +137,7 @@ impl TopChromeLiveViews {
             trailing_collapsed_rail: views.trailing_collapsed_rail,
             row_titles_collapsed: views.column_grid.row_titles_collapsed,
             launcher_open: views.launcher_open,
+            decimal_format_popover_open: views.app_modals.decimal_format_popover.is_some(),
             active_easter_egg: views.active_easter_egg,
         }
     }

@@ -336,14 +336,23 @@ fn decimal_format_modal_preserves_uniform_and_mixed_decimals_and_results() {
         let mut driver = make_guard_driver(app);
         driver.run_settled();
 
-        let lbl = format!("DecimalFormat DataTable OK [{name}]");
-        if let Err(e) = click_modal_action(&mut driver, "modal.ok", &lbl) {
+        let lbl = format!("DecimalFormat DataTable Escape [{name}]");
+        let undo_before = driver.state().app.session().undo_depth();
+        if driver.state().app.active_modal_kind().is_some() {
+            failures.push(format!("{lbl}: expected non-blocking popover (active_modal_kind == None)"));
+        }
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
+        if driver.state().views.app_modals.decimal_format_popover.is_some() {
+            failures.push(format!("{lbl}: popover did not close on Escape"));
+        }
+        let undo_after = driver.state().app.session().undo_depth();
+        if undo_after != undo_before {
+            failures.push(format!("{lbl}: untouched Escape grew undo_depth {undo_before} -> {undo_after}"));
+        }
+        let after = serde_json::to_value(driver.state().app.document().data_sheet(&sid).unwrap()).unwrap();
+        if let Err(e) = check_json_identical(&lbl, &before, &after) {
             failures.push(e);
-        } else {
-            let after = serde_json::to_value(driver.state().app.document().data_sheet(&sid).unwrap()).unwrap();
-            if let Err(e) = check_json_identical(&lbl, &before, &after) {
-                failures.push(e);
-            }
         }
     }
 
@@ -363,14 +372,23 @@ fn decimal_format_modal_preserves_uniform_and_mixed_decimals_and_results() {
             let mut driver = make_guard_driver(app);
             driver.run_settled();
 
-            let lbl = format!("DecimalFormat ResultSheet OK [{name}][{locale}]");
-            if let Err(e) = click_modal_action(&mut driver, "modal.ok", &lbl) {
+            let lbl = format!("DecimalFormat ResultSheet Escape [{name}][{locale}]");
+            let undo_before = driver.state().app.session().undo_depth();
+            if driver.state().app.active_modal_kind().is_some() {
+                failures.push(format!("{lbl}: expected non-blocking popover (active_modal_kind == None)"));
+            }
+            driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+            driver.run_settled();
+            if driver.state().views.app_modals.decimal_format_popover.is_some() {
+                failures.push(format!("{lbl}: popover did not close on Escape"));
+            }
+            let undo_after = driver.state().app.session().undo_depth();
+            if undo_after != undo_before {
+                failures.push(format!("{lbl}: untouched Escape grew undo_depth {undo_before} -> {undo_after}"));
+            }
+            let after = serde_json::to_value(driver.state().app.document().result_sheet(&rid).unwrap()).unwrap();
+            if let Err(e) = check_json_identical(&lbl, &before, &after) {
                 failures.push(e);
-            } else {
-                let after = serde_json::to_value(driver.state().app.document().result_sheet(&rid).unwrap()).unwrap();
-                if let Err(e) = check_json_identical(&lbl, &before, &after) {
-                    failures.push(e);
-                }
             }
         }
     }
@@ -848,7 +866,7 @@ fn decimal_format_result_sheet_noop_and_custom_p_value_retention() {
 
     let mut failures = Vec::new();
 
-    // 1. Untouched OK must NOT emit AnalysisUpdateParams (undo_depth unchanged)
+    // 1. Untouched Escape must NOT emit AnalysisUpdateParams (undo_depth unchanged)
     {
         let mut app = UiApp::from_session(Session::from_document(doc.clone()));
         select_sheet_app_synced(&mut app, "res-nl").unwrap();
@@ -857,18 +875,21 @@ fn decimal_format_result_sheet_noop_and_custom_p_value_retention() {
         app.sync_views();
         let mut driver = make_guard_driver(app);
         driver.run_settled();
-        click_modal_action(&mut driver, "modal.ok", "ResultSheet DecimalFormat untouched OK").unwrap();
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
+        if driver.state().views.app_modals.decimal_format_popover.is_some() {
+            failures.push(String::from("ResultSheet DecimalFormat popover did not close on Escape"));
+        }
         let undo_after = driver.state().app.session().undo_depth();
         if undo_after != undo_before {
-            failures.push(format!("ResultSheet DecimalFormat untouched OK grew undo_depth {undo_before} -> {undo_after}"));
+            failures.push(format!("ResultSheet DecimalFormat untouched Escape grew undo_depth {undo_before} -> {undo_after}"));
         }
     }
 
-    // 2. Toggle Custom (5, Some(0.0005)) -> APA -> Custom must restore (5, Some(0.0005)) and preview scientific notation
+    // 2. Live toggle Custom (5, Some(0.0005)) -> APA (commits live) -> Custom (restores (5, Some(0.0005)))
     {
         let mut app = UiApp::from_session(Session::from_document(doc));
         select_sheet_app_synced(&mut app, "res-nl").unwrap();
-        let undo_before = app.session().undo_depth();
         ui_cmd(&mut app, "ui.table.decimalFormat.open", json!({ "sheet_id": "res-nl" })).unwrap();
         app.sync_views();
         let mut driver = make_guard_driver(app);
@@ -887,18 +908,19 @@ fn decimal_format_result_sheet_noop_and_custom_p_value_retention() {
 
         driver.click_widget_id("dialog.table.decimal_format.p_apa").unwrap();
         driver.run_settled();
+        let mid_p = driver.state().app.document().result_sheet(&rid).unwrap().analysis.p_value_format;
+        if mid_p != PValueFormat::Apa {
+            failures.push(format!("Clicking APA style must update p_value_format live (got `{mid_p:?}`)"));
+        }
         driver.click_widget_id("dialog.table.decimal_format.p_custom").unwrap();
         driver.run_settled();
-        click_modal_action(&mut driver, "modal.ok", "ResultSheet DecimalFormat toggle-back OK").unwrap();
 
         let after_p = driver.state().app.document().result_sheet(&rid).unwrap().analysis.p_value_format;
         if after_p != saved_p {
             failures.push(format!("Custom P-value toggle-back lost threshold/decimals: expected `{saved_p:?}`, got `{after_p:?}`"));
         }
-        let undo_after = driver.state().app.session().undo_depth();
-        if undo_after != undo_before {
-            failures.push(format!("ResultSheet DecimalFormat toggle-back net-noop grew undo_depth {undo_before} -> {undo_after}"));
-        }
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
     }
 
     assert_zero_failures("decimal_format_result_sheet", &failures);
@@ -1212,27 +1234,51 @@ fn decimal_format_datatable_already_selected_and_toggle_back_noop() {
     doc.active_sheet_id = Some(SheetId::new("ds-u3"));
     let mut failures = Vec::new();
 
-    for (case_name, clicks) in [
-        ("reclick_fixed", vec!["dialog.table.decimal_format.fixed"]),
-        ("toggle_auto_fixed", vec!["dialog.table.decimal_format.auto", "dialog.table.decimal_format.fixed"]),
-        ("step_up_down", vec!["dialog.table.decimal_format.decimals.inc", "dialog.table.decimal_format.decimals.dec"]),
-    ] {
+    // Re-clicking an already-selected radio option in the live popover must emit zero undo steps.
+    {
         let mut app = UiApp::from_session(Session::from_document(doc.clone()));
         let undo_before = app.session().undo_depth();
         ui_cmd(&mut app, "ui.table.decimalFormat.open", json!({ "sheet_id": "ds-u3" })).unwrap();
         app.sync_views();
         let mut driver = make_guard_driver(app);
         driver.run_settled();
-        for wid in clicks {
-            scroll_modal_until_visible(&mut driver, wid);
-            driver.click_widget_id(wid).unwrap();
-            driver.run_settled();
-        }
-        click_modal_action(&mut driver, "modal.ok", case_name).unwrap();
+        driver.click_widget_id("dialog.table.decimal_format.fixed").unwrap();
+        driver.run_settled();
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
         let undo_after = driver.state().app.session().undo_depth();
         if undo_after != undo_before {
-            failures.push(format!("{case_name}: DataTable DecimalFormat net-noop grew undo_depth {undo_before} -> {undo_after}"));
+            failures.push(format!("reclick_fixed: DataTable DecimalFormat noop grew undo_depth {undo_before} -> {undo_after}"));
         }
+    }
+
+    // Live stepper immediately commits display_decimals without OK.
+    {
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        ui_cmd(&mut app, "ui.table.decimalFormat.open", json!({ "sheet_id": "ds-u3" })).unwrap();
+        app.sync_views();
+        let mut driver = make_guard_driver(app);
+        driver.run_settled();
+        driver.click_widget_id("dialog.table.decimal_format.decimals.inc").unwrap();
+        driver.run_settled();
+        let dec_after_inc = match &driver.state().app.document().data_sheet(&SheetId::new("ds-u3")).unwrap().archetype {
+            TableArchetype::Column(c) => c.data_sets[0].display_decimals,
+            _ => None,
+        };
+        if dec_after_inc != Some(4) {
+            failures.push(format!("step_inc: expected live display_decimals Some(4), got {dec_after_inc:?}"));
+        }
+        driver.click_widget_id("dialog.table.decimal_format.decimals.dec").unwrap();
+        driver.run_settled();
+        let dec_after_dec = match &driver.state().app.document().data_sheet(&SheetId::new("ds-u3")).unwrap().archetype {
+            TableArchetype::Column(c) => c.data_sets[0].display_decimals,
+            _ => None,
+        };
+        if dec_after_dec != Some(3) {
+            failures.push(format!("step_dec: expected live display_decimals Some(3), got {dec_after_dec:?}"));
+        }
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
     }
 
     assert_zero_failures("decimal_format_datatable_noop", &failures);

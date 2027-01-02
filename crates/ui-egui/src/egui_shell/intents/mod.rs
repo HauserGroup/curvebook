@@ -563,6 +563,10 @@ pub enum UiIntent {
     },
     CloseFindReplace,
     CloseShellActionModal,
+    ToggleDecimalFormatPopover {
+        anchor_rect: Option<egui::Rect>,
+    },
+    CloseDecimalFormatPopover,
     ExecuteFindReplace {
         replace_all: bool,
         find_query: String,
@@ -1208,6 +1212,8 @@ impl UiIntent {
             | Self::OpenFindReplace { .. }
             | Self::CloseFindReplace
             | Self::CloseShellActionModal
+            | Self::ToggleDecimalFormatPopover { .. }
+            | Self::CloseDecimalFormatPopover
             | Self::CopyImportWarnings
             | Self::UpdateCsvExportOptions(_)
             | Self::SetFormulaBarInput { .. }

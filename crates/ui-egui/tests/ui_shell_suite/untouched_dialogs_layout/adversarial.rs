@@ -906,22 +906,23 @@ fn run_cross_open_workspace_and_partial_checks(
         check_layout_unchanged(doc, driver, "l-b", "CrossOpen FormatImage l-b", failures);
     }
 
-    // 9. DecimalFormat: ds-dec-a (pick Fixed) -> Cancel -> ds-dec-b (mixed) -> OK untouched
+    // 9. DecimalFormat live popover: open on ds-dec-a -> Escape -> open on ds-dec-b (mixed) -> Escape untouched
     {
         let before_a = serde_json::to_value(doc.data_sheet(&SheetId::new("ds-dec-a")).unwrap()).unwrap();
         let before_b = serde_json::to_value(doc.data_sheet(&SheetId::new("ds-dec-b")).unwrap()).unwrap();
         ui_cmd(&mut driver.state_mut().app, "ui.table.decimalFormat.open", json!({ "sheet_id": "ds-dec-a" })).unwrap();
-        let sa = driver.state().app.egui_views.app_modals.shell_action.clone();
-        driver.state_mut().views.app_modals.shell_action = sa;
+        let pop_a = driver.state().app.egui_views.app_modals.decimal_format_popover.clone();
+        driver.state_mut().views.app_modals.decimal_format_popover = pop_a;
         driver.run_settled();
-        collect_err(failures, must_click_modal_widget(driver, "dialog.table.decimal_format.fixed", "CrossOpen DecimalFormat A"));
-        collect_err(failures, click_modal_action(driver, "modal.cancel", "CrossOpen DecimalFormat A Cancel"));
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
 
         ui_cmd(&mut driver.state_mut().app, "ui.table.decimalFormat.open", json!({ "sheet_id": "ds-dec-b" })).unwrap();
-        let sb = driver.state().app.egui_views.app_modals.shell_action.clone();
-        driver.state_mut().views.app_modals.shell_action = sb;
+        let pop_b = driver.state().app.egui_views.app_modals.decimal_format_popover.clone();
+        driver.state_mut().views.app_modals.decimal_format_popover = pop_b;
         driver.run_settled();
-        collect_err(failures, click_modal_action(driver, "modal.ok", "CrossOpen DecimalFormat B OK"));
+        driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        driver.run_settled();
         let after_a = serde_json::to_value(driver.state().app.document().data_sheet(&SheetId::new("ds-dec-a")).unwrap()).unwrap();
         let after_b = serde_json::to_value(driver.state().app.document().data_sheet(&SheetId::new("ds-dec-b")).unwrap()).unwrap();
         collect_err(failures, check_json_identical("CrossOpen DecimalFormat ds-dec-a", &before_a, &after_a));

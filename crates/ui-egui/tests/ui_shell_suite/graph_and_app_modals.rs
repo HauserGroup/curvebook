@@ -4692,7 +4692,13 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
             if let Some((wid, txt)) = textbox {
                 set_textbox(&mut drv, wid, txt)?;
             }
-            drv.click_widget_id(if cmd == "app.manual" { "dialog.help.manual.close" } else { "modal.ok" })?;
+            if cmd == "ui.table.decimalFormat.open" {
+                assert!(has_widget(&drv, "dialog.table.decimal_format"), "DecimalFormat live popover must open");
+                drv.press_egui_key(Key::Escape, Modifiers::NONE);
+                drv.run_settled();
+            } else {
+                drv.click_widget_id(if cmd == "app.manual" { "dialog.help.manual.close" } else { "modal.ok" })?;
+            }
         }
         assert_eq!(drv.state().app.document().data_sheets.first().map(|s| s.id.as_str()), Some("xy-cmd"));
         assert!(data_sheet(&drv.state().app, "xy-cmd")?.archetype.row_count() >= 5);
@@ -4862,17 +4868,120 @@ fn decimal_format_modal_preserves_existing_custom_pvalue_format() -> TestRes {
     let expected = curvebook_doc::PValueFormat::Custom { decimals: 6, scientific_below: None };
     assert_eq!(result_sheet(&app, &rs_id)?.analysis.p_value_format, expected);
 
-    let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    let modal = curvebook_ui_egui::egui_shell::app_modals::build_decimal_format_modal(driver.state().app.document(), &rs_id, None)
-        .ok_or("expected DecimalFormat modal for rs-1")?;
-    driver.state_mut().views.app_modals.shell_action = Some(modal);
-    driver.step_single_frame();
-    driver.step_single_frame();
-    assert!(has_widget(&driver, "dialog.table.decimal_format.p_custom"), "DecimalFormat modal must expose Custom P-value format option");
+    let mut driver = make_commit_driver(app);
+    let popover = curvebook_ui_egui::egui_shell::app_modals::build_decimal_format_popover(driver.state().app.document(), &rs_id, None, None)
+        .ok_or("expected DecimalFormat popover for rs-1")?;
+    driver.state_mut().views.app_modals.decimal_format_popover = Some(popover);
+    driver.run_settled();
+    assert_eq!(
+        driver.state().app.active_modal_kind(),
+        None,
+        "DecimalFormat popover must be non-blocking (no modal backdrop scrim)"
+    );
+    assert!(has_widget(&driver, "dialog.table.decimal_format.p_custom"), "DecimalFormat popover must expose Custom P-value format option");
 
-    driver.click_widget_id("modal.ok")?;
-    assert!(driver.state().views.app_modals.shell_action.is_none(), "DecimalFormat modal should close on Apply");
+    let undo_before = driver.state().app.session().undo_depth();
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.decimal_format_popover.is_none(), "DecimalFormat popover should close on Escape");
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before, "dismissing untouched popover must emit zero commands");
     assert_eq!(result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format, expected);
+    Ok(())
+}
+
+#[test]
+fn decimal_format_live_popover_commits_and_dismisses_cleanly() -> TestRes {
+    let mut app = UiApp::new();
+    exec_batch(
+        &mut app,
+        &[
+            ("project.new", json!({ "title": "Live Decimal Format Popover" })),
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false, "auto_info": false }),
+            ),
+            (
+                "table.setCells",
+                json!({ "sheet_id": "ds-1", "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 10.0 },
+                { "row": 1, "col": 0, "value": 2.0 }, { "row": 1, "col": 1, "value": 11.0 },
+                { "row": 2, "col": 0, "value": 3.0 }, { "row": 2, "col": 1, "value": 12.0 }
+            ] }),
+            ),
+            ("stats.run", json!({ "sheet_id": "rs-1", "source_sheet_id": "ds-1", "kind": "descriptive_stats" })),
+            ("sheet.select", json!({ "sheet_id": "rs-1" })),
+        ],
+    )?;
+    app.sync_views();
+
+    let rs_id = SheetId::new("rs-1");
+    let mut driver = make_commit_driver(app);
+    driver.run_settled();
+
+    // 1. Click toolbar button to open anchored popover; verify non-blocking (ActiveModalKind::None).
+    driver.click_widget_id("toolbar.decimal_format")?;
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.decimal_format_popover.is_some(), "toolbar click must open DecimalFormat popover");
+    assert!(
+        driver.state().views.app_modals.decimal_format_popover.as_ref().and_then(|p| p.anchor_rect).is_some(),
+        "toolbar click must capture anchor_rect"
+    );
+    assert_eq!(driver.state().app.active_modal_kind(), None);
+
+    // 2. Dismiss via outside click emits zero commands.
+    let undo_before = driver.state().app.session().undo_depth();
+    driver.click_at(Pos2::new(20.0, 760.0))?;
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.decimal_format_popover.is_none(), "outside click must dismiss popover");
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before);
+
+    // 3. Reopen, click APA style -> NEJM style -> Custom + stepper; each commits live, and edit.undo reverts cleanly.
+    driver.click_widget_id("toolbar.decimal_format")?;
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.decimal_format.p_apa")?;
+    driver.run_settled();
+    assert_eq!(result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format, curvebook_doc::PValueFormat::Apa);
+
+    driver.click_widget_id("dialog.table.decimal_format.p_nejm")?;
+    driver.run_settled();
+    assert_eq!(result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format, curvebook_doc::PValueFormat::Nejm);
+
+    driver.click_widget_id("dialog.table.decimal_format.p_custom")?;
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.decimal_format.p_decimals.inc")?;
+    driver.run_settled();
+    assert_eq!(
+        result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format,
+        curvebook_doc::PValueFormat::Custom { decimals: 5, scientific_below: None }
+    );
+
+    // Undo reverts Custom(5) -> Custom(4) -> NEJM -> APA.
+    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
+    assert_eq!(
+        result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format,
+        curvebook_doc::PValueFormat::Custom { decimals: 4, scientific_below: None }
+    );
+    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
+    assert_eq!(result_sheet(&driver.state().app, &rs_id)?.analysis.p_value_format, curvebook_doc::PValueFormat::Nejm);
+
+    // 4. Switch to DataTable: toolbar button opens popover, clicking Fixed + stepper updates display_decimals live, clicking toolbar button again toggles closed.
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "ds-1" }))?;
+    driver.run_settled();
+    driver.click_widget_id("toolbar.decimal_format")?;
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.decimal_format.fixed")?;
+    driver.run_settled();
+    driver.click_widget_id("dialog.table.decimal_format.decimals.inc")?;
+    driver.run_settled();
+    let col_dec = match &data_sheet(&driver.state().app, "ds-1")?.archetype {
+        TableArchetype::Column(c) => c.data_sets[0].display_decimals,
+        _ => None,
+    };
+    assert_eq!(col_dec, Some(4), "DataTable decimal stepper must commit live");
+
+    driver.click_widget_id("toolbar.decimal_format")?;
+    driver.run_settled();
+    assert!(driver.state().views.app_modals.decimal_format_popover.is_none(), "re-clicking toolbar button must toggle popover closed");
     Ok(())
 }
 
@@ -4970,7 +5079,7 @@ fn ui_table_clear_clears_selected_xy_x_and_survival_time_and_guards_generated_x(
 
 #[test]
 fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> TestRes {
-    use curvebook_ui_egui::egui_shell::app_modals::{DecimalFormatModalState, ShellActionModal, build_decimal_format_modal};
+    use curvebook_ui_egui::egui_shell::app_modals::{DecimalFormatPopoverKind, build_decimal_format_popover};
 
     let mut app = UiApp::new();
     exec_batch(
@@ -4981,20 +5090,20 @@ fn decimal_format_preserves_automatic_y_and_refreshes_on_target_change() -> Test
         ],
     )?;
 
-    let modal = build_decimal_format_modal(app.document(), &SheetId::new("xy-dec"), Some(0)).ok_or("expected DecimalFormat modal")?;
-    match modal {
-        ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { is_xy, selected_target, automatic, target_decimals, .. }) => {
+    let popover = build_decimal_format_popover(app.document(), &SheetId::new("xy-dec"), Some(0), None).ok_or("expected DecimalFormat popover")?;
+    match popover.kind {
+        DecimalFormatPopoverKind::DataTable { is_xy, selected_target, automatic, target_decimals, .. } => {
             assert!(is_xy && selected_target == 2 && automatic);
             assert_eq!((target_decimals.get(1).copied().flatten(), target_decimals.get(2).copied().flatten()), (Some(2), None));
         }
-        other => return Err(format!("unexpected modal: {other:?}")),
+        other => return Err(format!("unexpected popover: {other:?}")),
     }
 
     app.grid.select_single_for_sheet(&SheetId::new("xy-dec"), GridCellCoord::new(0, 0, 0));
     let _ = ui_cmd(&mut app, "ui.table.decimalFormat.open", json!({}))?;
     let mut drv = make_commit_driver(app);
     drv.run_settled();
-    drv.click_widget_id("modal.ok")?;
+    drv.press_egui_key(Key::Escape, Modifiers::NONE);
     drv.run_settled();
     let xy = xy_table(&drv.state().app, "xy-dec")?;
     assert_eq!((xy.x_display_decimals, xy.data_sets[0].display_decimals), (Some(2), None));

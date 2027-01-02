@@ -208,6 +208,8 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
         | UiIntent::CloseShellActionModal
+        | UiIntent::ToggleDecimalFormatPopover { .. }
+        | UiIntent::CloseDecimalFormatPopover
         | UiIntent::ExecuteFindReplace { .. }
         | UiIntent::CopyImportWarnings
         | UiIntent::UpdateCsvExportOptions(_) => apply_app_modal_intent(app, intent),
@@ -858,6 +860,25 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
         }
         UiIntent::CloseShellActionModal => {
             app.egui_views.app_modals.shell_action = None;
+        }
+        UiIntent::CloseDecimalFormatPopover => {
+            app.egui_views.app_modals.decimal_format_popover = None;
+        }
+        UiIntent::ToggleDecimalFormatPopover { anchor_rect } => {
+            if app.egui_views.app_modals.decimal_format_popover.is_some() {
+                app.egui_views.app_modals.decimal_format_popover = None;
+            } else {
+                let doc = app.session.document();
+                let target_sheet = doc
+                    .active_sheet_id
+                    .clone()
+                    .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen) || doc.result_sheet(id).is_some_and(|rs| !rs.is_imported()));
+                if let Some(sheet_id) = target_sheet {
+                    let preferred_col = app.shell.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col);
+                    app.egui_views.app_modals.decimal_format_popover =
+                        crate::egui_shell::app_modals::build_decimal_format_popover(doc, &sheet_id, preferred_col, anchor_rect);
+                }
+            }
         }
         UiIntent::ExecuteFindReplace { replace_all, find_query, replace_with, match_case, match_entire_cell } => {
             return find_replace::apply_find_replace_on_active_sheet(app, replace_all, &find_query, &replace_with, match_case, match_entire_cell);

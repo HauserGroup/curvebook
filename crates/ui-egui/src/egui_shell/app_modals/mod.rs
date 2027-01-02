@@ -37,7 +37,7 @@ use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 pub(crate) use about_cite::render_about_modal;
-pub use decimal_format::{DecimalFormatModalState, build_decimal_format_modal};
+pub use decimal_format::{DecimalFormatPopoverKind, DecimalFormatPopoverState, build_decimal_format_popover, render_decimal_format_popover};
 pub(crate) use export_figure::{build_export_figure_commands, gallery_selected_renderable_ids};
 pub use external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
@@ -300,6 +300,7 @@ pub struct AppModalsEguiState {
     pub export_docx_focus_requested: bool,
     pub(super) export_docx_was_open: bool,
     pub shell_action: Option<ShellActionModal>,
+    pub decimal_format_popover: Option<DecimalFormatPopoverState>,
 }
 
 impl Default for AppModalsEguiState {
@@ -339,6 +340,7 @@ impl Default for AppModalsEguiState {
             export_docx_focus_requested: false,
             export_docx_was_open: false,
             shell_action: None,
+            decimal_format_popover: None,
         }
     }
 }
@@ -450,6 +452,7 @@ impl AppModalsEguiState {
         self.export_docx_focus_requested = false;
         self.export_docx_was_open = false;
         self.shell_action = None;
+        self.decimal_format_popover = None;
     }
 }
 
