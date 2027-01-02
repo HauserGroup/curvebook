@@ -419,6 +419,7 @@ pub(super) fn render_stat_mv_data_tab(
                             mv_status_column: sc,
                             mv_group_column: gc,
                             mv_group_columns: gcs,
+                            reference_group,
                             ..
                         }) = &mut next.kind
                         {
@@ -470,7 +471,8 @@ pub(super) fn render_stat_mv_data_tab(
                                 }
                             }
                             if *gc != prev_group.0 || *gcs != prev_group.1 {
-                                // The control and pairs were levels of the previous cohort column(s).
+                                // The reference, control and pairs were levels of the previous cohort column(s).
+                                *reference_group = None;
                                 super::reset_level_numbers(multiplicity);
                                 next.level_numbering.clear();
                             }

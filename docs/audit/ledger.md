@@ -146,6 +146,69 @@ Each fix carries a test that failed on the old code. See [the run file](runs/202
 - **Trigger / Impact:** The figure says *1 of 3 comparisons shown* and its caption says otherwise.
 - **Suggested Fix:** Repeat the wording the figure shows. Small wording fixes came with it: table rows are numbered from 1, and *Empty view* is said once.
 
+### CB-2132 — An image dropped on a figure is inserted twice (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `apps/curvebook/src/gui_window.rs`, `crates/ui-egui/src/egui_shell/canvas_view.rs`
+- **Evidence:** Since `4bd9e580d` the canvas places the image at the drop point, and the window's own file-drop handler inserts it again.
+- **Trigger / Impact:** Drop a picture on a graph or layout: two images appear, and undo removes only one.
+- **Suggested Fix:** The window leaves out images the canvas has already queued. Test: `desktop_window_inserts_a_dropped_image_once`.
+
+### CB-2133 — The survival reference group survives a change of cohort column (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/model_formula.rs`
+- **Evidence:** Changing the cohort column cleared the control and the pairs but not `reference_group`.
+- **Trigger / Impact:** The analysis then fails on a level that is not in the new column.
+- **Suggested Fix:** Clear it too. Test: `mv_km_cohort_column_change_resets_multiplicity_level_numbers`.
+
+### CB-2134 — A pending study design is applied to the wrong columns after an insert (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/study_design_panel.rs`, `crates/ui-egui/src/app_commands.rs`
+- **Evidence:** Roles are stored by column position, and a draft with unsaved edits was never refreshed. It also stayed when another project was opened.
+- **Trigger / Impact:** Pick roles, insert a column, press Apply: each role lands one column off.
+- **Suggested Fix:** Start the roles again when columns move, keep typed text, and drop the draft with the project. Test: `pending_study_design_roles_restart_when_columns_move`.
+
+### CB-2135 — A function is inserted inside the formula of another column (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/mv_formula.rs`
+- **Evidence:** The remembered caret position was kept when another formula was shown.
+- **Trigger / Impact:** Select another calculated column and click a function: the text lands at the old position.
+- **Suggested Fix:** Forget the caret with the old text. Test: `formula_caret_is_forgotten_when_another_column_is_shown`.
+
+### CB-2136 — The one-sided methods text swaps the groups after the levels are reordered (fixed)
+- **Severity:** `P1` · Pass 1
+- **Location:** `crates/methods-report/src/describe_groups/two_group.rs`
+- **Evidence:** The text read the current level order of the table, while the result keeps the order it was set up with.
+- **Trigger / Impact:** The report states the opposite hypothesis to the one tested.
+- **Suggested Fix:** Use the stored order. Test: `one_sided_alternative_follows_the_stored_group_order`.
+
+### CB-2137 — The linear residual table numbers points, not table rows (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/fit/src/result/linear.rs`
+- **Evidence:** The column *Row* counted the points used in the fit.
+- **Trigger / Impact:** After a blank or filtered row every following number names the wrong row of the data.
+- **Suggested Fix:** Use the row stored with each point. Test: `residual_rows_name_the_table_row`.
+
+### CB-2138 — The methods text names a hazard-ratio reference that was not used (fixed)
+- **Severity:** `P2` · Pass 1
+- **Location:** `crates/methods-report/src/describe_models/mod.rs`
+- **Evidence:** The sentence depended on the setting alone. Explicit pairs set their own direction, and a single cohort has no hazard ratio.
+- **Trigger / Impact:** *Hazard ratios use X as the reference denominator* is printed when it is untrue.
+- **Suggested Fix:** Print it only when the reference sets the direction. Test: `km_reference_sentence_needs_a_hazard_ratio_it_directs`.
+
+### CB-2139 — Parentheses in a group name garble the row-wise t test text (fixed)
+- **Severity:** `P3` · Pass 1
+- **Location:** `crates/methods-report/src/describe_groups/two_group.rs`
+- **Evidence:** The direction was cut from the column header at the last opening parenthesis.
+- **Trigger / Impact:** Groups *Dose (mg)* and *Veh (mg)* give *difference (mg))*.
+- **Suggested Fix:** Cut at the first one. Test: `describe_multiple_row_tests_matches_actual_test_scale_correction_and_group_names`.
+
+### CB-2140 — An excluded row without a subject ID counts as two omitted rows (fixed)
+- **Severity:** `P3` · Pass 1
+- **Location:** `crates/stats/src/two_group/sheet/extract.rs`
+- **Evidence:** It was counted as excluded and as missing its partner.
+- **Trigger / Impact:** The omitted-row counts in the result and the report are too high.
+- **Suggested Fix:** Count one reason, exclusion first. Test: `tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_positional`.
+
 ### Unsettled leads
 
 Questions reviewers raised but did not confirm. They are not findings: reproduce one before giving it an ID, and delete it once settled.

@@ -777,3 +777,42 @@ fn mv_formula_follow_moved_columns_rejects_duplicate_and_untitled_retargets() {
     assert_eq!(st3.mv.synced_col, None, "untitled column delete must clear synced_col");
     assert!(st3.mv.formula_draft.is_empty() && !st3.mv.draft_dirty);
 }
+
+/// `CB-2134`: study roles are stored by column position, so a pending draft must not survive a column
+/// insert and land on the neighbouring column. Typed text stays.
+#[test]
+fn pending_study_design_roles_restart_when_columns_move() {
+    let table = |titles: &[&str]| {
+        let mut mv = curvebook_doc::MultipleVariablesTable::new(titles.len(), 2).expect("mv");
+        for (var, title) in mv.variables.iter_mut().zip(titles) {
+            var.title = (*title).to_owned();
+        }
+        DataSheet::new(SheetId::new("mv"), "Study", TableArchetype::MultipleVariables(mv)).expect("sheet")
+    };
+    let mut state = StudyDesignStudioState::default();
+    state.sync_from_sheet(&table(&["Arm", "Mouse", "Weight"]), 1);
+    state.draft.allocation = Some(curvebook_doc::StudySourceRef::Column { col: 0 });
+    state.quantity_draft = String::from("Body weight");
+    state.dirty = true;
+
+    state.sync_from_sheet(&table(&["Arm", "Mouse", "Weight"]), 2);
+    assert!(state.draft.allocation.is_some(), "an unrelated edit keeps the draft");
+
+    state.sync_from_sheet(&table(&["Note", "Arm", "Mouse", "Weight"]), 3);
+    assert_eq!(state.draft.allocation, None);
+    assert_eq!(state.quantity_draft, "Body weight");
+    assert!(state.dirty);
+}
+
+/// `CB-2135`: the caret of one formula must not place inserted text inside another.
+#[test]
+fn formula_caret_is_forgotten_when_another_column_is_shown() {
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 2).expect("mv");
+    mv.variables[1].source = curvebook_doc::VariableSource::Calculated { formula: String::from("ln(A) + 1") };
+    let ds = DataSheet::new(SheetId::new("mv"), "Calc", TableArchetype::MultipleVariables(mv.clone())).expect("sheet");
+    let mut state = TrailingStudioEguiState::default();
+    mv_formula::sync_mv_formula_drafts(&ds, &mv, 0, &mut state);
+    state.mv.formula_caret = Some(2);
+    mv_formula::sync_mv_formula_drafts(&ds, &mv, 1, &mut state);
+    assert_eq!((state.mv.formula_draft.as_str(), state.mv.formula_caret), ("ln(A) + 1", None));
+}

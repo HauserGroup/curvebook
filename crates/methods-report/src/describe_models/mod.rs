@@ -766,7 +766,17 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             let mut runs = vec![plain(format!(
                 "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode} (pointwise CIs omitted as unavailable at S(t) = 0 and S(t) = 1 where boundary Greenwood variance is indeterminate or zero).{comparison_sentence}"
             ))];
-            if let Some(ref_grp) = reference_group {
+            // Explicit pairs set their own direction, and a single cohort has no hazard ratio.
+            let has_tab = |id: &str| res.tabs.iter().any(|t| t.id == id);
+            let free_direction = multiplicity.selected_pairs.is_none();
+            let reference_sets_direction = if up_to_date {
+                has_tab("hazard-ratio") || (free_direction && has_tab("survival-pairwise"))
+            } else {
+                !is_single_cohort && !paired_multi_endpoints && (free_direction || est_cohorts == Some(2))
+            };
+            if let Some(ref_grp) = reference_group
+                && reference_sets_direction
+            {
                 let ref_label = match ref_grp {
                     curvebook_doc::StableGroupRef::Level { label } => label.trim().to_owned(),
                     curvebook_doc::StableGroupRef::Column { index } => column_title_at(source_ds, *index),

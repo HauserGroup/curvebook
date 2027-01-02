@@ -1,7 +1,7 @@
 # 2027-01-02 · general-findings
 
-**Now:** step 2 of 6, reproducing candidates · updated 15:16 · deadline 19:03
-**So far:** 2 confirmed (CB-2119, CB-2120), 0 fixed
+**Now:** step 4 of 6, fixing · updated 15:55 · deadline 19:03
+**So far:** 22 confirmed (CB-2119 to CB-2140), 22 fixed
 **Decisions for you:** none
 
 Special class, set by the maintainer: general findings of bugs, hardening, performance and simplification (the four passes in [ledger.md](../ledger.md)), with priority on code added or changed in `v0.5.0..HEAD`. Findings get `CB-` numbers and full entries in the ledger, as the maintainer asked, instead of `F` numbers here.
@@ -23,6 +23,9 @@ This class has no single rule, so it has no single guard and no old commit to pr
 - 15:19 The numerics searcher reported four findings. The special functions agreed with independent references.
 - 15:28 Engine suite with all fixes so far: 234 + 903 tests, 0 failed. The new tests for CB-2121, 2123 and 2126 to 2130 all fail on the unchanged code of `4bd9e580d` (separate worktree).
 - 15:31 CB-2121 to CB-2131 committed and entered in the ledger.
+- 15:36 `cargo xtask ci policy` passed (65 s). Branch pushed, draft pull request 891 opened.
+- 15:47 CB-2132 to CB-2135 fixed. Suites: desktop 156, ui-egui 718 + 951 (6 ignored), curvebook lib 208, 0 failed. All four tests fail on the old code.
+- 15:53 CB-2136 to CB-2140 fixed. All five tests fail on the old code. Suites of doc, chart, fit, stats, stats-survival and methods-report: 0 failed.
 
 ## Candidates not yet reproduced
 

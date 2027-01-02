@@ -953,10 +953,20 @@ impl CurveBookNativeApp {
         let dnd_acted = if raw_hovered.is_empty() && raw_dropped.is_empty() && !self.frame.hovered_paths_active {
             false
         } else {
-            self.dispatch_file_dnd(window_id, &raw_hovered, &raw_dropped)
+            // The canvas under the pointer has already queued the images it places at the drop point.
+            let host_dropped: Vec<_> = raw_dropped.iter().filter(|f| !self.canvas_inserts_dropped_image(f.path())).cloned().collect();
+            self.dispatch_file_dnd(window_id, &raw_hovered, &host_dropped)
         };
         let key_acted = if key_events.is_empty() { false } else { self.dispatch_key_events(ui.ctx(), window_id, &key_events) };
         dnd_acted || key_acted
+    }
+
+    fn canvas_inserts_dropped_image(&self, path: &std::path::Path) -> bool {
+        self.live.pending_intents.intents().iter().any(|intent| {
+            matches!(intent, curvebook_ui_egui::egui_shell::UiIntent::EngineCommand { command_id, params }
+                if matches!(command_id.as_str(), "graph.insertImage" | "layout.insertImage")
+                    && params.get("path").and_then(serde_json::Value::as_str) == path.to_str())
+        })
     }
 
     fn window_has_blocking_modal(&self, window_id: DesktopWindowId) -> bool {

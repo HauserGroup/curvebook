@@ -96,6 +96,7 @@ pub(super) fn resolve_mv_paired_by_subject(
         let resp_num = rc.active_number();
 
         let Some(subj_id) = subj_tok else {
+            // Each omitted row counts under one reason; an excluded cell comes first.
             if row_excluded {
                 omitted_excluded_rows = omitted_excluded_rows.saturating_add(1);
             } else {

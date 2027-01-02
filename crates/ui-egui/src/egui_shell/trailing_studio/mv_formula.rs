@@ -214,10 +214,7 @@ fn render_mv_variable_selector(
                 state.mv.synced_source = Some(var.source.clone());
                 state.mv.draft_dirty = false;
                 state.mv.title_draft = var.title.clone();
-                state.mv.formula_draft = match &var.source {
-                    VariableSource::Calculated { formula } => formula.clone(),
-                    VariableSource::Entered => String::new(),
-                };
+                state.mv.replace_formula_draft(saved_formula_of(&var.source));
                 state.mv.recode_from.clear();
                 state.mv.recode_to.clear();
             }
@@ -244,14 +241,11 @@ fn render_mv_variable_selector(
                 if let Some(var) = mv.variables.get(fallback_col) {
                     state.mv.synced_source = Some(var.source.clone());
                     state.mv.title_draft = var.title.clone();
-                    state.mv.formula_draft = match &var.source {
-                        VariableSource::Calculated { formula } => formula.clone(),
-                        VariableSource::Entered => String::new(),
-                    };
+                    state.mv.replace_formula_draft(saved_formula_of(&var.source));
                 } else {
                     state.mv.synced_source = None;
                     state.mv.title_draft.clear();
-                    state.mv.formula_draft.clear();
+                    state.mv.replace_formula_draft(String::new());
                 }
                 state.mv.draft_dirty = false;
             } else {
@@ -262,12 +256,12 @@ fn render_mv_variable_selector(
                 state.mv.synced_source = None;
                 if let Some((saved_title, saved_formula)) = state.mv.saved_new_calc_draft.clone() {
                     state.mv.title_draft = if saved_title.trim().is_empty() { unique_new_calc_title(mv, "") } else { saved_title };
-                    state.mv.formula_draft = saved_formula;
+                    state.mv.replace_formula_draft(saved_formula);
                     state.mv.draft_dirty = !state.mv.formula_draft.is_empty();
                 } else {
                     state.mv.draft_dirty = false;
                     state.mv.title_draft = unique_new_calc_title(mv, "");
-                    state.mv.formula_draft.clear();
+                    state.mv.replace_formula_draft(String::new());
                 }
                 state.mv.sub_tab = 0;
             }
@@ -333,9 +327,16 @@ pub(super) fn follow_moved_columns(ds: &DataSheet, mv: &MultipleVariablesTable, 
         None => {
             state.synced_col = None;
             state.draft_dirty = false;
-            state.formula_draft.clear();
+            state.replace_formula_draft(String::new());
             state.eval_cache = None;
         }
+    }
+}
+
+fn saved_formula_of(source: &VariableSource) -> String {
+    match source {
+        VariableSource::Calculated { formula } => formula.clone(),
+        VariableSource::Entered => String::new(),
     }
 }
 
@@ -361,13 +362,10 @@ pub(super) fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable
             if sheet_or_col_changed || matches!(var.source, VariableSource::Calculated { .. }) {
                 state.mv.title_draft = var.title.clone();
             }
-            state.mv.formula_draft = match &var.source {
-                VariableSource::Calculated { formula } => formula.clone(),
-                VariableSource::Entered => String::new(),
-            };
+            state.mv.replace_formula_draft(saved_formula_of(&var.source));
         } else {
             state.mv.title_draft = format!("Calc {}", col_count + 1);
-            state.mv.formula_draft.clear();
+            state.mv.replace_formula_draft(String::new());
         }
     } else if source_changed || (state.mv.synced_source.is_none() && current_source.is_some()) {
         state.mv.synced_source = current_source.cloned();

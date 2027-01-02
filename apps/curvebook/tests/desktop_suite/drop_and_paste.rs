@@ -1171,3 +1171,25 @@ fn desktop_drop_image_refuses_frozen_sheet_overlays_and_modals() -> Result<(), B
     );
     Ok(())
 }
+
+/// `CB-2132`: in the real window an image dropped on a figure reaches both the canvas and the host.
+/// It is inserted once, where it was dropped.
+#[test]
+fn desktop_window_inserts_a_dropped_image_once() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb-dnd-img-once")?;
+    let png_path = tmp.child("panel.png");
+    write_tiny_png_fixture(&png_path)?;
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, in_window_menus: true, ..DesktopHostConfig::default() });
+    let wid = seed_data_graph_layout_window(&mut rt)?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "g-img" }))?;
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, wid, None), egui::vec2(1120.0, 720.0));
+    h.settle(3);
+    for (pos, expected) in [(egui::pos2(560.0, 400.0), 1_usize), (egui::pos2(560.0, 2.0), 2)] {
+        let _ = h.step_events(vec![egui::Event::PointerMoved(pos)]);
+        h.drop_files(&[&png_path]);
+        let graph = h.ui_app(wid)?.document().graph_sheet(&SheetId::new("g-img")).ok_or("missing g-img")?;
+        let images = graph.spec.annotations.iter().filter(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })).count();
+        assert_eq!(images, expected, "dropped at {pos:?}");
+    }
+    Ok(())
+}

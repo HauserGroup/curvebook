@@ -24,6 +24,8 @@ pub struct StudyDesignStudioState {
     pub expanded: bool,
     pub synced_sheet: Option<SheetId>,
     pub synced_mutation_seq: u64,
+    /// Column titles the draft roles refer to, since roles are stored by column position.
+    pub synced_columns: Vec<String>,
     pub draft: StudyDeclaration,
     pub quantity_draft: String,
     pub units_draft: String,
@@ -31,17 +33,35 @@ pub struct StudyDesignStudioState {
 }
 
 impl StudyDesignStudioState {
-    fn sync_from_sheet(&mut self, ds: &DataSheet, mutation_seq: u64) {
-        let changed = self.synced_sheet.as_ref() != Some(&ds.id) || (self.synced_mutation_seq != mutation_seq && !self.dirty);
-        if !changed {
+    pub(super) fn sync_from_sheet(&mut self, ds: &DataSheet, mutation_seq: u64) {
+        let other_sheet = self.synced_sheet.as_ref() != Some(&ds.id);
+        if !other_sheet && self.synced_mutation_seq == mutation_seq {
             return;
         }
+        let columns: Vec<String> = (0..ds.archetype.column_count()).map(|col| format_study_column_option(ds, col)).collect();
+        let columns_moved = self.synced_columns != columns;
+        if !other_sheet && self.dirty && !columns_moved {
+            return;
+        }
+        // Roles picked before columns moved would land on other columns, so start again from the
+        // table. Typed text does not depend on columns and stays.
+        let typed = (!other_sheet && self.dirty).then(|| (self.quantity_draft.clone(), self.units_draft.clone()));
+        self.synced_columns = columns;
         self.synced_sheet = Some(ds.id.clone());
         self.synced_mutation_seq = mutation_seq;
         self.draft = ds.study_design.clone().unwrap_or_default();
         self.quantity_draft = self.draft.quantity_label.clone().unwrap_or_default();
         self.units_draft = self.draft.units.clone().unwrap_or_default();
         self.dirty = false;
+        if let Some((quantity, units)) = typed {
+            self.dirty = quantity != self.quantity_draft || units != self.units_draft;
+            (self.quantity_draft, self.units_draft) = (quantity, units);
+        }
+    }
+
+    /// Forget pending edits so the next table shown starts from its saved design.
+    pub(crate) fn discard_draft(&mut self) {
+        *self = Self { expanded: self.expanded, ..Self::default() };
     }
 
     fn effective_draft(&self) -> StudyDeclaration {
