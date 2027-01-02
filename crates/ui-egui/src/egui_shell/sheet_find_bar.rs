@@ -102,7 +102,7 @@ impl DataFindCacheKey {
 }
 
 impl ResultFindCacheKey {
-    fn matches_req(&self, sheet_id: &SheetId, key_tab_idx: usize, locale: &str, req: &ResultFindRequest<'_>) -> bool {
+    fn matches_req(&self, sheet_id: &SheetId, key_tab_idx: usize, locale: &str, decimal_sep: char, req: &ResultFindRequest<'_>) -> bool {
         self.mutation_seq == req.mutation_seq
             && self.sheet_id == *sheet_id
             && self.active_tab_idx == key_tab_idx
@@ -111,6 +111,7 @@ impl ResultFindCacheKey {
             && self.match_case == req.match_case
             && self.match_entire_cell == req.match_entire_cell
             && self.locale == locale
+            && self.decimal_sep == decimal_sep
     }
 }
 
@@ -134,6 +135,14 @@ struct ResultFindCacheKey {
     match_case: bool,
     match_entire_cell: bool,
     locale: String,
+    decimal_sep: char,
+}
+
+/// Clear all thread-local sheet find caches (called when locale or number format changes).
+pub(crate) fn clear_find_caches() {
+    ACTIVE_FIND_LOCALE.with(|slot| *slot.borrow_mut() = None);
+    DATA_FIND_CACHE.with(|cache| *cache.borrow_mut() = None);
+    RESULT_FIND_CACHE.with(|cache| *cache.borrow_mut() = None);
 }
 
 pub(crate) fn set_active_find_locale(sheet_id: &SheetId, locale_preset: &LocalePreset) -> bool {
@@ -946,9 +955,10 @@ pub(crate) fn find_result_sheet_matches_and_highlight(
     let key_tab_idx = if req.all_tabs { 0 } else { req.active_tab_idx };
     let locale_preset = active_find_locale_for(&sheet.id);
     let locale = locale_preset.as_ref().map_or("en", |p| p.locale.as_str());
+    let decimal_sep = locale_preset.as_ref().map_or('.', |p| p.decimal_separator);
     RESULT_FIND_CACHE.with(|cache| {
         let mut guard = cache.borrow_mut();
-        let hit = guard.as_ref().is_some_and(|e| e.key.matches_req(&sheet.id, key_tab_idx, locale, req));
+        let hit = guard.as_ref().is_some_and(|e| e.key.matches_req(&sheet.id, key_tab_idx, locale, decimal_sep, req));
         if hit && let Some(entry) = guard.as_mut() {
             if entry.highlight_tab_idx != req.active_tab_idx {
                 entry.highlight = build_results_find_highlight(&entry.bounded.matches, req.active_tab_idx, req.active_match_index);
@@ -974,6 +984,7 @@ pub(crate) fn find_result_sheet_matches_and_highlight(
                 match_case: req.match_case,
                 match_entire_cell: req.match_entire_cell,
                 locale: locale.to_owned(),
+                decimal_sep,
             },
             bounded: bounded.clone(),
             highlight_tab_idx: req.active_tab_idx,

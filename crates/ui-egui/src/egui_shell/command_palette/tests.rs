@@ -573,3 +573,51 @@ fn cb_1328_palette_kind_badge_rail_width_caches_and_invalidates_on_locale_and_pp
     assert!(de_1 >= 48.0);
     assert!(en_2x >= 48.0);
 }
+
+#[test]
+fn command_palette_focuses_search_input_on_direct_open_and_ui_palette_open() -> Result<(), String> {
+    // 1. Dispatching `ui.palette.open` must set `just_opened = true` so the search input receives focus.
+    let mut app_cmd = UiApp::new();
+    let _ = crate::dispatch_ui_command(&mut app_cmd, "ui.palette.open", &serde_json::json!({}))?;
+    assert!(app_cmd.egui_views.command_palette.just_opened, "ui.palette.open must set just_opened");
+
+    // 2. Opening via `open_command_palette()` directly (bypassing `UiIntent::SetPaletteOpen`) still
+    //    focuses the search input on the first frame so typing immediately populates the query.
+    let mut app = UiApp::new();
+    app.canvas_dialogs.open_command_palette();
+    assert!(!app.egui_views.command_palette.just_opened);
+
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_egui_fonts(&ctx);
+    let tokens = Tokens::default();
+    let recents = SearchRecents::default();
+    let mut pal_state = CommandPaletteEguiState::default();
+    let viewport = Vec2::new(960.0, 600.0);
+
+    // Frame 1: closed -> open transition automatically requests focus on `palette.query`.
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = PendingUiIntents::new();
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)), ..Default::default() }, |ui| {
+        let _ = render_command_palette(ui.ctx(), &app, &mut pal_state, &recents, &tokens, &mut meta, &mut intents);
+    });
+    out.textures_delta.clear();
+    let query_id = Id::unique("egui_shell.palette.query");
+    assert_eq!(ctx.memory(|m| m.focused()), Some(query_id), "first palette frame must focus search input");
+
+    // Frame 2: typing immediately populates the query and emits a palette query patch.
+    let mut intents = PendingUiIntents::new();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+            events: vec![egui::Event::Text(String::from("anova"))],
+            ..Default::default()
+        },
+        |ui| {
+            let _ = render_command_palette(ui.ctx(), &app, &mut pal_state, &recents, &tokens, &mut meta, &mut intents);
+        },
+    );
+    out.textures_delta.clear();
+    let _ = intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+    assert_eq!(app.canvas_dialogs.command_palette.query, "anova");
+    Ok(())
+}

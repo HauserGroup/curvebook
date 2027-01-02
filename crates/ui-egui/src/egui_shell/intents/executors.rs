@@ -249,6 +249,10 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             shell_commands::apply_locale(app, &locale);
             Ok(UiIntentOutcome::ShellUpdated)
         }
+        UiIntent::SetNumberFormat(pref) => {
+            shell_commands::apply_number_format(app, pref);
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
         UiIntent::SetUiScale(scale) => {
             let clamped = if scale.is_finite() { scale.clamp_or_lo(0.75, 3.0) } else { 1.0 };
             app.theme.ui_scale = clamped;

@@ -16,12 +16,14 @@
 //! 4. Upgrading CurveBook (`app_version` change) resets the ladder back to the platform default.
 //!    Explicit non-empty `WGPU_BACKEND` overrides bypass the sentinel without modifying disk state.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use curvebook_platform::{AtomicWriteGuard, ConfinedDir};
 use eframe::egui_wgpu::wgpu::Backends;
 use serde::{Deserialize, Serialize};
 
@@ -177,11 +179,57 @@ pub(super) fn resolve_windows_wgpu_backends(env_override: Option<Backends>, rung
     (resolved.unwrap_or(Backends::DX12), ignored_empty_env)
 }
 
-/// Load `gpu-startup-state.json` using bounded regular-file I/O, distinguishing forward-incompatible
-/// newer schema versions from corrupt payloads so newer files are never overwritten.
+fn open_safe_state_parent(path: &Path, create_if_missing: bool) -> Result<Option<(ConfinedDir, &OsStr)>, String> {
+    let file_name = path.file_name().ok_or_else(|| format!("GPU startup state path `{}` has no file name", path.display()))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("GPU startup state path `{}` has no parent directory", path.display()))?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!("refusing symlink or non-directory parent `{}`", parent.display()));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !create_if_missing {
+                return Ok(None);
+            }
+            std::fs::create_dir_all(parent).map_err(|err| format!("failed to create directory `{}`: {err}", parent.display()))?;
+            let created =
+                std::fs::symlink_metadata(parent).map_err(|err| format!("failed to inspect created directory `{}`: {err}", parent.display()))?;
+            if created.file_type().is_symlink() || !created.file_type().is_dir() {
+                return Err(format!("refusing symlink or non-directory parent `{}`", parent.display()));
+            }
+        }
+        Err(err) => {
+            return Err(format!("failed to inspect directory `{}`: {err}", parent.display()));
+        }
+    }
+    let dir = ConfinedDir::open_ambient(parent).map_err(|err| err.to_string())?;
+    Ok(Some((dir, file_name)))
+}
+
+/// Load `gpu-startup-state.json` using bounded confined regular-file I/O, distinguishing
+/// forward-incompatible newer schema versions from corrupt payloads so newer files are never
+/// overwritten.
 #[must_use]
 pub(super) fn load_gpu_startup_state(path: &Path) -> GpuStartupLoadOutcome {
-    let bytes = match curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_GPU_STARTUP_STATE_BYTES) {
+    let (dir, file_name) = match open_safe_state_parent(path, false) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return GpuStartupLoadOutcome::Missing,
+        Err(err) => return GpuStartupLoadOutcome::Corrupt(err),
+    };
+    let rel = Path::new(file_name);
+    match dir.symlink_metadata_if_exists(rel) {
+        Ok(None) => return GpuStartupLoadOutcome::Missing,
+        Ok(Some(meta)) if meta.is_symlink || !meta.is_file => {
+            return GpuStartupLoadOutcome::Corrupt(format!("refusing symlink or non-regular `{}`", path.display()));
+        }
+        Ok(Some(_)) => {}
+        Err(err) => return GpuStartupLoadOutcome::Corrupt(err.to_string()),
+    }
+    let bytes = match dir.read_regular_file_bytes_if_exists(rel, MAX_GPU_STARTUP_STATE_BYTES) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return GpuStartupLoadOutcome::Missing,
         Err(err) => return GpuStartupLoadOutcome::Corrupt(err.to_string()),
@@ -272,17 +320,12 @@ enum StartupLockAttempt {
 
 fn try_acquire_startup_lock(state_path: &Path) -> StartupLockAttempt {
     let lock_path = state_path.with_file_name(GPU_STARTUP_LOCK_FILE);
-    let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return StartupLockAttempt::Unavailable(String::from("startup lock path has no parent directory"));
+    let (dir, file_name) = match open_safe_state_parent(&lock_path, true) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return StartupLockAttempt::Unavailable(String::from("startup lock parent directory is unavailable")),
+        Err(err) => return StartupLockAttempt::Unavailable(err),
     };
-    if let Err(err) = std::fs::create_dir_all(parent) {
-        return StartupLockAttempt::Unavailable(err.to_string());
-    }
-    let dir = match curvebook_platform::ConfinedDir::open_ambient(parent) {
-        Ok(dir) => dir,
-        Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
-    };
-    let file = match dir.open_regular_file_lock(Path::new(GPU_STARTUP_LOCK_FILE)) {
+    let file = match dir.open_regular_file_lock(Path::new(file_name)) {
         Ok(f) => f,
         Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
     };
@@ -506,8 +549,17 @@ impl GpuStartupSentinel {
 }
 
 fn write_state_atomic(path: &Path, state: &GpuStartupState) -> Result<(), String> {
+    let (confined, file_name) =
+        open_safe_state_parent(path, true)?.ok_or_else(|| format!("GPU startup state parent directory for `{}` is unavailable", path.display()))?;
+    let rel = Path::new(file_name);
+    if let Some(meta) = confined.symlink_metadata_if_exists(rel).map_err(|err| err.to_string())?
+        && (meta.is_symlink || !meta.is_file)
+    {
+        return Err(format!("refusing symlink or non-regular GPU startup state `{}`", path.display()));
+    }
     let bytes = serde_json::to_vec_pretty(state).map_err(|err| err.to_string())?;
-    curvebook_platform::fs::write_atomic(path, &bytes).map_err(|err| err.to_string())
+    confined.write_atomic_guarded(rel, &bytes, &AtomicWriteGuard::default()).map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 /// Connected Linux DRM display device discovered via `/sys/class/drm/cardN-*/status`
@@ -734,6 +786,49 @@ mod lock_hardening_tests {
 
         let attempt = try_acquire_startup_lock(&dir.join(GPU_STARTUP_STATE_FILE));
         assert!(matches!(attempt, StartupLockAttempt::Unavailable(_)), "CB-817: lockfile symlink must be refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_read_and_write_refuse_symlinked_target_and_parent() {
+        let dir = std::env::temp_dir().join(format!("cb_gpu_state_symlink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let outside = dir.join("outside");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+
+        let victim = outside.join("victim.json");
+        let victim_json = br#"{"format_version":1,"app_version":"0.1.0","in_progress":true,"active_rung":"platform_default","last_good_rung":null,"consecutive_failures":1}"#;
+        std::fs::write(&victim, victim_json).expect("write victim");
+
+        let state = GpuStartupState {
+            format_version: CURRENT_GPU_STARTUP_STATE_VERSION,
+            app_version: String::from("0.1.0"),
+            in_progress: false,
+            active_rung: GpuFallbackRung::PlatformDefault,
+            last_good_rung: Some(GpuFallbackRung::PlatformDefault),
+            consecutive_failures: 0,
+        };
+
+        // 1. Symlinked target file must be refused on both read and write without clobbering victim.
+        let link_file = data.join(GPU_STARTUP_STATE_FILE);
+        std::os::unix::fs::symlink(&victim, &link_file).expect("symlink state file");
+        assert!(matches!(load_gpu_startup_state(&link_file), GpuStartupLoadOutcome::Corrupt(_)), "symlinked state file must be refused on load");
+        assert!(write_state_atomic(&link_file, &state).is_err(), "symlinked state file must be refused on write");
+        assert_eq!(std::fs::read(&victim).expect("read victim"), victim_json);
+
+        // 2. Symlinked parent directory must be refused on both read and write without writing into outside.
+        let link_parent = dir.join("linked_data");
+        std::os::unix::fs::symlink(&outside, &link_parent).expect("symlink parent dir");
+        let linked_state_path = link_parent.join(GPU_STARTUP_STATE_FILE);
+        assert!(
+            matches!(load_gpu_startup_state(&linked_state_path), GpuStartupLoadOutcome::Corrupt(_)),
+            "symlinked parent dir must be refused on load"
+        );
+        assert!(write_state_atomic(&linked_state_path, &state).is_err(), "symlinked parent dir must be refused on write");
+        assert!(!outside.join(GPU_STARTUP_STATE_FILE).exists(), "write must not follow symlinked parent dir");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

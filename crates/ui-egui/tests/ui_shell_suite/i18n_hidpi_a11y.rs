@@ -427,6 +427,60 @@ fn egui_driver_cjk_rendering_and_ime_preedit_commit() -> Result<(), String> {
     harness.event(egui::Event::Ime(egui::ImeEvent::Commit(String::from("日本"))));
     harness.run();
     assert_eq!(harness.state(), "日本");
+
+    // End-to-end Data Grid inline cell IME: Preedit -> Commit -> Enter writes committed text without dropping/duplicating chars.
+    let mut app = build_rich_five_sheet_app()?;
+    select_sheet(&mut app, "data-col")?;
+    let mut h = EguiWfHarness::from_app(app, desktop_metrics(1.0));
+    h.dbl_click_widget("grid.cell.0.0.0")?;
+    h.driver.press_egui_key(Key::A, Modifiers::COMMAND);
+    h.driver.ime_preedit("にほん", Some(0..3));
+    h.driver.ime_commit("日本語");
+    h.driver.press_key("Enter", KeyModifiers::default())?;
+    assert_eq!(
+        h.app()
+            .document()
+            .data_sheet(&SheetId::from("data-col"))
+            .ok_or("missing data-col")?
+            .cell(CellCoord::new(0, 0, 0))
+            .ok_or("missing cell")?
+            .value,
+        CellValue::Text(String::from("日本語")),
+        "grid inline cell IME must commit exact text without dropping or duplicating characters"
+    );
+
+    // End-to-end Canvas inline text IME: Preedit -> Commit -> Enter updates graph title cleanly.
+    select_sheet(h.app_mut(), "graph-xy")?;
+    h.driver.state_mut().views = h.app().egui_views.clone();
+    h.driver.run_settled();
+    let gs_id = SheetId::from("graph-xy");
+    let orig_title = h.app().document().graph_sheet(&gs_id).ok_or("missing graph-xy")?.spec.title.clone();
+    h.driver.state_mut().views.canvas_view.inline_text_session =
+        Some(curvebook_tools::InlineTextSession::start(curvebook_tools::InlineTextTarget::GraphTitle { sheet_id: gs_id.clone() }, &orig_title));
+    h.driver.run_settled();
+    h.driver.ime_preedit("にほん", Some(0..3));
+    assert_eq!(h.driver.state().views.canvas_view.inline_text_session.as_ref().and_then(|s| s.preedit_text.as_deref()), Some("にほん"));
+    assert_eq!(h.app().document().graph_sheet(&gs_id).ok_or("missing graph-xy")?.spec.title, orig_title);
+    h.driver.ime_commit("日本語タイトル");
+    assert_eq!(
+        h.driver.state().views.canvas_view.inline_text_session.as_ref().map(curvebook_tools::InlineTextSession::plain_text).as_deref(),
+        Some("日本語タイトル")
+    );
+    h.driver.press_key("Enter", KeyModifiers::default())?;
+    assert!(h.driver.state().views.canvas_view.inline_text_session.is_none());
+    assert_eq!(h.app().document().graph_sheet(&gs_id).ok_or("missing graph-xy")?.spec.title, "日本語タイトル");
+
+    // Canvas inline text IME: Escape cancels preedit cleanly without mutating the document.
+    let undo_before = h.app().session().undo_depth();
+    h.driver.state_mut().views.canvas_view.inline_text_session =
+        Some(curvebook_tools::InlineTextSession::start(curvebook_tools::InlineTextTarget::GraphTitle { sheet_id: gs_id.clone() }, "日本語タイトル"));
+    h.driver.run_settled();
+    h.driver.ime_preedit("かり", Some(0..2));
+    assert_eq!(h.driver.state().views.canvas_view.inline_text_session.as_ref().and_then(|s| s.preedit_text.as_deref()), Some("かり"));
+    h.driver.press_key("Escape", KeyModifiers::default())?;
+    assert!(h.driver.state().views.canvas_view.inline_text_session.is_none());
+    assert_eq!(h.app().document().graph_sheet(&gs_id).ok_or("missing graph-xy")?.spec.title, "日本語タイトル");
+    assert_eq!(h.app().session().undo_depth(), undo_before);
     Ok(())
 }
 
@@ -1794,119 +1848,65 @@ fn r10_9_unicode_all_locales_3_themes_4_hidpi_glyph_coverage_gate() -> TestRes {
 // ---------------------------------------------------------------------------
 
 fn open_dialog_by_index(app: &mut UiApp, doc: &ProjectDocument, idx: usize) -> (&'static str, ActiveDialog) {
-    let (xy, res_rm, g_xy, g_mv, lay) =
+    use ActiveDialog as D;
+    macro_rules! f {
+        ($e:expr, $n:expr, $d:expr) => {{
+            let _ = $e;
+            ($n, $d)
+        }};
+    }
+    let (xy, rm, gx, gm, ly) =
         (SheetId::from("data-xy"), SheetId::from("result-rm"), SheetId::from("graph-xy"), SheetId::from("graph-mv"), SheetId::from("layout-1"));
+    let cd = &mut app.canvas_dialogs;
     match idx {
-        0 => {
-            let _ = app.canvas_dialogs.open_analyze_dialog(doc, &xy);
-            ("AnalyzeSheet", ActiveDialog::AnalyzeSheet { source_sheet_id: xy })
-        }
-        1 => {
-            let _ = app.canvas_dialogs.open_edit_parameters(doc, &res_rm);
-            ("EditAnalysisParameters", ActiveDialog::EditAnalysisParameters { result_sheet_id: res_rm })
-        }
+        0 => f!(cd.open_analyze_dialog(doc, &xy), "AnalyzeSheet", D::AnalyzeSheet { source_sheet_id: xy }),
+        1 => f!(cd.open_edit_parameters(doc, &rm), "EditAnalysisParameters", D::EditAnalysisParameters { result_sheet_id: rm }),
         2 => (
             "DuplicateAnalysisPrompt",
-            ActiveDialog::DuplicateAnalysisPrompt {
-                source_sheet_id: xy,
-                existing_result_ids: vec![res_rm],
-                pending_entry_id: "stats.one_way_anova".into(),
-            },
+            D::DuplicateAnalysisPrompt { source_sheet_id: xy, existing_result_ids: vec![rm], pending_entry_id: "stats.one_way_anova".into() },
         ),
-        3 => {
-            let _ = app.canvas_dialogs.open_change_data_analyzed(doc, &res_rm);
-            ("ChangeDataAnalyzed", ActiveDialog::ChangeDataAnalyzed { result_sheet_id: res_rm })
-        }
+        3 => f!(cd.open_change_data_analyzed(doc, &rm), "ChangeDataAnalyzed", D::ChangeDataAnalyzed { result_sheet_id: rm }),
         4 => {
-            if let Some(gs) = doc.graph_sheet(&g_xy) {
-                app.canvas_dialogs.change_graph_type.open_for_graph(gs, doc);
-            }
-            ("ChangeGraphType", ActiveDialog::ChangeGraphType { graph_sheet_id: g_xy })
+            f!(
+                doc.graph_sheet(&gx).map(|g| cd.change_graph_type.open_for_graph(g, doc)),
+                "ChangeGraphType",
+                D::ChangeGraphType { graph_sheet_id: gx }
+            )
         }
-        5 => {
-            let _ = app.canvas_dialogs.open_pairwise_comparisons(doc, &g_xy);
-            ("PairwiseComparisons", ActiveDialog::PairwiseComparisons { graph_sheet_id: g_xy })
-        }
-        6 => {
-            let _ = app.canvas_dialogs.open_bubble_plot(doc, &g_mv);
-            ("BubblePlotInspector", ActiveDialog::BubblePlotInspector { graph_sheet_id: g_mv })
-        }
-        7 => {
-            let _ = app.canvas_dialogs.open_apply_style_from(doc, &g_xy);
-            ("ApplyStyleFrom", ActiveDialog::ApplyStyleFrom { target_graph_id: g_xy })
-        }
-        8 => {
-            let _ = app.canvas_dialogs.open_page_layout_composer(doc, &lay);
-            ("PageLayoutComposer", ActiveDialog::PageLayoutComposer { layout_sheet_id: lay })
-        }
-        9 => {
-            app.canvas_dialogs.open_export_figure(&g_xy);
-            ("ExportFigure", ActiveDialog::ExportFigure { sheet_id: g_xy })
-        }
-        10 => {
-            app.canvas_dialogs.open_print_dialog(doc, Some(&g_xy), vec!["Save as PDF".into()]);
-            ("Print", ActiveDialog::Print { sheet_id: Some(g_xy) })
-        }
-        11 => {
-            app.canvas_dialogs.open_power_wizard();
-            ("PowerAndSampleSize", ActiveDialog::PowerAndSampleSize)
-        }
-        12 => {
-            app.canvas_dialogs.open_command_palette();
-            ("CommandPalette", ActiveDialog::CommandPalette)
-        }
-        13 => {
-            let _ = app.canvas_dialogs.open_convert_archetype(doc, &xy);
-            ("ConvertArchetype", ActiveDialog::ConvertArchetype { sheet_id: xy })
-        }
-        14 => {
-            app.canvas_dialogs.open_import_reshape();
-            ("ImportReshape", ActiveDialog::ImportReshape)
-        }
+        5 => f!(cd.open_pairwise_comparisons(doc, &gx), "PairwiseComparisons", D::PairwiseComparisons { graph_sheet_id: gx }),
+        6 => f!(cd.open_bubble_plot(doc, &gm), "BubblePlotInspector", D::BubblePlotInspector { graph_sheet_id: gm }),
+        7 => f!(cd.open_apply_style_from(doc, &gx), "ApplyStyleFrom", D::ApplyStyleFrom { target_graph_id: gx }),
+        8 => f!(cd.open_page_layout_composer(doc, &ly), "PageLayoutComposer", D::PageLayoutComposer { layout_sheet_id: ly }),
+        9 => f!(cd.open_export_figure(&gx), "ExportFigure", D::ExportFigure { sheet_id: gx }),
+        10 => f!(cd.open_print_dialog(doc, Some(&gx), vec!["Save as PDF".into()]), "Print", D::Print { sheet_id: Some(gx) }),
+        11 => f!(cd.open_power_wizard(), "PowerAndSampleSize", D::PowerAndSampleSize),
+        12 => f!(cd.open_command_palette(), "CommandPalette", D::CommandPalette),
+        13 => f!(cd.open_convert_archetype(doc, &xy), "ConvertArchetype", D::ConvertArchetype { sheet_id: xy }),
+        14 => f!(cd.open_import_reshape(), "ImportReshape", D::ImportReshape),
         15 => {
-            app.canvas_dialogs.open_exclude_with_reason(xy.clone(), vec![GridCellCoord::new(0, 0, 0)]);
-            ("ExcludeWithReason", ActiveDialog::ExcludeWithReason { sheet_id: xy })
+            f!(cd.open_exclude_with_reason(xy.clone(), vec![GridCellCoord::new(0, 0, 0)]), "ExcludeWithReason", D::ExcludeWithReason { sheet_id: xy })
         }
-        16 => {
-            let _ = app.canvas_dialogs.open_format_selected_points(doc, &g_xy, vec![(0, 0)]);
-            ("FormatSelectedPoints", ActiveDialog::FormatSelectedPoints { graph_sheet_id: g_xy })
-        }
-        17 => {
-            app.canvas_dialogs.open_randomize_groups(doc);
-            ("RandomizeGroups", ActiveDialog::RandomizeGroups)
-        }
-        18 => {
-            let _ = app.canvas_dialogs.open_random_sample_rows(doc, Some(&xy));
-            ("RandomSampleRows", ActiveDialog::RandomSampleRows { source_sheet_id: Some(xy) })
-        }
-        19 => {
-            app.canvas_dialogs.open_simulate_distributions();
-            ("SimulateDistributions", ActiveDialog::SimulateDistributions)
-        }
-        20 => {
-            let _ = app.canvas_dialogs.open_insert_model_equation(doc, &g_xy);
-            ("InsertModelEquation", ActiveDialog::InsertModelEquation { graph_sheet_id: g_xy })
-        }
-        21 => {
-            app.canvas_dialogs.open_hook_picker(doc, &xy, None);
-            ("ConstantHookPicker", ActiveDialog::ConstantHookPicker { target_sheet_id: xy })
-        }
+        16 => f!(cd.open_format_selected_points(doc, &gx, vec![(0, 0)]), "FormatSelectedPoints", D::FormatSelectedPoints { graph_sheet_id: gx }),
+        17 => f!(cd.open_randomize_groups(doc), "RandomizeGroups", D::RandomizeGroups),
+        18 => f!(cd.open_random_sample_rows(doc, Some(&xy)), "RandomSampleRows", D::RandomSampleRows { source_sheet_id: Some(xy) }),
+        19 => f!(cd.open_simulate_distributions(), "SimulateDistributions", D::SimulateDistributions),
+        20 => f!(cd.open_insert_model_equation(doc, &gx), "InsertModelEquation", D::InsertModelEquation { graph_sheet_id: gx }),
+        21 => f!(cd.open_hook_picker(doc, &xy, None), "ConstantHookPicker", D::ConstantHookPicker { target_sheet_id: xy }),
         22 => {
             let policy = app.session().path_policy().clone();
-            app.grid.import.open_empty(&policy, true);
-            ("ImportDataPreview", ActiveDialog::ImportDataPreview)
+            f!(app.grid.import.open_empty(&policy, true), "ImportDataPreview", D::ImportDataPreview)
         }
-        23 => ("Cite", ActiveDialog::Cite),
+        23 => ("Cite", D::Cite),
         24 => {
             let preflight = curvebook_format::preflight_pzfx_export(doc);
             app.open_pzfx_export_confirm_dialog(preflight);
-            if let ActiveDialog::PzfxExportConfirm { preflight } = app.canvas_dialogs.active_dialog.clone() {
-                ("PzfxExportConfirm", ActiveDialog::PzfxExportConfirm { preflight })
+            if let D::PzfxExportConfirm { preflight } = app.canvas_dialogs.active_dialog.clone() {
+                ("PzfxExportConfirm", D::PzfxExportConfirm { preflight })
             } else {
-                ("PzfxExportConfirm", ActiveDialog::PzfxExportConfirm { preflight: curvebook_format::PzfxExportPreflight::default() })
+                ("PzfxExportConfirm", D::PzfxExportConfirm { preflight: curvebook_format::PzfxExportPreflight::default() })
             }
         }
-        _ => ("About", ActiveDialog::About),
+        _ => ("About", D::About),
     }
 }
 

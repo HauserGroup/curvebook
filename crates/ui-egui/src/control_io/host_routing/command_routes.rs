@@ -776,6 +776,7 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
         }
         HostDialogOpener::CommandPalette => {
             app.canvas_dialogs.open_command_palette();
+            app.egui_views.command_palette.just_opened = true;
             if let Some(q) = query {
                 app.canvas_dialogs.command_palette.query = q.to_owned();
             }

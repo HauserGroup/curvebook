@@ -48,13 +48,14 @@ impl DesktopHostRuntime {
         let Some(adapter) = self.file_dialog_adapter.as_ref().map(std::sync::Arc::clone) else {
             return Ok(None);
         };
-        let req = super::file_ops::file_dialog_req(
+        let mut req = super::file_ops::file_dialog_req(
             "ui.donor.browse",
             super::NativeFileDialogKind::OpenFile,
             "CurveBook Projects & Templates (.curvebook, .cbtemplate)",
             &["curvebook", "cbtemplate"],
             None,
         );
+        self.apply_remembered_dialog_dir(&mut req);
         let Some(chosen) = adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? else {
             return Ok(None);
         };
@@ -74,6 +75,12 @@ impl DesktopHostRuntime {
         let Some(path) = self.pick_donor_file_path(window_id)? else {
             return Ok(());
         };
+        self.record_picked_dialog_path(
+            super::DialogDirRole::Project,
+            super::NativeFileDialogKind::OpenFile,
+            "ui.donor.browse",
+            std::path::Path::new(&path),
+        );
         let win = self.window_mut(window_id)?;
         let mut batch = curvebook_ui_egui::egui_shell::PendingUiIntents::default();
         batch.push(curvebook_ui_egui::egui_shell::UiIntent::LoadDonorProjectFile { target, path });
@@ -296,7 +303,7 @@ impl DesktopHostRuntime {
             } else {
                 let focused_sheet_id = win.focused_visible_sheet_id();
                 if let Some(ds) = focused_sheet_id.as_ref().and_then(|id| win.app.document().data_sheet(id)) {
-                    let dec = win.app.locale_preset.decimal_separator;
+                    let dec = win.app.number_preset().decimal_separator;
                     let sel = win.app.grid.prepare_clipboard_selection(ds, dec).map_err(curvebook_ui_egui::UiError::Clipboard)?;
                     CopyTarget::TableTsv(sel.tsv)
                 } else if let Some(rs_id) = focused_sheet_id.as_ref().filter(|id| win.app.document().result_sheet(id).is_some()) {
@@ -567,7 +574,7 @@ impl DesktopHostRuntime {
             return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.paste_no_selection"));
         };
         let anchor = json!({ "row": anchor_coord.row, "col": anchor_coord.col, "subcol": anchor_coord.subcol });
-        let dec_char = win.app.locale_preset.decimal_separator;
+        let dec_char = win.app.number_preset().decimal_separator;
         let inferred_delim = if dec_char == ',' && !clean_paste.contains('\t') && clean_paste.contains(';') {
             ';'
         } else if clean_paste.contains('\t') || (dec_char == ',' && clean_paste.lines().all(|line| line.matches(',').count() <= 1)) {
@@ -618,6 +625,7 @@ impl DesktopHostRuntime {
         text: &str,
         os_note: Option<Value>,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let number_preset = win.app.number_preset();
         let plan = {
             let Some(ds) = win.app.document().data_sheet(sheet_id) else {
                 return Err(DesktopHostError::InvalidInput(format!("data sheet `{}` not found", sheet_id.as_str())));
@@ -632,12 +640,10 @@ impl DesktopHostRuntime {
                 TableArchetype::Xy(_) | TableArchetype::Survival(_) => {}
                 _ => return Err(DesktopHostError::InvalidInput(String::from("active sheet does not have an X/Time column"))),
             }
-            (text.contains('\n') || text.contains('\t'))
-                .then(|| plan_x_column_paste(ds, x_row, x_subcol, text, &win.app.locale_preset))
-                .transpose()?
+            (text.contains('\n') || text.contains('\t')).then(|| plan_x_column_paste(ds, x_row, x_subcol, text, &number_preset)).transpose()?
         };
 
-        let dec = if win.app.locale_preset.decimal_separator == ',' { "," } else { "." };
+        let dec = if number_preset.decimal_separator == ',' { "," } else { "." };
         let payload = if let Some(plan) = plan {
             win.with_rollback_checkpoint(
                 |app| {
@@ -658,7 +664,7 @@ impl DesktopHostRuntime {
                 |err| err,
             )?
         } else {
-            let scalar = parse_grid_scalar_value(text, &win.app.locale_preset);
+            let scalar = parse_grid_scalar_value(text, &number_preset);
             let outcome = win.execute_and_journal(
                 "table.setXCells",
                 json!({
@@ -855,7 +861,16 @@ mod tests {
         let mut rt =
             DesktopHostRuntime::new(DesktopHostConfig { clipboard_adapter: Some(stub), initial_viewport: vp, ..DesktopHostConfig::default() });
         let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
-        rt.window_mut(wid)?.app.locale_preset = preset;
+        {
+            let app = &mut rt.window_mut(wid)?.app;
+            let _ = app.set_locale(&preset.locale);
+            let pref = match preset.decimal_separator {
+                ',' => curvebook_ui_egui::NumberFormatPreference::CommaDecimal,
+                '.' => curvebook_ui_egui::NumberFormatPreference::DotDecimal,
+                _ => curvebook_ui_egui::NumberFormatPreference::FollowUiLanguage,
+            };
+            let _ = app.set_number_format(pref);
+        }
         rt.window_mut(wid)?.app.grid.select_x_cell_for_sheet(&sid, 0, 0);
         assert!(rt.handle_clipboard_paste(wid, None)?.handled);
         let ds = rt.window(wid)?.app.document().data_sheet(&sid).ok_or("missing xy-1")?;

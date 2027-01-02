@@ -55,6 +55,47 @@ fn validate_sddl_accepts_icacls_protected_token_file() {
 }
 
 #[test]
+fn build_windows_private_dacl_sddl_formats_dir_and_file_and_rejects_invalid_sids() {
+    let dir_sddl = sddl::build_windows_private_dacl_sddl(USER_SID, true).unwrap();
+    assert_eq!(dir_sddl, format!("D:P(A;OICI;FA;;;{USER_SID})"));
+
+    let file_sddl = sddl::build_windows_private_dacl_sddl(USER_SID, false).unwrap();
+    assert_eq!(file_sddl, format!("D:P(A;;FA;;;{USER_SID})"));
+
+    // Lowercase `s-1-...` SID is normalized to uppercase.
+    let lower_sid = USER_SID.to_ascii_lowercase();
+    assert_eq!(sddl::build_windows_private_dacl_sddl(&lower_sid, false).unwrap(), file_sddl);
+
+    for bad_sid in ["", "   ", "NOT-A-SID", "S-2-5-18", "S-1-5", "S-1-5-21-1)(A;;FA;;;WD)", " S-1-5-21-1-2-3-1000 "] {
+        assert!(
+            matches!(sddl::build_windows_private_dacl_sddl(bad_sid, true), Err(WindowsAclError::InvalidSid { .. })),
+            "expected InvalidSid for `{bad_sid}` (dir)"
+        );
+        assert!(
+            matches!(sddl::build_windows_private_dacl_sddl(bad_sid, false), Err(WindowsAclError::InvalidSid { .. })),
+            "expected InvalidSid for `{bad_sid}` (file)"
+        );
+        assert!(!sddl::is_valid_user_sid(bad_sid), "is_valid_user_sid must reject `{bad_sid}`");
+    }
+    assert!(sddl::is_valid_user_sid(USER_SID));
+}
+
+#[test]
+fn build_windows_private_dacl_sddl_round_trips_through_validator() {
+    let dir_dacl = sddl::build_windows_private_dacl_sddl(USER_SID, true).unwrap();
+    let dir_full = format!("O:{USER_SID}G:{USER_SID}{dir_dacl}");
+    assert_eq!(validate_windows_private_sddl(&dir_full, USER_SID, WindowsPrivateObjectKind::Directory), Ok(()));
+    assert!(validate_windows_private_sddl(&dir_full, OTHER_USER_SID, WindowsPrivateObjectKind::Directory).is_err());
+
+    let file_dacl = sddl::build_windows_private_dacl_sddl(USER_SID, false).unwrap();
+    let file_full = format!("O:{USER_SID}G:{USER_SID}{file_dacl}");
+    assert_eq!(validate_windows_private_sddl(&file_full, USER_SID, WindowsPrivateObjectKind::TokenFileCreated), Ok(()));
+    assert_eq!(validate_windows_private_sddl(&file_full, USER_SID, WindowsPrivateObjectKind::TokenFileRead), Ok(()));
+    assert!(validate_windows_private_sddl(&file_full, OTHER_USER_SID, WindowsPrivateObjectKind::TokenFileCreated).is_err());
+    assert!(validate_windows_private_sddl(&file_full, OTHER_USER_SID, WindowsPrivateObjectKind::TokenFileRead).is_err());
+}
+
+#[test]
 fn validate_sddl_rejects_untrusted_trustees() {
     for trustee in ["BU", "S-1-5-32-545", "WD", "S-1-1-0", "AU", "IU", "AN", "BG", "AC", OTHER_USER_SID, "DU"] {
         let sddl = format!("O:{USER_SID}D:PAI(A;OICI;FA;;;{USER_SID})(A;OICI;FR;;;{trustee})");

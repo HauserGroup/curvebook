@@ -684,7 +684,7 @@ pub fn render_scrub_unit_field(
     let clamped_in = if value_in_unit.is_finite() { value_in_unit.clamp_or_lo(min_val, max_val) } else { min_val };
     state.sync_external(clamped_in);
 
-    let preset = LocalePreset::for_locale(tokens.locale);
+    let preset = tokens.number_preset();
     let decimals = if state.refuse_out_of_range {
         let exact = without_rounding_dust(value_in_unit).to_string().split_once('.').map_or(0, |(_, frac)| frac.len());
         cfg.decimals.max(exact).min(12)

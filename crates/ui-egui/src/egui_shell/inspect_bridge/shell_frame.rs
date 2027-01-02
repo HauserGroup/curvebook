@@ -49,7 +49,7 @@ pub fn render_minimal_shell_and_about(
 ) -> ShellAboutFrameReport {
     let ctx = ui.ctx().clone();
     ctx.enable_accesskit();
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale).with_decimal_separator_override(app.number_format().decimal_separator_override());
     tokens.apply_to_ctx(&ctx);
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);
@@ -230,7 +230,7 @@ pub fn render_egui_shell_frame_with_host(
     if !accesskit_gated {
         ctx.enable_accesskit();
     }
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale).with_decimal_separator_override(app.number_format().decimal_separator_override());
     tokens.apply_to_ctx(&ctx);
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);

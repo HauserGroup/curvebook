@@ -4,7 +4,6 @@ use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, Ui, 
 use serde_json::json;
 
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use crate::i18n::LocalePreset;
 use crate::inspect::ZLayer;
 
 use super::{SheetFindBarState, active_find_locale_for, clear_active_find_locale, set_active_find_locale};
@@ -297,7 +296,7 @@ pub fn render_sheet_find_bar(
     if is_data_sheet
         && let Some(ref sid) = state.last_sheet_id
         && active_find_locale_for(sid).is_none()
-        && set_active_find_locale(sid, &LocalePreset::for_locale(tokens.locale))
+        && set_active_find_locale(sid, &tokens.number_preset())
     {
         ctx.request_repaint();
     }

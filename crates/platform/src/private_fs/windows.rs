@@ -1,40 +1,42 @@
-//! Windows private secret directory/file verification, SID/SDDL/`icacls` handling, and bounded reads.
+//! Windows private secret directory/file verification, in-process Win32 SID/ACL/SDDL handling,
+//! and bounded reads.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
 
-use super::sddl::{parse_whoami_user_sid_csv, validate_windows_private_sddl};
+use super::sddl::{build_windows_private_dacl_sddl, is_valid_user_sid, validate_windows_private_sddl};
 use super::{WindowsPrivateObjectKind, cache_ok_only, io_err, is_unsafe_symlink_or_reparse, map_secret_file_open_error};
 use crate::PlatformError;
-use crate::process::{ProcessCommand, windows_system32_program};
 
-fn path_to_utf8<'a>(path: &'a Path, label: &str) -> Result<&'a str, PlatformError> {
-    path.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: format!("{label} path `{}` is not valid UTF-8", path.display()) })
-}
-
+/// Resolve the current process user's Windows SID in-process via Win32 token APIs
+/// (`OpenProcessToken` + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`).
 fn resolve_current_windows_user_sid() -> Result<String, PlatformError> {
-    let output = ProcessCommand::new(windows_system32_program("whoami.exe"))
-        .args(["/user", "/fo", "csv", "/nh"])
-        .wall_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(10))
-        .max_output_bytes(16 * 1024)
-        .run()
-        .map_err(|err| PlatformError::Io {
-            context: String::from("resolve current Windows user SID"),
-            message: format!("failed to run `whoami /user`: {err}"),
-        })?;
-    if !output.success {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    use winsafe::{ConvertSidToStringSid, HPROCESS, TokenInfo, co};
+
+    let context = || String::from("resolve current Windows user SID");
+    let token = HPROCESS::GetCurrentProcess()
+        .OpenProcessToken(co::TOKEN::QUERY)
+        .map_err(|err| PlatformError::Io { context: context(), message: format!("OpenProcessToken failed: {err}") })?;
+    let token_info = token
+        .GetTokenInformation(co::TOKEN_INFORMATION_CLASS::User)
+        .map_err(|err| PlatformError::Io { context: context(), message: format!("GetTokenInformation(TokenUser) failed: {err}") })?;
+    let TokenInfo::User(token_user) = token_info else {
         return Err(PlatformError::Io {
-            context: String::from("resolve current Windows user SID"),
-            message: format!("`whoami /user` exited with status {:?}: {}", output.status_code, stderr.trim()),
+            context: context(),
+            message: String::from("GetTokenInformation(TokenUser) returned unexpected token information variant"),
         });
+    };
+    let Some(sid_ref) = token_user.User.Sid() else {
+        return Err(PlatformError::Io { context: context(), message: String::from("process token user SID pointer was null") });
+    };
+    let sid = ConvertSidToStringSid(sid_ref)
+        .map_err(|err| PlatformError::Io { context: context(), message: format!("ConvertSidToStringSid failed: {err}") })?;
+    let sid = sid.trim().to_ascii_uppercase();
+    if !is_valid_user_sid(&sid) {
+        return Err(PlatformError::Io { context: context(), message: format!("invalid Windows SID `{sid}` from process token") });
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_whoami_user_sid_csv(&stdout)
-        .map_err(|err| PlatformError::Io { context: String::from("resolve current Windows user SID"), message: err.to_string() })
+    Ok(sid)
 }
 
 pub(crate) fn current_windows_user_sid() -> Result<String, PlatformError> {
@@ -71,24 +73,31 @@ pub(crate) fn verify_windows_sddl(path: &Path, sid: &str, kind: WindowsPrivateOb
         .map_err(|reason| PlatformError::InvalidPath { reason: format!("refusing unsafe {label} `{}`: {reason}", path.display()) })
 }
 
+/// Apply a protected private DACL granting full control exclusively to `sid` in-process via Win32
+/// security APIs (`ConvertStringSecurityDescriptorToSecurityDescriptorW` + `GetSecurityDescriptorDacl`
+/// + `SetNamedSecurityInfoW`).
 pub(crate) fn apply_windows_private_acl(path: &Path, sid: &str, is_dir: bool) -> Result<(), PlatformError> {
+    use windows_permissions::constants::{SeObjectType, SecurityInformation};
+    use windows_permissions::wrappers::{ConvertStringSecurityDescriptorToSecurityDescriptor, GetSecurityDescriptorDacl, SetNamedSecurityInfo};
+
     let label = if is_dir { "control token directory" } else { "control token file" };
-    let path_str = path_to_utf8(path, label)?;
-    let grant_arg = if is_dir { format!("*{sid}:(OI)(CI)(F)") } else { format!("*{sid}:(F)") };
-    let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
-        .args([path_str, "/inheritance:r", "/grant:r", &grant_arg])
-        .wall_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(10))
-        .max_output_bytes(16 * 1024)
-        .run()
-        .map_err(|err| PlatformError::Io { context: format!("set private ACL on {label} `{}`", path.display()), message: err.to_string() })?;
-    if !output.success {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(PlatformError::Io {
-            context: format!("set private ACL on {label} `{}`", path.display()),
-            message: format!("icacls failed (status {:?}): {}", output.status_code, stderr.trim()),
-        });
-    }
+    let context = || format!("set private ACL on {label} `{}`", path.display());
+    let sddl = build_windows_private_dacl_sddl(sid, is_dir).map_err(|err| PlatformError::InvalidPath { reason: format!("{}: {err}", context()) })?;
+    let sd = ConvertStringSecurityDescriptorToSecurityDescriptor(sddl.as_str()).map_err(|err| io_err(&context(), &err))?;
+    let dacl = GetSecurityDescriptorDacl(&sd).map_err(|err| io_err(&context(), &err))?.ok_or_else(|| PlatformError::Io {
+        context: context(),
+        message: String::from("converted private SDDL security descriptor did not contain a DACL"),
+    })?;
+    SetNamedSecurityInfo(
+        path.as_os_str(),
+        SeObjectType::SE_FILE_OBJECT,
+        SecurityInformation::Dacl | SecurityInformation::ProtectedDacl,
+        None,
+        None,
+        Some(dacl),
+        None,
+    )
+    .map_err(|err| io_err(&context(), &err))?;
     Ok(())
 }
 

@@ -2,11 +2,31 @@
 #![deny(clippy::indexing_slicing)]
 
 //! Safe macOS `NSAppleEventManager` bridge for Finder double-click, **Open With**, Dock drop
-//! (`kAEOpenDocuments` / `'odoc'`), and Dock › Quit (`kAEQuitApplication`) (`R30.9`).
+//! (`kAEOpenDocuments` / `'odoc'`), and Dock › Quit (`kAEQuitApplication`) (`R30.9`), plus
+//! AppKit window chrome helpers (`NSWindow::setDocumentEdited:`).
 //!
 //! Uses the audited `fmv-macos-events` crate on macOS so `curvebook` keeps `#![forbid(unsafe_code)]`
 //! without replacing `winit`'s `NSApplicationDelegate`. On non-macOS targets this module provides
 //! a zero-cost no-op stub so callers stay free of scattered `#[cfg]` blocks.
+
+/// Sync the macOS native window unsaved-changes indicator dot (`NSWindow::setDocumentEdited:`)
+/// for the active main or key window. No-op on non-macOS platforms or off the main thread.
+pub fn sync_macos_window_document_edited(dirty: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        if let Some(window) = app.mainWindow().or_else(|| app.keyWindow()) {
+            window.setDocumentEdited(dirty);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dirty;
+    }
+}
 
 #[cfg(any(target_os = "macos", test))]
 use std::path::PathBuf;

@@ -35,6 +35,7 @@ mod intent_dispatch;
 mod lifecycle;
 mod scale_and_app;
 pub mod screen_density;
+mod window_geometry;
 mod window_switcher;
 #[cfg(any(target_os = "windows", test))]
 mod windows_display_gpu;
@@ -52,8 +53,6 @@ use gpu_startup::{
 pub use lifecycle::NativeDesktopGuards;
 pub(crate) use lifecycle::NativeLifecycleState;
 #[cfg(test)]
-pub(crate) use scale_and_app::configure_native_viewport_builder;
-#[cfg(test)]
 use scale_and_app::{
     AdapterCandidate, app_icon, build_wgpu_configuration, classify_wgpu_surface_status, format_graphics_init_diagnostic_for_platform,
     format_graphics_init_error, format_graphics_runtime_diagnostic, format_graphics_runtime_diagnostic_for_platform,
@@ -62,7 +61,12 @@ use scale_and_app::{
 };
 pub use scale_and_app::{
     NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,
-    run_native_desktop_with_control_and_presentation, run_native_desktop_with_guards,
+    run_native_desktop_with_control_and_presentation, run_native_desktop_with_guards, run_native_desktop_with_guards_and_geometry,
+};
+#[cfg(test)]
+pub(crate) use window_geometry::configure_native_viewport_builder;
+pub use window_geometry::{
+    WindowGeometryPreferences, WindowGeometryTracker, extract_window_geometry_from_preferences_extra, write_window_geometry_to_preferences_extra,
 };
 
 type CleanupHook = Box<dyn FnOnce(&mut DesktopHostRuntime) -> Result<(), String>>;
@@ -84,6 +88,11 @@ pub(crate) struct NativeFrameState {
     pub(crate) last_frame_size: [u32; 2],
     pub(crate) last_scale_factor: f32,
     pub(super) last_title: String,
+    pub(super) last_system_theme: Option<egui::SystemTheme>,
+    pub(super) last_document_edited: Option<bool>,
+    pub(super) last_min_inner_size: Option<[f32; 2]>,
+    pub(crate) window_geometry: window_geometry::WindowGeometryPreferences,
+    pub(super) window_geometry_tracker: Option<window_geometry::WindowGeometryTracker>,
     pub(super) hovered_paths_active: bool,
     pub(super) window_switcher_rects: std::collections::BTreeMap<DesktopWindowId, (egui::Rect, egui::Rect)>,
     pub(crate) frame_seq: u64,
@@ -575,6 +584,7 @@ impl CurveBookNativeApp {
     /// persistence). Called by [`eframe::App::logic`] before `ui()` (and even when minimized).
     pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.frame.frame_seq = self.frame.frame_seq.wrapping_add(1);
+        self.sync_window_geometry(ctx);
         self.maintain_recovery_journals_throttled();
         self.poll_pending_graphics_errors();
         self.poll_background_task(ctx);
@@ -618,10 +628,13 @@ impl CurveBookNativeApp {
 
         if let Ok(win) = self.runtime.window(initial_window_id) {
             let _ = curvebook_ui_egui::egui_shell::fonts::follow_locale(&ctx, &win.app().locale);
-            let tokens = Tokens::from_theme_spec(&win.app().theme, &win.app().locale);
+            let tokens = win.app().ui_tokens();
             tokens.apply_to_ctx_and_ui(&ctx, ui);
         }
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.sync_window_theme = false;
+        });
 
         self.frame.menu_popup_was_open = egui::Popup::is_any_open(&ctx);
         let bar_window_id = self.active_window_id();
@@ -760,6 +773,7 @@ impl CurveBookNativeApp {
         // actions so title/dirty-marker updates take effect on the same frame (`AUD-06-06`).
         let final_window_id = self.active_window_id();
         self.sync_window_title(&ctx, final_window_id);
+        self.sync_window_chrome(&ctx, final_window_id);
         #[cfg(target_os = "macos")]
         self.sync_macos_menu_if_needed(&ctx, final_window_id);
         if !self.live.pending_synthetic_egui_batches.is_empty() || self.live.pending_live_action.is_some() {
@@ -786,6 +800,7 @@ impl CurveBookNativeApp {
         self.frame.last_frame_size = [0, 0];
         self.frame.last_scale_factor = 0.0;
         self.frame.last_title.clear();
+        self.reset_window_chrome_sync_state();
         self.frame.hovered_paths_active = false;
         self.lifecycle.close_dialog_open = false;
         self.frame.pending_workspace_layout_persist = false;
@@ -977,10 +992,11 @@ impl CurveBookNativeApp {
         };
 
         let copy_payload = notice.copy_text();
-        let (locale, tokens) = self.runtime.window(window_id).ok().map_or_else(
-            || (String::from("en"), Tokens::default()),
-            |w| (w.app().locale.clone(), Tokens::from_theme_spec(&w.app().theme, &w.app().locale)),
-        );
+        let (locale, tokens) = self
+            .runtime
+            .window(window_id)
+            .ok()
+            .map_or_else(|| (String::from("en"), Tokens::default()), |w| (w.app().locale.clone(), w.app().ui_tokens()));
         let rect = ctx.content_rect();
         let mut dismiss = false;
         let mut copy_clicked = false;
@@ -1107,11 +1123,7 @@ impl CurveBookNativeApp {
                     };
                     node.set_role(role);
                     node.set_label(copy_payload.clone());
-                    if should_announce_live {
-                        node.set_live(live);
-                    } else {
-                        node.set_live(egui::accesskit::Live::Off);
-                    }
+                    node.set_live(if should_announce_live { live } else { egui::accesskit::Live::Off });
                 });
             });
 

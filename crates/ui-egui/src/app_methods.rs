@@ -28,13 +28,87 @@ use crate::workspace_prefs::{
 use crate::{control_io, egui_shell, i18n, interaction, os_integration, workspace_nav};
 
 impl UiApp {
+    /// Return the active decoupled number/CSV formatting preference.
+    #[must_use]
+    pub const fn number_format(&self) -> crate::NumberFormatPreference {
+        self.shell.number_format
+    }
+
+    /// Resolve the active [`LocalePreset`](i18n::LocalePreset) for numbers, grids, and CSV formatting.
+    #[must_use]
+    pub fn number_preset(&self) -> i18n::LocalePreset {
+        self.shell.number_format.resolve_preset(&self.shell.locale)
+    }
+
+    /// Construct [`egui_shell::Tokens`] for the active theme, locale, and number format preference.
+    #[must_use]
+    pub fn ui_tokens(&self) -> egui_shell::Tokens {
+        egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale)
+            .with_decimal_separator_override(self.number_format().decimal_separator_override())
+    }
+
+    /// Synchronize `locale_preset` and invalidate formatting caches derived from the active number preset.
+    pub(crate) fn sync_number_preset(&mut self) {
+        self.locale_preset = self.number_preset();
+        self.shell.grid.apply_locale_preset(&self.shell.locale_preset);
+        self.shell.egui_views.results_view.observed_numeric_widths = None;
+        crate::egui_shell::sheet_find_bar::clear_find_caches();
+    }
+
+    /// Update the decoupled number/CSV formatting preference and invalidate formatting caches.
+    pub fn set_number_format(&mut self, pref: crate::NumberFormatPreference) -> crate::NumberFormatPreference {
+        self.number_format = pref;
+        self.sync_number_preset();
+        self.number_format
+    }
+
     /// Update active UI locale and synchronize its regional numeric/CSV [`LocalePreset`](i18n::LocalePreset).
     pub fn set_locale(&mut self, locale: &str) -> &str {
         let normalized = i18n::normalize_locale(locale);
         self.locale = normalized.to_owned();
-        self.locale_preset = i18n::LocalePreset::for_locale(normalized);
-        self.shell.grid.apply_locale_preset(&self.shell.locale_preset);
+        self.sync_number_preset();
         &self.locale
+    }
+
+    /// Copy live desktop preferences (locale, number format, theme, scale, shortcuts, defaults,
+    /// workspace layout, recent items, and boolean preferences) from `src` onto `self`.
+    pub fn copy_preferences_from(&mut self, src: &Self) {
+        if self.locale != src.locale {
+            let _ = self.set_locale(i18n::normalize_beta_gui_locale(&src.locale));
+        }
+        if self.number_format() != src.number_format() {
+            let _ = self.set_number_format(src.number_format());
+        }
+        if self.theme.mode != src.theme.mode {
+            self.set_theme_mode(src.theme.mode);
+        }
+        if (self.ui_scale() - src.ui_scale()).abs() > 0.001 {
+            let _ = self.set_ui_scale(src.ui_scale());
+        }
+        if self.shortcuts != src.shortcuts {
+            self.shortcuts = src.shortcuts.clone();
+        }
+        if self.saved_descriptive_default() != src.saved_descriptive_default() {
+            self.set_saved_descriptive_default(src.saved_descriptive_default().cloned());
+        }
+        if self.saved_export_figure_default() != src.saved_export_figure_default() {
+            self.set_saved_export_figure_default(src.saved_export_figure_default().cloned());
+        }
+        if self.saved_import_wizard_preset() != src.saved_import_wizard_preset() {
+            self.set_saved_import_wizard_preset(src.saved_import_wizard_preset().cloned());
+        }
+        if self.workspace_layout_preferences().fingerprint() != src.workspace_layout_preferences().fingerprint() {
+            self.apply_workspace_layout_preferences(src.workspace_layout_preferences());
+        }
+        if self.recent_items() != src.recent_items() {
+            self.set_recent_items(src.recent_items().clone());
+        }
+        for spec in crate::BOOL_PREF_SPECS {
+            let val = (spec.get)(src);
+            if (spec.get)(self) != val {
+                (spec.set)(self, val);
+            }
+        }
     }
 
     /// Update active UI theme mode (`Light`, `Dark`, or `HighContrast`) while preserving `ui_scale`.

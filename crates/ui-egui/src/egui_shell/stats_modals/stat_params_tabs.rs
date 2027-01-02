@@ -34,7 +34,7 @@ pub(super) fn render_stat_options_tab(
             prefix: "edit.conf",
             session_seq: state.last_open_session_seq,
             current: spec.confidence_level,
-            decimal_separator: crate::i18n::LocalePreset::for_locale(tokens.locale).decimal_separator,
+            decimal_separator: tokens.decimal_separator(),
             preset_labels: ["90% CI", "95% CI", "99% CI"],
             preset_tooltips: [None, None, None],
         },
@@ -185,10 +185,7 @@ pub(super) fn render_stat_diagnostics_tab(
             );
         }
         AnalysisKind::LinearRegression(lin) => {
-            let pct_lbl = curvebook_ui_kit::format_confidence_percent(
-                spec.confidence_level.percent(),
-                crate::i18n::LocalePreset::for_locale(tokens.locale).decimal_separator,
-            );
+            let pct_lbl = curvebook_ui_kit::format_confidence_percent(spec.confidence_level.percent(), tokens.decimal_separator());
             let conf_band_lbl = format!("Plot {pct_lbl}% confidence bands");
             form.check_list(
                 [

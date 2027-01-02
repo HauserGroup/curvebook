@@ -6,6 +6,7 @@ use std::path::Path;
 use curvebook_doc::param_spellings::{
     canonical_batch_command_key, canonical_batch_export_key, canonical_batch_input_key, canonical_command_param_alias,
 };
+use curvebook_platform::{AtomicWriteGuard, ConfinedDir};
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
@@ -162,14 +163,31 @@ pub fn parse_preferences_json(raw: &str) -> Result<PreferencesFile, FormatError>
     parse_preferences_json_with_warnings(raw).map(|(prefs, _)| prefs)
 }
 
-/// Load and migrate a [`PreferencesFile`] from disk.
-pub fn load_preferences_file(path: &Path) -> Result<PreferencesFile, FormatError> {
-    let raw = curvebook_platform::fs::read_regular_file_utf8(path, MAX_PREFERENCES_FILE_BYTES)?;
-    parse_preferences_json(&raw)
+/// Load and migrate a [`PreferencesFile`] strictly beneath an anchored [`ConfinedDir`].
+///
+/// Returns `Ok(None)` when `file_name` does not exist. Refuses symbolic links and non-regular
+/// files with [`FormatError::Io`].
+pub fn load_preferences_in_dir(dir: &ConfinedDir, file_name: &Path) -> Result<Option<PreferencesFile>, FormatError> {
+    if let Some(meta) = dir.symlink_metadata_if_exists(file_name)?
+        && (meta.is_symlink || !meta.is_file)
+    {
+        return Err(FormatError::Io(format!("refusing symlink or non-regular preferences file `{}`", dir.display_root().join(file_name).display())));
+    }
+    let Some(bytes) = dir.read_regular_file_bytes_if_exists(file_name, MAX_PREFERENCES_FILE_BYTES)? else {
+        return Ok(None);
+    };
+    let raw = String::from_utf8(bytes)
+        .map_err(|err| FormatError::Io(format!("decode UTF-8 preferences file `{}`: {err}", dir.display_root().join(file_name).display())))?;
+    parse_preferences_json(&raw).map(Some)
 }
 
-fn ensure_existing_preferences_not_newer(path: &Path) -> Result<(), FormatError> {
-    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_PREFERENCES_FILE_BYTES)? else {
+fn ensure_existing_preferences_not_newer_in_dir(dir: &ConfinedDir, file_name: &Path) -> Result<(), FormatError> {
+    if let Some(meta) = dir.symlink_metadata_if_exists(file_name)?
+        && (meta.is_symlink || !meta.is_file)
+    {
+        return Err(FormatError::Io(format!("refusing symlink or non-regular preferences file `{}`", dir.display_root().join(file_name).display())));
+    }
+    let Some(bytes) = dir.read_regular_file_bytes_if_exists(file_name, MAX_PREFERENCES_FILE_BYTES)? else {
         return Ok(());
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -185,6 +203,38 @@ fn ensure_existing_preferences_not_newer(path: &Path) -> Result<(), FormatError>
     Ok(())
 }
 
+/// Atomically persist a [`PreferencesFile`] strictly beneath an anchored [`ConfinedDir`].
+///
+/// Refuses symlinks, non-regular targets, and overwriting an existing preferences file whose
+/// `version` exceeds [`CURRENT_PREFERENCES_VERSION`].
+pub fn save_preferences_in_dir(dir: &ConfinedDir, file_name: &Path, prefs: &PreferencesFile) -> Result<(), FormatError> {
+    if prefs.version > CURRENT_PREFERENCES_VERSION {
+        return Err(FormatError::UnsupportedSchemaVersion { version: prefs.version, max_supported: CURRENT_PREFERENCES_VERSION });
+    }
+    ensure_existing_preferences_not_newer_in_dir(dir, file_name)?;
+
+    let mut normalized = prefs.clone();
+    if normalized.version == 0 {
+        normalized.version = CURRENT_PREFERENCES_VERSION;
+    }
+    let bytes = serde_json::to_vec_pretty(&normalized)?;
+    dir.write_atomic_guarded(file_name, &bytes, &AtomicWriteGuard::default())?;
+    Ok(())
+}
+
+fn split_preferences_parent_and_name(path: &Path) -> Result<(&Path, &Path), FormatError> {
+    let file_name = path.file_name().ok_or_else(|| FormatError::Io(format!("preferences path `{}` has no file name", path.display())))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    Ok((parent, Path::new(file_name)))
+}
+
+/// Load and migrate a [`PreferencesFile`] from disk.
+pub fn load_preferences_file(path: &Path) -> Result<PreferencesFile, FormatError> {
+    let (parent, file_name) = split_preferences_parent_and_name(path)?;
+    let dir = ConfinedDir::open_ambient(parent)?;
+    load_preferences_in_dir(&dir, file_name)?.ok_or_else(|| FormatError::Io(format!("preferences file `{}` not found", path.display())))
+}
+
 /// Atomically persist a [`PreferencesFile`] to disk.
 ///
 /// Refuses to overwrite an existing on-disk preferences file whose `version` exceeds
@@ -193,14 +243,9 @@ pub fn save_preferences_file(path: &Path, prefs: &PreferencesFile) -> Result<(),
     if prefs.version > CURRENT_PREFERENCES_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: prefs.version, max_supported: CURRENT_PREFERENCES_VERSION });
     }
-    ensure_existing_preferences_not_newer(path)?;
-
-    let mut normalized = prefs.clone();
-    if normalized.version == 0 {
-        normalized.version = CURRENT_PREFERENCES_VERSION;
-    }
-    let bytes = serde_json::to_vec_pretty(&normalized)?;
-    crate::registry::write_atomic_creating_parents(path, &bytes)
+    let (parent, file_name) = split_preferences_parent_and_name(path)?;
+    let dir = ConfinedDir::create_ambient_dir_all_and_open(parent)?;
+    save_preferences_in_dir(&dir, file_name, prefs)
 }
 
 /// Validate that a batch manifest JSON object declares `"schema": "curvebook.batch.v1"`.
@@ -446,9 +491,16 @@ pub fn normalize_batch_manifest_v1(manifest: &mut serde_json::Value) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use curvebook_platform::ConfinedDir;
+    use curvebook_testkit::harness::TempDirGuard;
     use serde_json::json;
 
-    use super::{BATCH_SCHEMA_V1, MAX_PREFERENCES_FILE_BYTES, normalize_batch_manifest_v1_with_warnings, parse_preferences_json_with_warnings};
+    use super::{
+        BATCH_SCHEMA_V1, CURRENT_PREFERENCES_VERSION, MAX_PREFERENCES_FILE_BYTES, PreferencesFile, load_preferences_file, load_preferences_in_dir,
+        normalize_batch_manifest_v1_with_warnings, parse_preferences_json_with_warnings, save_preferences_file, save_preferences_in_dir,
+    };
     use crate::FormatError;
 
     #[test]
@@ -487,6 +539,51 @@ mod tests {
             matches!(err, FormatError::FileTooLarge { limit_bytes, .. } if limit_bytes == MAX_PREFERENCES_FILE_BYTES),
             "expected FileTooLarge, got {err:?}"
         );
+    }
+
+    #[test]
+    fn confined_preferences_roundtrip_missing_and_future_version_guard() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("versioned-prefs-confined")?;
+        let dir = ConfinedDir::open_ambient(tmp.path())?;
+        let rel = Path::new("preferences.json");
+
+        assert_eq!(load_preferences_in_dir(&dir, rel)?, None);
+
+        let prefs = PreferencesFile { theme: Some(String::from("dark")), locale: Some(String::from("de")), ..PreferencesFile::default() };
+        save_preferences_in_dir(&dir, rel, &prefs)?;
+        let loaded = load_preferences_in_dir(&dir, rel)?.ok_or("expected saved preferences")?;
+        assert_eq!(loaded.theme.as_deref(), Some("dark"));
+        assert_eq!(loaded.locale.as_deref(), Some("de"));
+
+        std::fs::write(tmp.path().join(rel), format!(r#"{{"version":{}}}"#, CURRENT_PREFERENCES_VERSION + 1))?;
+        let err = save_preferences_in_dir(&dir, rel, &prefs).unwrap_err();
+        assert!(matches!(err, FormatError::UnsupportedSchemaVersion { .. }), "expected UnsupportedSchemaVersion, got {err:?}");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_preferences_refuses_symlinks_without_clobbering_target() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDirGuard::new("versioned-prefs-symlink")?;
+        let outside = tmp.path().join("outside");
+        let cfg = tmp.path().join("cfg");
+        std::fs::create_dir_all(&outside)?;
+        std::fs::create_dir_all(&cfg)?;
+        let victim = outside.join("victim.json");
+        std::fs::write(&victim, br#"{"version":1,"theme":"dark"}"#)?;
+        let link = cfg.join("preferences.json");
+        symlink(&victim, &link)?;
+
+        let dir = ConfinedDir::open_ambient(&cfg)?;
+        let rel = Path::new("preferences.json");
+        assert!(load_preferences_in_dir(&dir, rel).is_err(), "load_preferences_in_dir must refuse symlink");
+        assert!(save_preferences_in_dir(&dir, rel, &PreferencesFile::default()).is_err(), "save_preferences_in_dir must refuse symlink");
+        assert!(load_preferences_file(&link).is_err(), "load_preferences_file must refuse symlink");
+        assert!(save_preferences_file(&link, &PreferencesFile::default()).is_err(), "save_preferences_file must refuse symlink");
+        assert_eq!(std::fs::read(&victim)?, br#"{"version":1,"theme":"dark"}"#);
+        Ok(())
     }
 
     #[test]

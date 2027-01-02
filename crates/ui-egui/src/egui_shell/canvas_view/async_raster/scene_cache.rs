@@ -248,6 +248,7 @@ enum CachedSceneValue {
 #[derive(Clone)]
 struct CachedSceneSlot {
     content_rev: u64,
+    decimal_separator: char,
     estimated_bytes: usize,
     gallery_only: bool,
     value: CachedSceneValue,
@@ -260,9 +261,15 @@ pub(super) struct CompiledSceneLruCache {
 }
 
 impl CompiledSceneLruCache {
-    fn get_and_touch(&mut self, sheet_id: &SheetId, content_rev: u64, promote_non_gallery: bool) -> Option<CachedSceneValue> {
+    fn get_and_touch(
+        &mut self,
+        sheet_id: &SheetId,
+        content_rev: u64,
+        decimal_separator: char,
+        promote_non_gallery: bool,
+    ) -> Option<CachedSceneValue> {
         let pos = self.entries.iter().position(|(sid, _)| sid == sheet_id)?;
-        if self.entries[pos].1.content_rev != content_rev {
+        if self.entries[pos].1.content_rev != content_rev || self.entries[pos].1.decimal_separator != decimal_separator {
             return None;
         }
         let mut item = self.entries.try_remove(pos)?;
@@ -364,8 +371,12 @@ fn build_equation_hit_bounds(doc: &ProjectDocument, sheet_id: &SheetId, scene: &
 
 fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, gallery_only: bool) -> Option<CachedCompiledScene> {
     let content_rev = resolve_sheet_content_rev(ctx, app, sheet_id);
+    let number_preset = app.number_preset();
+    let decimal_separator = number_preset.decimal_separator;
     let cache_id = compiled_scene_lru_id();
-    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, content_rev, !gallery_only));
+    let hit = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, content_rev, decimal_separator, !gallery_only)
+    });
     if let Some(value) = hit {
         return match value {
             CachedSceneValue::Ok(entry) => {
@@ -373,11 +384,17 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
                 if !gallery_only && entry.point_index.is_none() && !entry.scene.plotted_points.is_empty() {
                     let point_index = PlottedPointSpatialIndex::build(&entry.scene.plotted_points);
                     let cell_point_map = build_cell_point_map(&entry.scene);
-                    let colorbar_region = detect_colorbar_region(&entry.scene, &app.locale_preset);
+                    let colorbar_region = detect_colorbar_region(&entry.scene, &number_preset);
                     let equation_hit_bounds = build_equation_hit_bounds(app.document(), sheet_id, &entry.scene);
                     let estimated_bytes = estimate_scene_bytes(&entry.scene);
                     let upgraded = CachedCompiledScene { scene: entry.scene, point_index, cell_point_map, colorbar_region, equation_hit_bounds };
-                    let slot = CachedSceneSlot { content_rev, estimated_bytes, gallery_only: false, value: CachedSceneValue::Ok(upgraded.clone()) };
+                    let slot = CachedSceneSlot {
+                        content_rev,
+                        decimal_separator,
+                        estimated_bytes,
+                        gallery_only: false,
+                        value: CachedSceneValue::Ok(upgraded.clone()),
+                    };
                     ctx.data_mut(|d| {
                         d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
                     });
@@ -400,12 +417,12 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
                 (
                     PlottedPointSpatialIndex::build(&compiled.plotted_points),
                     build_cell_point_map(&compiled),
-                    detect_colorbar_region(&compiled, &app.locale_preset),
+                    detect_colorbar_region(&compiled, &number_preset),
                     build_equation_hit_bounds(app.document(), sheet_id, &compiled),
                 )
             };
             let entry = CachedCompiledScene { scene: compiled, point_index, cell_point_map, colorbar_region, equation_hit_bounds };
-            let slot = CachedSceneSlot { content_rev, estimated_bytes, gallery_only, value: CachedSceneValue::Ok(entry.clone()) };
+            let slot = CachedSceneSlot { content_rev, decimal_separator, estimated_bytes, gallery_only, value: CachedSceneValue::Ok(entry.clone()) };
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
             });
@@ -413,7 +430,7 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
         }
         Err(_) => {
             // Cache failed compiles so over-budget layouts / invalid graphs are not recompiled every frame (`CB-1201`).
-            let slot = CachedSceneSlot { content_rev, estimated_bytes: 256, gallery_only, value: CachedSceneValue::Failed };
+            let slot = CachedSceneSlot { content_rev, decimal_separator, estimated_bytes: 256, gallery_only, value: CachedSceneValue::Failed };
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
             });

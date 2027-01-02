@@ -19,7 +19,9 @@ use curvebook::desktop_host::{
     current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, ensure_private_recovery_root, format_recovery_failure_warning,
     open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
-use curvebook::gui_window::{NativeDesktopGuards, NativeDesktopLaunchError, run_native_desktop_with_guards};
+use curvebook::gui_window::{
+    NativeDesktopGuards, NativeDesktopLaunchError, WindowGeometryPreferences, WindowGeometryTracker, run_native_desktop_with_guards_and_geometry,
+};
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport};
 #[cfg(test)]
@@ -347,9 +349,17 @@ fn launch_application_with_env_and_reexec(
         runtime_guard.set_window_preferences_drop_hook(remove_preference_baselines_for_window);
     }
     if !no_prefs {
+        match paths_and_prefs::load_dialog_directories_preference(&app_paths) {
+            Ok(dirs) => runtime_guard.set_dialog_directories(dirs),
+            Err(err) => eprintln!("curvebook preferences warning: {err}; using default dialog directories"),
+        }
         let persist_paths = app_paths.clone();
         runtime_guard.set_window_preferences_persist_hook(move |baseline_id, app| {
             persist_window_preferences_best_effort_for_window(baseline_id, app, &persist_paths, false);
+        });
+        let dialog_persist_paths = app_paths.clone();
+        runtime_guard.set_dialog_directories_persist_hook(move |dirs| {
+            paths_and_prefs::persist_dialog_directories_best_effort(dirs, &dialog_persist_paths, false);
         });
     }
 
@@ -420,9 +430,23 @@ fn launch_application_with_env_and_reexec(
     if launch_window {
         // Reuse the bytes validated at startup instead of re-reading (and re-trusting) the path.
         let extra_ttf_bytes = validated_font.map(|(bytes, _info)| bytes);
+        let initial_window_geometry = if no_prefs {
+            WindowGeometryPreferences::default()
+        } else {
+            match paths_and_prefs::load_window_geometry_preference(&app_paths) {
+                Ok(geom) => geom,
+                Err(err) => {
+                    eprintln!("curvebook preferences warning: {err}; using default window geometry");
+                    WindowGeometryPreferences::default()
+                }
+            }
+        };
+        let geometry_tracker = WindowGeometryTracker::new(initial_window_geometry);
+        let exit_geometry_tracker = geometry_tracker.clone();
         let cleanup_paths = app_paths.clone();
         let cleanup = Box::new(move |rt: &mut DesktopHostRuntime| -> Result<(), String> {
             persist_all_window_preferences(rt, &cleanup_paths, no_prefs);
+            paths_and_prefs::persist_window_geometry_best_effort(exit_geometry_tracker.current(), initial_window_geometry, &cleanup_paths, no_prefs);
             Ok(())
         });
         let (live_guards, live_control) = match (cfg.control_port, control_token_dir.as_deref()) {
@@ -451,7 +475,16 @@ fn launch_application_with_env_and_reexec(
             single_instance: single_instance_guard,
             live_control_server: live_guards.map(|g| Box::new(g) as Box<dyn std::any::Any + Send>),
         };
-        return run_native_desktop_with_guards(runtime, extra_ttf_bytes, cleanup, live_control, cfg.presentation, guards).map_err(StartupError::from);
+        return run_native_desktop_with_guards_and_geometry(
+            runtime,
+            extra_ttf_bytes,
+            cleanup,
+            live_control,
+            cfg.presentation,
+            guards,
+            geometry_tracker,
+        )
+        .map_err(StartupError::from);
     }
 
     if cfg.headless_once {

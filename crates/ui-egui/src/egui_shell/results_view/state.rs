@@ -97,6 +97,7 @@ pub struct CachedResultTableLayout {
     pub p_fmt: PValueFormat,
     pub sig_figs: Option<u8>,
     pub locale: String,
+    pub decimal_separator: char,
     pub manual_col_widths_rev: u64,
     pub row_stub_w: f32,
     pub col_widths: Vec<f32>,
@@ -121,6 +122,7 @@ pub struct ObservedNumericColWidths {
     pub p_fmt: PValueFormat,
     pub sig_figs: Option<u8>,
     pub locale: String,
+    pub decimal_separator: char,
     pub col_floors: Vec<f32>,
 }
 

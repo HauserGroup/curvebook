@@ -201,6 +201,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::custom("ui.palette.open", "CommandPalette", SheetDialogTarget::None, &[], |a, _, _, _| {
         a.canvas_dialogs.open_command_palette();
         a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
+        a.egui_views.command_palette.just_opened = true;
         Ok(())
     })
     .extra(|a| json!({ "palette_open": matches!(a.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) })),

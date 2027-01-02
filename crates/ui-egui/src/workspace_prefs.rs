@@ -103,6 +103,91 @@ pub fn extract_display_ppi_override_from_preferences_extra(extra: &serde_json::M
     Ok(sanitize_display_ppi_override(Some(num)))
 }
 
+/// User-selectable number and CSV decimal formatting preference decoupled from the UI display language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NumberFormatPreference {
+    /// Follow the regional convention of the active UI language (`LocalePreset::for_locale`).
+    #[default]
+    FollowUiLanguage,
+    /// Always use period decimals (`.`) and comma CSV delimiters (`,`).
+    DotDecimal,
+    /// Always use comma decimals (`,`) and semicolon CSV delimiters (`;`).
+    CommaDecimal,
+}
+
+impl NumberFormatPreference {
+    /// All selectable number format preference variants in UI display order.
+    pub const ALL: [Self; 3] = [Self::FollowUiLanguage, Self::DotDecimal, Self::CommaDecimal];
+
+    /// Stable serialized preference string for `preferences.json`.
+    #[must_use]
+    pub const fn as_pref_str(self) -> &'static str {
+        match self {
+            Self::FollowUiLanguage => "follow_ui_language",
+            Self::DotDecimal => "dot_decimal",
+            Self::CommaDecimal => "comma_decimal",
+        }
+    }
+
+    /// Parse a persisted preference string (case-insensitive, `-` or `_` separated).
+    #[must_use]
+    pub fn parse_pref_str(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+        match normalized.as_str() {
+            "follow_ui_language" => Some(Self::FollowUiLanguage),
+            "dot_decimal" => Some(Self::DotDecimal),
+            "comma_decimal" => Some(Self::CommaDecimal),
+            _ => None,
+        }
+    }
+
+    /// Return the explicit decimal separator override (`None` when following UI language).
+    #[must_use]
+    pub const fn decimal_separator_override(self) -> Option<char> {
+        match self {
+            Self::FollowUiLanguage => None,
+            Self::DotDecimal => Some('.'),
+            Self::CommaDecimal => Some(','),
+        }
+    }
+
+    /// Resolve the effective [`crate::i18n::LocalePreset`] for `locale` under this preference.
+    #[must_use]
+    pub fn resolve_preset(self, locale: &str) -> crate::i18n::LocalePreset {
+        match self {
+            Self::FollowUiLanguage => crate::i18n::LocalePreset::for_locale(locale),
+            Self::DotDecimal => crate::i18n::LocalePreset::period_comma(locale),
+            Self::CommaDecimal => crate::i18n::LocalePreset::comma_semicolon(locale),
+        }
+    }
+}
+
+/// Extract a persisted `number_format` preference from `PreferencesFile.extra`.
+///
+/// # Errors
+/// Returns an error if a present `"number_format"` entry is not a valid preference string.
+pub fn extract_number_format_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<NumberFormatPreference>, String> {
+    let Some(val) = extra.get("number_format") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = val.as_str() else {
+        return Err(String::from("`number_format` preference must be a string"));
+    };
+    NumberFormatPreference::parse_pref_str(raw)
+        .map(Some)
+        .ok_or_else(|| format!("`number_format` preference `{raw}` is invalid; expected `follow_ui_language`, `dot_decimal`, or `comma_decimal`"))
+}
+
+/// Store `number_format` inside `PreferencesFile.extra`.
+pub fn write_number_format_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, pref: NumberFormatPreference) {
+    extra.insert(String::from("number_format"), serde_json::Value::String(pref.as_pref_str().to_owned()));
+}
+
 /// Store or clear `display_ppi_override` inside `PreferencesFile.extra`.
 pub fn write_display_ppi_override_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, ppi: Option<f64>) {
     if let Some(clean) = sanitize_display_ppi_override(ppi) {
